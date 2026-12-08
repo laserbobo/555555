@@ -121,15 +121,18 @@ function renderSummary(data) {
 async function pollBt() {
   try { state.bt = await getJSON("/api/backtest/status"); } catch (e) { return; }
   renderRunBox();
-  if (state.bt.status === "running") setTimeout(() => pollBt().then(() => { if (state.bt.status !== "running") refresh(); }), 4000);
+  if (state.bt.status === "running") setTimeout(() => pollBt().then(() => { if (state.bt.status !== "running") refresh(); }), 2000);
 }
 function renderRunBox() {
   const b = state.bt;
   const html = !b ? "" : (() => {
     const lr = b.last_run;
     let st;
-    if (b.status === "running") st = `<b>回測執行中…</b> ${esc(b.progress || "")}`;
-    else if (b.status === "error") st = `<b class="neg">上次執行失敗：</b>${esc(b.error || "")}`;
+    const el = b.started_at ? Math.max(0, b.now - b.started_at) : 0;
+    const elapsed = `已用 ${Math.floor(el / 60)} 分 ${el % 60} 秒`;
+    if (b.status === "running") st = `<b>${b.cancelling ? "中止中…" : "回測執行中…"}</b> ${esc(b.progress || "")}・${elapsed}`;
+    else if (b.status === "error") st = `<b class="neg">上次執行失敗：</b>${esc(b.error || "")}（結果已丟棄${lr ? "，下面仍是上一次完成的結果" : ""}）`;
+    else if (b.status === "cancelled") st = `<b class="warn">已中止</b>，這次的半途結果已丟棄，不會用於驗證。${lr ? "下面仍是上一次完成的結果：" + tw(lr.finished_at, true) + "（" + esc(lr.run_id) + "）" : ""}`;
     else if (lr) st = `上次完成：${tw(lr.finished_at, true)}（執行編號 ${esc(lr.run_id)}，${esc(lr.trigger)}）`;
     else st = b.stale_report ? "程式已更新，舊的回測結果作廢，需要重新執行。" : "還沒執行過回測。";
     let info = "";
@@ -139,12 +142,21 @@ function renderRunBox() {
       const from = d4.length ? Math.min(...d4.map((d) => d.from)) : null, to = d4.length ? Math.max(...d4.map((d) => d.to)) : null;
       info = `<div class="sm">資料：${lr.synthetic ? "<b class='warn'>合成示範資料</b>" : "交易所真實歷史 K 線（" + esc(srcs) + "）"}・4H 期間 ${tw(from, true)} ～ ${tw(to, true)}・市場 ${esc(lr.markets.join("、"))}・成本 手續費 ${(lr.costs.fee_rate * 100).toFixed(3)}%＋滑價 ${(lr.costs.slippage_rate * 100).toFixed(3)}%（單邊）、資金費率每 8 小時 ${(lr.costs.funding_rate_8h * 100).toFixed(3)}%・前 70% 調整、後 30% 檢驗</div>`;
     }
-    return `<div>${st}</div>${info}<button class="btn" id="__RUN__" ${b.status === "running" ? "disabled" : ""}>執行回測</button><span class="sm"> 約需幾分鐘，會從交易所下載歷史 K 線</span>`;
+    const btn = b.status === "running"
+      ? `<button class="btn" id="__STOP__" ${b.cancelling ? "disabled" : ""}>中止回測</button><span class="sm"> 中止後這次結果整份丟棄，上一次完成的結果保留</span>`
+      : `<button class="btn" id="__RUN__">執行回測</button><span class="sm"> 約需幾分鐘，會從交易所下載歷史 K 線；可隨時中止</span>`;
+    return `<div>${st}</div>${info}${btn}`;
   })();
   ["#run-box", "#run-box2"].forEach((sel, i) => {
     const el = $(sel); if (!el) return;
     el.hidden = sel === "#run-box" && state.mode !== "backtest";
-    el.innerHTML = html.replace("__RUN__", "run-btn" + i);
+    el.innerHTML = html.replace("__RUN__", "run-btn" + i).replace("__STOP__", "stop-btn" + i);
+    const stop = $("#stop-btn" + i);
+    if (stop) stop.onclick = async () => {
+      stop.disabled = true;
+      await fetch("/api/backtest/cancel", { method: "POST" });
+      pollBt();
+    };
     const btn = $("#run-btn" + i);
     if (btn) btn.onclick = async () => {
       btn.disabled = true;
@@ -157,6 +169,8 @@ function renderRunBox() {
 function renderRuns(runs) {
   $("#runs").innerHTML = "<thead><tr><th>執行</th><th>資料與期間</th><th>通過的策略</th><th>各策略合計（扣成本）</th></tr></thead><tbody>" +
     (runs.length ? runs.map((x) => {
+      if (x.status && x.status !== "完成") return `<tr><td>${tw(x.finished_at, true)}<div class="sm">${esc(x.run_id)}・${esc(x.trigger || "")}</div></td>
+        <td class="sm" colspan="3"><b class="warn">${esc(x.status)}</b>：沒有結果，不用於驗證</td></tr>`;
       const main = x.summary.filter((y) => (y.strategy === "adx_stochrsi" ? "1h" : "4h") === y.tf);
       const passed = main.filter((y) => y.verdict === "通過").map((y) => esc(y.strategy_name));
       return `<tr><td>${tw(x.finished_at, true)}<div class="sm">${esc(x.run_id)}・${esc(x.trigger || "")}${x.current ? "" : "・<span class='warn'>舊版程式</span>"}</div></td>

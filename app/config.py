@@ -50,6 +50,8 @@ class Settings:
     public_url: str = ""
     http_timeout_sec: float = 15.0
     backtest_enabled: bool = False
+    backtest_nice: int = 10        # 回測子行程優先權（越大越讓出 CPU）
+    backtest_mem_mb: int = 300     # 回測子行程虛擬記憶體上限（0 = 不限）
     backtest_interval_sec: int = 86400
     alert_unvalidated: bool = False
     alert_flows: bool = False
@@ -101,6 +103,8 @@ def load_settings() -> Settings:
         public_url=os.environ.get("PUBLIC_URL", ""),
         http_timeout_sec=_env_float("HTTP_TIMEOUT_SEC", 15.0),
         backtest_enabled=_env_bool("BACKTEST_ENABLED", False),
+        backtest_nice=_env_int("BACKTEST_NICE", 10),
+        backtest_mem_mb=_env_int("BACKTEST_MEM_MB", 300),
         backtest_interval_sec=_env_int("BACKTEST_INTERVAL_SEC", 86400),
         alert_unvalidated=_env_bool("ALERT_UNVALIDATED", False),
         alert_flows=_env_bool("ALERT_FLOWS", False),

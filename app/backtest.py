@@ -236,6 +236,16 @@ def to_markdown(rep: dict) -> str:
     return "\n".join(out) + "\n"
 
 
+def record_aborted(store: Store, run_id: str, started: int, trigger: str, reason: str) -> None:
+    """中止或失敗的執行只留一筆紀錄，沒有任何結果，不會被拿來驗證。"""
+    runs = json.loads(store.get_meta("backtest_runs") or "[]")
+    runs.append({"run_id": run_id, "started_at": started, "finished_at": int(time.time()),
+                 "trigger": trigger, "code_version": CODE_VERSION, "status": reason,
+                 "synthetic": False, "sources": [], "from": None, "to": None, "markets": [],
+                 "costs": None, "summary": []})
+    store.set_meta("backtest_runs", json.dumps(runs[-30:], ensure_ascii=False))
+
+
 def _append_history(store: Store, rep: dict) -> None:
     """歷次回測摘要（最多 30 筆），方便比較；完整明細只保留最新一次。"""
     runs = json.loads(store.get_meta("backtest_runs") or "[]")
@@ -255,7 +265,7 @@ def _append_history(store: Store, rep: dict) -> None:
 
 
 async def run_backtest(settings: Settings, store: Store, sources: dict, log=print,
-                       progress=None, trigger: str = "手動") -> dict:
+                       progress=None, trigger: str = "手動", inline: bool = False) -> dict:
     """完整驗證回測。progress(文字) 回報進度。結果帶執行編號、資料來源與期間，存成報告。"""
     started = int(time.time())
     run_id = time.strftime("%Y%m%d-%H%M%S", time.gmtime(started))
@@ -277,7 +287,10 @@ async def run_backtest(settings: Settings, store: Store, sources: dict, log=prin
             log(f"  {m.key} {tf}：{src or '無資料'}，{len(data)} 根")
         if progress:
             progress(f"計算 {m.key}（第 {k}/{len(markets)} 個市場）")
-        r, p = await asyncio.to_thread(market_rows, m, hist, settings)
+        if inline:  # 獨立子行程：直接算，不開執行緒池（省記憶體）
+            r, p = market_rows(m, hist, settings)
+        else:
+            r, p = await asyncio.to_thread(market_rows, m, hist, settings)
         rows += r
         _merge(pooled, p)
         del hist
@@ -296,6 +309,8 @@ async def run_backtest(settings: Settings, store: Store, sources: dict, log=prin
 def main() -> None:
     ap = argparse.ArgumentParser(description="策略驗證回測")
     ap.add_argument("--demo", action="store_true", help="使用合成資料（只測流程）")
+    ap.add_argument("--worker", action="store_true", help="由網頁服務啟動的子行程：進度以 JSON 行輸出")
+    ap.add_argument("--trigger", default="指令列")
     args = ap.parse_args()
     if args.demo:
         os.environ["DEMO_MODE"] = "1"
@@ -304,10 +319,20 @@ def main() -> None:
     store = Store(settings.db_path)
     from app.api import build_sources
 
+    def emit(**kw):
+        print(json.dumps(kw, ensure_ascii=False), flush=True)
+
     async def go():
         async with httpx.AsyncClient(timeout=30) as client:
-            rep = await run_backtest(settings, store, build_sources(settings, client), trigger="指令列")
-        print(to_markdown(rep))
+            if args.worker:
+                rep = await run_backtest(settings, store, build_sources(settings, client),
+                                         log=lambda t: None, progress=lambda t: emit(progress=t),
+                                         trigger=args.trigger, inline=True)
+                emit(done=rep["run_id"])
+            else:
+                rep = await run_backtest(settings, store, build_sources(settings, client),
+                                         trigger=args.trigger, inline=True)
+                print(to_markdown(rep))
 
     asyncio.run(go())
 

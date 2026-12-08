@@ -6,6 +6,8 @@ import contextlib
 import json
 import logging
 import os
+import resource
+import sys
 import time
 
 import httpx
@@ -16,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from app import __version__
 from app.alerts import DISCLAIMER, TelegramNotifier
 from app.config import Settings, load_settings
-from app.backtest import CODE_VERSION, run_backtest
+from app.backtest import CODE_VERSION, record_aborted
 from app.engine import Engine
 from app.flows import fetch_flow
 from app import radar
@@ -46,24 +48,78 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     set_watchlist(list(settings.watchlist), settings.max_watchlist)
     store = Store(settings.db_path)
     state: dict = {}
-    bt: dict = {"task": None, "status": "idle", "progress": "", "error": None, "started_at": None}
+    bt: dict = {"task": None, "proc": None, "status": "idle", "progress": "", "error": None,
+                "started_at": None, "cancel": False}
 
     def _running() -> bool:
         return bt["task"] is not None and not bt["task"].done()
 
-    async def backtest_job(trigger: str) -> None:
-        bt.update(status="running", progress="準備中", error=None, started_at=int(time.time()))
-
-        def prog(text: str) -> None:
-            bt["progress"] = text
+    def _limit_child() -> None:  # 在子行程內執行：降低優先權、限制記憶體
         try:
-            log.info("backtest start (%s)", trigger)
-            await run_backtest(settings, store, state["sources"], log=log.info, progress=prog, trigger=trigger)
-            bt.update(status="done", progress="")
-            log.info("backtest done")
+            os.nice(settings.backtest_nice)
+        except OSError:
+            pass
+        if settings.backtest_mem_mb > 0:
+            lim = settings.backtest_mem_mb * 1024 * 1024
+            resource.setrlimit(resource.RLIMIT_AS, (lim, lim))
+
+    async def backtest_job(trigger: str) -> None:
+        """回測在獨立子行程跑（低優先權、記憶體上限），可隨時中止；網頁與即時訊號不受影響。
+        中途中止或失敗：結果整份丟棄，上一次完成的結果照常顯示。"""
+        started = int(time.time())
+        run_id = time.strftime("%Y%m%d-%H%M%S", time.gmtime(started))
+        bt.update(status="running", progress="準備中", error=None, started_at=started, cancel=False)
+        env = {**os.environ, "DATA_DIR": settings.data_dir, "DEMO_MODE": "1" if settings.demo_mode else "0",
+               "DATA_SOURCES": ",".join(settings.sources), "WATCHLIST": ",".join(settings.watchlist),
+               "MALLOC_ARENA_MAX": "2", "PYTHONUNBUFFERED": "1"}
+        log.info("backtest start (%s)", trigger)
+        done = False
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "app.backtest", "--worker", "--trigger", trigger,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                preexec_fn=_limit_child, env=env)
+            bt["proc"] = proc
+            assert proc.stdout
+            async for line in proc.stdout:
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                if "progress" in msg:
+                    bt["progress"] = msg["progress"]
+                if "done" in msg:
+                    done = True
+            err = (await proc.stderr.read()).decode(errors="replace") if proc.stderr else ""
+            code = await proc.wait()
+            if bt["cancel"]:
+                bt.update(status="cancelled", progress="")
+                await asyncio.to_thread(record_aborted, store, run_id, started, trigger, "已中止")
+                log.info("backtest cancelled")
+            elif done and code == 0:
+                bt.update(status="done", progress="")
+                log.info("backtest done")
+            else:
+                tail = err.strip().splitlines()[-1:] or [f"結束碼 {code}"]
+                if "MemoryError" in err:
+                    tail = [f"記憶體超過上限 {settings.backtest_mem_mb} MB"]
+                bt.update(status="error", error=tail[0][:200], progress="")
+                await asyncio.to_thread(record_aborted, store, run_id, started, trigger, "失敗")
+                log.error("backtest failed: %s", err[-2000:])
         except Exception as e:  # noqa: BLE001
             log.exception("backtest failed")
-            bt.update(status="error", error=str(e)[:200])
+            bt.update(status="error", error=str(e)[:200], progress="")
+        finally:
+            bt["proc"] = None
+
+    async def _stop_proc() -> None:
+        proc = bt.get("proc")
+        if proc and proc.returncode is None:
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), 5)
+            except asyncio.TimeoutError:
+                proc.kill()
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -118,6 +174,9 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         yield
         if task:
             task.cancel()
+        if _running():
+            bt["cancel"] = True
+            await _stop_proc()
         if bt["task"]:
             bt["task"].cancel()
         await client.aclose()
@@ -270,18 +329,27 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         if _running():
             raise HTTPException(409, "回測正在執行中")
         last = bt["started_at"] or 0
-        if time.time() - last < 600:
+        if bt["status"] == "done" and time.time() - last < 600:
             raise HTTPException(429, "10 分鐘內只能執行一次")
         if "sources" not in state:
             raise HTTPException(503, "服務尚未就緒")
         bt["task"] = asyncio.create_task(backtest_job("網頁按鈕"))
         return {"ok": True}
 
+    @app.post("/api/backtest/cancel")
+    async def backtest_cancel() -> dict:
+        if not _running():
+            raise HTTPException(409, "目前沒有執行中的回測")
+        bt["cancel"] = True
+        bt["progress"] = "中止中…"
+        await _stop_proc()
+        return {"ok": True}
+
     @app.get("/api/backtest/runs")
     def backtest_runs() -> dict:
         runs = json.loads(store.get_meta("backtest_runs") or "[]")
         for r in runs:
-            r["current"] = r["code_version"] == CODE_VERSION
+            r["current"] = r["code_version"] == CODE_VERSION and r.get("status", "完成") == "完成"
         return {"runs": list(reversed(runs))}
 
     @app.get("/api/backtest/status")
@@ -293,6 +361,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             info = {k: rep.get(k) for k in ("run_id", "started_at", "finished_at", "trigger", "costs",
                                              "markets", "data", "synthetic", "is_fraction")}
         return {"status": "running" if _running() else bt["status"], "progress": bt["progress"],
+                "started_at": bt["started_at"], "now": int(time.time()), "cancelling": bt["cancel"] and _running(),
                 "error": bt["error"], "last_run": info,
                 "stale_report": bool(rep and not valid)}
 
