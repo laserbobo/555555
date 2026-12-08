@@ -8,7 +8,7 @@ services:
       - path: .env
         required: false
     volumes:
-      - ./data:/data
+      - app_data:/data   # 具名 volume：自動符合容器內非 root 使用者的權限
     ports:
       - "${APP_BIND:-127.0.0.1}:8000:8000"
     # 記憶體上限：讓 1 GB 的免費主機（E2.1.Micro）也能穩定運作；實際用量約 80–150 MB
@@ -38,5 +38,6 @@ services:
       options: {max-size: "10m", max-file: "3"}
 
 volumes:
+  app_data:
   caddy_data:
   caddy_config:

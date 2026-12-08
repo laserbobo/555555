@@ -148,7 +148,7 @@ sudo apt-get update && sudo apt-get -y upgrade
 curl -fsSL https://get.docker.com | sudo sh
 sudo usermod -aG docker ubuntu
 ```
-做完後輸入 `exit` 登出，再用第 4 步的指令重新連進來（讓權限生效）。
+做完後輸入 `exit` 登出，再用第 4 步的指令重新連進來（讓權限生效）。若不想重新登入，之後的 `docker` 指令前面加 `sudo` 也可以。
 
 **做對會看到**：重新連線後輸入 `docker version`，會顯示 Client 與 Server 兩段版本資訊，沒有 `permission denied`。
 
@@ -249,10 +249,10 @@ docker compose --profile https up -d --build
 | 看最近紀錄 | `docker compose logs --tail 50 app` |
 | 健康檢查 | `curl -s localhost:8000/api/health`（`"ok":true` 代表最近有成功掃描） |
 | 更新到最新版 | `git pull && docker compose --profile https up -d --build` |
-| 停止 | `docker compose --profile https down`（資料保留在 `data/`） |
-| 備份資料 | `cp data/app.db ~/app-backup-$(date +%F).db` |
+| 停止 | `docker compose --profile https down`（資料保留在 Docker volume `app_data`） |
+| 備份資料 | `docker compose cp app:/data/app.db ~/app-backup-$(date +%F).db` |
 
-**資料存在哪裡**：`~/trading-intel/data/app.db`（SQLite 單一檔案）。刪掉這個檔案等於從頭開始累積，「即時績效」的起算時間也會重設。
+**資料存在哪裡**：Docker volume `app_data` 裡的 `/data/app.db`（SQLite 單一檔案）。執行 `docker compose down -v` 會連資料一起刪除，等於從頭開始累積，「即時績效」的起算時間也會重設，請勿隨意加 `-v`。
 
 ---
 
