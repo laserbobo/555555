@@ -4,6 +4,21 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
+### 新增
+- 第一個可執行的網頁版（FastAPI＋SQLite，ADR-0002）：
+  - 市場：BTC、ETH、SOL、黃金 XAU、WTI 原油 CL（USDT 永續，4 小時 K 線）。
+  - 行情來源層：幣安 → OKX → Bybit 自動備援，處理 HTTP 451／403 封鎖（ADR-0003）；示範模式（合成資料）。
+  - 訊號：Vegas 隧道回踩（ATR 分檔止損、1R 出半保本、3R）、MACD 柱背離（雙／三背離、1.1R）。
+  - 事後評分：發布即鎖定；計入手續費、滑價、資金費率；同 K 線先後不明一律算止損；即時／遲到／回測分開統計。
+  - 網頁：深色手機版，市場分頁、績效卡（R）、累積 R 曲線、每月結果、最近訊號、訊號詳情。
+  - 選用 Telegram 播報（預設關閉）。
+- Docker／docker compose／Caddy（自動 HTTPS）、`run.sh`、`.env.example`。
+- Oracle Cloud 部署指南 `docs/deploy/oracle-cloud.md`。
+- 27 項測試（指標、策略、評分、統計、來源解析、備援、鎖定欄位）。
+- ADR-0002、ADR-0003；整合建議狀態更新。
+
 ## [0.1.0] - 2026-12-08
 
 ### 新增

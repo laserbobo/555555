@@ -17,3 +17,15 @@
 | 播報 | 推送重要行情、資金異動、交易訊號 | 通道（網頁、Telegram 等） |
 | 網頁呈現 | 簡潔直觀的儀表板 | 前端框架、更新方式 |
 | 部署維運 | Oracle Cloud 24 小時運作、HTTPS | 容器化、監控、憑證 |
+
+## v0.2.0 實際實作
+
+```
+來源層 app/sources（binance → okx → bybit 備援，或 demo）
+  → engine：只取已收盤 4H K 線、檢查資料品質與是否過期
+  → strategies：Vegas 隧道回踩、MACD 柱背離（ATR 止損）
+  → store：訊號發布即鎖定（SQLite）
+  → grading：事後評分（扣成本），分即時／遲到／回測
+  → api + static：網頁與 JSON API；alerts：選用 Telegram
+```
+部署：Docker compose（app＋Caddy 自動 HTTPS），見 `docs/deploy/oracle-cloud.md`。

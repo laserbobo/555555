@@ -1,0 +1,33 @@
+# 本機：docker compose up -d app          → http://localhost:8000
+# 雲端（含 HTTPS）：docker compose --profile https up -d
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./data:/data
+    ports:
+      - "${APP_BIND:-127.0.0.1}:8000:8000"
+
+  caddy:
+    image: caddy:2
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on: [app]
+    environment:
+      # 請在 .env 設定 SITE_ADDRESS（網域，或 IP.sslip.io）；未設定時只提供 http://localhost
+      SITE_ADDRESS: ${SITE_ADDRESS:-http://localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

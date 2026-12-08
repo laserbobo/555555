@@ -8,3 +8,5 @@
 | 編號 | 標題 | 狀態 | 日期 |
 |------|------|------|------|
 | [0001](0001-record-decisions-with-adr.md) | 以 ADR 記錄架構決策 | 已接受 | 2026-12-08 |
+| [0002](0002-tech-stack-v0.2.md) | 第一版技術選型（FastAPI＋SQLite＋Docker＋Caddy） | 已接受 | 2026-12-09 |
+| [0003](0003-data-sources-and-region.md) | 行情來源備援與部署地區 | 已接受 | 2026-12-09 |

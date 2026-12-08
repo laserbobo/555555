@@ -1,0 +1,80 @@
+"""設定：全部來自環境變數，機密不進版控。"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    v = os.environ.get(name)
+    if v is None or v.strip() == "":
+        return default
+    return v.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_float(name: str, default: float) -> float:
+    v = os.environ.get(name)
+    return float(v) if v not in (None, "") else default
+
+
+def _env_int(name: str, default: int) -> int:
+    v = os.environ.get(name)
+    return int(v) if v not in (None, "") else default
+
+
+@dataclass(frozen=True)
+class CostModel:
+    """每筆交易成本假設（單邊，比例）。預設採保守的 taker 費率。"""
+
+    fee_rate: float = 0.0005        # 0.05% 手續費（單邊）
+    slippage_rate: float = 0.0002   # 0.02% 滑價（單邊）
+    funding_rate_8h: float = 0.0001  # 每 8 小時 0.01% 資金費率（保守視為成本）
+
+    def snapshot(self) -> dict:
+        return {"fee_rate": self.fee_rate, "slippage_rate": self.slippage_rate,
+                "funding_rate_8h": self.funding_rate_8h}
+
+
+@dataclass(frozen=True)
+class Settings:
+    data_dir: str = "./data"
+    sources: tuple[str, ...] = ("binance", "okx", "bybit")
+    demo_mode: bool = False
+    scan_interval_sec: int = 300
+    history_bars: int = 3000
+    timeframe: str = "4h"
+    costs: CostModel = field(default_factory=CostModel)
+    alerts_enabled: bool = False
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    public_url: str = ""
+    http_timeout_sec: float = 15.0
+
+    @property
+    def db_path(self) -> str:
+        return os.path.join(self.data_dir, "app.db")
+
+
+def load_settings() -> Settings:
+    demo = _env_bool("DEMO_MODE", False)
+    sources = tuple(s.strip() for s in os.environ.get(
+        "DATA_SOURCES", "binance,okx,bybit").split(",") if s.strip())
+    if demo:
+        sources = ("demo",)
+    return Settings(
+        data_dir=os.environ.get("DATA_DIR", "./data"),
+        sources=sources,
+        demo_mode=demo,
+        scan_interval_sec=_env_int("SCAN_INTERVAL_SEC", 300),
+        history_bars=_env_int("HISTORY_BARS", 3000),
+        costs=CostModel(
+            fee_rate=_env_float("FEE_RATE", 0.0005),
+            slippage_rate=_env_float("SLIPPAGE_RATE", 0.0002),
+            funding_rate_8h=_env_float("FUNDING_RATE_8H", 0.0001),
+        ),
+        alerts_enabled=_env_bool("ALERTS_ENABLED", False),
+        telegram_bot_token=os.environ.get("TELEGRAM_BOT_TOKEN", ""),
+        telegram_chat_id=os.environ.get("TELEGRAM_CHAT_ID", ""),
+        public_url=os.environ.get("PUBLIC_URL", ""),
+        http_timeout_sec=_env_float("HTTP_TIMEOUT_SEC", 15.0),
+    )

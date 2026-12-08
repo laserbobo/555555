@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crypto AI Trading Intelligence</title>
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<div id="demo-banner" class="banner" hidden>示範資料：目前使用合成行情（DEMO_MODE），所有數字都不是真實市場結果。</div>
+<header class="top">
+  <div>
+    <h1>交易情報站</h1>
+    <div class="sub" id="status-line">載入中…</div>
+  </div>
+</header>
+
+<main>
+  <nav class="tabs" id="market-tabs"></nav>
+
+  <section class="strip" id="market-strip"></section>
+
+  <section class="section">
+    <div class="section-head">
+      <h2><span class="dot"></span><span id="perf-title">實盤績效</span></h2>
+      <div class="seg" id="mode-seg">
+        <button data-mode="live" class="on">即時（上線後）</button>
+        <button data-mode="backtest">歷史回測</button>
+      </div>
+    </div>
+    <div class="seg small" id="strategy-seg">
+      <button data-strategy="" class="on">全部策略</button>
+      <button data-strategy="vegas">Vegas 隧道</button>
+      <button data-strategy="macd_div">MACD 背離</button>
+    </div>
+    <p class="hint" id="perf-hint"></p>
+    <div class="grid" id="cards"></div>
+    <p class="warn" id="sample-warn" hidden></p>
+  </section>
+
+  <section class="section">
+    <h2>累積 R 曲線 <small>（已扣手續費、滑價、資金費率）</small></h2>
+    <div class="panel"><svg id="equity" viewBox="0 0 360 180" preserveAspectRatio="none"></svg></div>
+  </section>
+
+  <section class="section">
+    <h2>每月結果</h2>
+    <div class="panel"><table class="tbl" id="monthly"></table></div>
+  </section>
+
+  <section class="section">
+    <h2>最近訊號 <small>（台灣時間，點擊看詳情）</small></h2>
+    <div class="panel"><table class="tbl click" id="recent"></table></div>
+  </section>
+
+  <section class="section">
+    <h2>規則與口徑</h2>
+    <div class="panel text" id="rules"></div>
+  </section>
+</main>
+
+<footer class="foot" id="foot"></footer>
+
+<div class="modal" id="modal" hidden>
+  <div class="sheet">
+    <button class="close" id="modal-close" aria-label="關閉">×</button>
+    <div id="modal-body"></div>
+  </div>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

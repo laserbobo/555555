@@ -1,0 +1,113 @@
+"""事後評分：訊號在發布時就鎖定（進場、止損、目標、規則版本），之後只用其後的已收盤 K 線判定結果。
+
+保守規則：
+- 同一根 K 線同時碰到止損與目標 → 無法判斷先後，一律當作止損，並標記 ambiguous。
+- 成本：進出場各計一次手續費＋滑價，持有期間每 8 小時計一次資金費率（保守視為成本）。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from app.config import CostModel
+from app.indicators import Candle
+
+
+@dataclass
+class Outcome:
+    status: str = "OPEN"          # OPEN / CLOSED
+    tp1_hit: bool = False
+    best_tp: int = 0              # 期間最高碰到第幾個目標（0–3）
+    exit_ts: int | None = None    # 出場那根 K 線的收盤時間
+    exit_reason: str | None = None  # STOP / TP / BE / TIMEOUT
+    gross_r: float | None = None
+    net_r: float | None = None
+    cost_r: float | None = None
+    ambiguous: bool = False
+    bars_held: int = 0
+
+
+def grade(direction: str, entry: float, stop: float, tp1: float, tp2: float | None,
+          tp3: float | None, exit_plan: str, max_hold_bars: int,
+          bars_after: list[Candle], tf_sec: int, costs: CostModel) -> Outcome:
+    s = 1 if direction == "LONG" else -1
+    risk = abs(entry - stop)
+    o = Outcome()
+    if risk <= 0:
+        o.status, o.exit_reason, o.gross_r, o.net_r = "CLOSED", "INVALID", 0.0, 0.0
+        return o
+
+    def reached(c: Candle, level: float | None) -> bool:
+        if level is None:
+            return False
+        return c.high >= level if s > 0 else c.low <= level
+
+    def hit_stop(c: Candle, level: float) -> bool:
+        return c.low <= level if s > 0 else c.high >= level
+
+    def r_of(price: float) -> float:
+        return s * (price - entry) / risk
+
+    legs: list[tuple[float, float]] = []  # (比例, 出場價)
+    remaining = 1.0
+    cur_stop = stop
+    phase = 1
+    for n, c in enumerate(bars_after[:max_hold_bars], start=1):
+        o.bars_held = n
+        for lvl, idx in ((tp1, 1), (tp2, 2), (tp3, 3)):
+            if reached(c, lvl) and not (phase == 1 and hit_stop(c, cur_stop)):
+                o.best_tp = max(o.best_tp, idx)
+        if phase == 1:
+            st, tp = hit_stop(c, cur_stop), reached(c, tp1)
+            if st:
+                o.ambiguous = tp
+                o.best_tp = 0 if tp else o.best_tp
+                legs.append((remaining, cur_stop))
+                remaining = 0
+                o.exit_reason = "STOP"
+            elif tp:
+                o.tp1_hit = True
+                if exit_plan == "full_at_tp1":
+                    legs.append((remaining, tp1))
+                    remaining = 0
+                    o.exit_reason = "TP"
+                else:
+                    legs.append((0.5, tp1))
+                    remaining = 0.5
+                    cur_stop = entry
+                    phase = 2
+                    continue  # 第二階段從下一根開始，避免同一根內順序不明
+        else:
+            st, tp = hit_stop(c, cur_stop), reached(c, tp3)
+            if st:
+                o.ambiguous = tp
+                legs.append((remaining, cur_stop))
+                remaining = 0
+                o.exit_reason = "BE"
+            elif tp:
+                legs.append((remaining, tp3))  # type: ignore[arg-type]
+                remaining = 0
+                o.exit_reason = "TP"
+        if remaining == 0:
+            o.exit_ts = c.ts + tf_sec
+            break
+    else:
+        if len(bars_after) >= max_hold_bars and remaining > 0:
+            last = bars_after[max_hold_bars - 1]
+            legs.append((remaining, last.close))
+            remaining = 0
+            o.exit_reason = "TIMEOUT"
+            o.exit_ts = last.ts + tf_sec
+            o.bars_held = max_hold_bars
+
+    if remaining > 0:
+        o.status = "OPEN"
+        return o
+    o.status = "CLOSED"
+    o.gross_r = sum(w * r_of(px) for w, px in legs)
+    side_cost = costs.fee_rate + costs.slippage_rate
+    hours = o.bars_held * tf_sec / 3600
+    cost_price = entry * side_cost + sum(w * px * side_cost for w, px in legs) \
+        + entry * costs.funding_rate_8h * (hours / 8)
+    o.cost_r = cost_price / risk
+    o.net_r = o.gross_r - o.cost_r
+    return o
