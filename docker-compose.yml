@@ -11,6 +11,11 @@ services:
       - ./data:/data
     ports:
       - "${APP_BIND:-127.0.0.1}:8000:8000"
+    # 記憶體上限：讓 1 GB 的免費主機（E2.1.Micro）也能穩定運作；實際用量約 80–150 MB
+    mem_limit: 384m
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
 
   caddy:
     image: caddy:2
@@ -27,6 +32,10 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    mem_limit: 128m
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
 
 volumes:
   caddy_data:

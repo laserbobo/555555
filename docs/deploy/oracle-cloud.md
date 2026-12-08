@@ -56,7 +56,8 @@
 2. **Image（作業系統）**：按「Change image」→ 選 **Ubuntu** → 選 **Canonical Ubuntu 24.04**（如果有 Minimal 版，選一般版即可）。
 3. **Shape（機器規格）**：按「Change shape」：
    - 首選：「Ampere」→ **VM.Standard.A1.Flex**，設 **1 OCPU、6 GB 記憶體**（免費額度內，效能好）。
-   - 如果建立時出現 **「Out of capacity」**（容量不足，很常見）：改選「Specialty and previous generation」→ **VM.Standard.E2.1.Micro**（AMD，1 GB 記憶體，同樣永久免費）。本系統在這台也跑得動，只需要多做第 5 步的「加 swap」。
+   - 如果建立時出現 **「Out of capacity」**（容量不足，很常見），或找不到 A1：改選「Specialty and previous generation」→ **VM.Standard.E2.1.Micro**（AMD，1 OCPU、1 GB 記憶體，標示「適用永遠免費」）。本系統在這台也跑得動，只要照第 5-1 步加 swap。
+   - ⚠️ 規格清單裡**沒有**「Always Free／適用永遠免費」標示的（例如 E2.1、E3.Flex、Standard2.x）都會收費，不要選。
    - 確認規格旁邊有「Always Free-eligible」字樣。
 4. **Networking**：保持預設（會自動建立虛擬網路 VCN 與公開子網），確認 **「Assign a public IPv4 address」是打勾的**。
 5. **Add SSH keys（登入金鑰）**：選 **「Generate a key pair for me」**，按 **「Save private key」** 下載檔案（檔名類似 `ssh-key-2026-12-09.key`）。
@@ -130,7 +131,18 @@ Oracle 有兩道防火牆，都要打開。第二道在第 5 步處理，這裡�
 
 以下指令逐段複製、貼上、按 Enter（在 PowerShell／終端機按滑鼠右鍵即可貼上）。
 
-**5-1 更新系統並安裝 Docker**
+**5-1 先加 2 GB swap（虛擬記憶體）** — E2.1.Micro 只有 1 GB 記憶體，**這一步一定要做**，否則更新系統或建置時可能因記憶體不足而卡住。
+```bash
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
+sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+free -h
+```
+**做對會看到**：最後的表格中，Swap 那一列的 total 是 `2.0Gi`。
+
+**出錯會看到**：`fallocate: fallocate failed: Text file busy`，代表已經加過了，可以略過這一步。
+
+**5-2 更新系統並安裝 Docker**
 ```bash
 sudo apt-get update && sudo apt-get -y upgrade
 curl -fsSL https://get.docker.com | sudo sh
@@ -140,7 +152,7 @@ sudo usermod -aG docker ubuntu
 
 **做對會看到**：重新連線後輸入 `docker version`，會顯示 Client 與 Server 兩段版本資訊，沒有 `permission denied`。
 
-**5-2 打開主機防火牆的 80、443**（Oracle 的 Ubuntu 映像檔預設擋住這兩個埠）
+**5-3 打開主機防火牆的 80、443**（Oracle 的 Ubuntu 映像檔預設擋住這兩個埠）
 ```bash
 sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT
 sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 443 -j ACCEPT
@@ -148,14 +160,6 @@ sudo apt-get install -y iptables-persistent
 sudo netfilter-persistent save
 ```
 安裝 `iptables-persistent` 時如果跳出藍色畫面問要不要儲存目前規則，選 **Yes**。
-
-**5-3（只有選 E2.1.Micro、1 GB 記憶體時需要）加 2 GB swap**
-```bash
-sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
-sudo mkswap /swapfile && sudo swapon /swapfile
-echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
-```
-**做對會看到**：輸入 `free -h`，Swap 那一列顯示 `2.0Gi`。
 
 ---
 
@@ -215,7 +219,9 @@ PUBLIC_URL=https://140-238-1-2.sslip.io
 ```bash
 docker compose --profile https up -d --build
 ```
-第一次會花 2–5 分鐘下載與建置。
+第一次會花 3–8 分鐘下載與建置（E2.1.Micro 較慢，屬正常）。建置只安裝 3 個小套件，加上第 5-1 步的 swap，1 GB 記憶體足夠。
+
+> 記憶體用量：網頁服務約 80–150 MB（上限設 384 MB），Caddy 約 20–40 MB（上限 128 MB），兩者合計遠低於 1 GB。
 
 **做對會看到**：
 1. 最後出現 `Container trading-intel-app-1 Started` 與 `Container trading-intel-caddy-1 Started`。
