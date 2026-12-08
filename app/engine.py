@@ -9,7 +9,7 @@ from typing import Any, Callable
 from app.config import Settings
 from app.grading import grade
 from app.indicators import Candle
-from app.markets import MARKETS, Market
+from app.markets import MARKETS, Market, set_radar_markets
 from app.sources.base import TF_SECONDS, Source, SourceError
 from app.flows import COOLDOWN_SEC, detect_events
 from app.state import market_state
@@ -155,6 +155,10 @@ class Engine:
         for strat, detect in STRATEGIES.items():
             flags = EXIT_FLAGS[strat](bars) if strat in EXIT_FLAGS else None
             existing = self.store.signals(market=market.key, strategy=strat)
+            # 新加入的市場或策略：從第一次掃描起才算「即時」，之前的歷史一律當回測（不產生大量遲到訊號）
+            since_key = f"since:{market.key}:{strat}"
+            default = live_since if existing else now - LATE_GRACE_SEC
+            since = max(live_since, int(self.store.meta_default(since_key, str(default))))
             for sig in detect(bars):
                 if sig.bar_index < MIN_BARS - 1:
                     continue
@@ -164,7 +168,7 @@ class Engine:
                     continue
                 if self._blocked(existing, bar_close):
                     continue  # 同市場同策略已有尚未出場的訊號，一次只持有一筆
-                if bar_close < live_since:
+                if bar_close < since:
                     mode = "backtest"
                 elif not allow_live:
                     continue
@@ -234,8 +238,31 @@ class Engine:
                     self.flow_notifier({**ev, "id": fid, "ts": now},
                                        Market(key, coin["coin"] + "（小幣雷達）", "alt", {}))
         radar.update_outcomes(self.store, prices, now)
+        if self.s.radar_signals:
+            self._update_radar_markets(snap, now)
         self.store.set_meta("radar", json.dumps(snap, ensure_ascii=False))
         return snap
+
+    def _update_radar_markets(self, snap: dict, now: int) -> None:
+        """雷達前段（RADAR_DEEP）的幣自動加入掃描，跑策略與模型；最後出現後保留 radar_keep_hours，
+        有未結束訊號的幣會留到訊號結束。最多 radar_signal_max 個。"""
+        seen = json.loads(self.store.get_meta("radar_markets") or "{}")
+        for c in snap["coins"][: self.s.radar_deep]:
+            if c.get("symbol") == c["coin"] + "USDT":
+                seen[c["coin"]] = now
+        keep = {}
+        for coin, ts in seen.items():
+            has_open = bool(self.store.signals(market=coin, status="OPEN"))
+            if now - ts <= self.s.radar_keep_hours * 3600 or has_open:
+                keep[coin] = ts
+        ranked = sorted(keep.items(), key=lambda kv: kv[1], reverse=True)[: self.s.radar_signal_max]
+        keep = dict(ranked)
+        self.store.set_meta("radar_markets", json.dumps(keep))
+        set_radar_markets(list(keep))
+
+    def restore_radar_markets(self) -> None:
+        if self.s.radar_signals:
+            set_radar_markets(list(json.loads(self.store.get_meta("radar_markets") or "{}")))
 
     async def scan_all(self) -> list[dict]:
         out = []

@@ -41,7 +41,7 @@ function resultTag(s) {
 }
 
 function renderTabs() {
-  const tabs = [{ key: "", name: "全部" }].concat(state.overview.markets.map((m) => ({ key: m.key, name: m.name })), [{ key: "RADAR", name: "小幣雷達" }]);
+  const tabs = [{ key: "", name: "全部" }].concat(state.overview.markets.filter((m) => m.kind !== "radar" || m.key === state.market).map((m) => ({ key: m.key, name: m.name })), [{ key: "RADAR", name: "小幣雷達" }]);
   $("#market-tabs").innerHTML = tabs.map((t) =>
     `<button data-m="${t.key}" class="${t.key === state.market ? "on" : ""}">${esc(t.name)}</button>`).join("");
   $("#market-tabs").querySelectorAll("button").forEach((b) => b.onclick = () => { state.market = b.dataset.m; refresh(); });
@@ -51,8 +51,11 @@ function stateText(st) {
   if (!st) return "等待第一次掃描";
   return { OK: "正常", WARMUP: "資料累積中", STALE: "資料過期，暫停新訊號", NO_DATA: "所有來源都無法取得", ERROR: "錯誤" }[st.state] || st.state;
 }
+function shownMarkets() {
+  return state.overview.markets.filter((m) => state.market ? m.key === state.market : m.kind !== "radar");
+}
 function renderStrip() {
-  const list = state.overview.markets.filter((m) => !state.market || m.key === state.market);
+  const list = shownMarkets();
   $("#market-strip").innerHTML = list.map((m) => {
     const st = m.status || {};
     const t = st.ticker || {};
@@ -91,8 +94,22 @@ function renderSummary(data) {
   w.hidden = !s.small_sample;
   w.textContent = s.closed === 0 ? "目前還沒有已結束的樣本。" : `樣本只有 ${s.closed} 筆（少於 30 筆），統計結果不穩定，請勿過度解讀。`;
   renderEquity(s.equity);
+  renderByStrategy(data.by_strategy || {});
   renderMonthly(s.monthly);
   renderRecent(data.recent);
+}
+
+function lowConf(s) {
+  const m = (state.overview.markets || []).find((x) => x.key === s.market);
+  return (state.overview.validation || {})[s.strategy] !== "通過" || (m && m.kind === "radar");
+}
+
+function renderByStrategy(by) {
+  const rows = Object.entries(by).filter(([, v]) => v.closed || v.open);
+  $("#by-strategy").innerHTML = "<thead><tr><th>策略／模型</th><th>筆數</th><th>勝率</th><th>平均 R</th><th>合計 R</th><th>驗證</th></tr></thead><tbody>" +
+    (rows.length ? rows.map(([k, v]) => `<tr><td>${esc(state.overview.strategies[k] || k)}</td><td>${v.closed}${v.open ? ` <span class="mut">+${v.open}</span>` : ""}</td>
+      <td>${pct(v.win_rate)}</td><td class="${cls(v.avg_r)}">${r(v.avg_r)}</td><td class="${cls(v.total_r)}">${r(v.total_r)}</td><td>${verdictTag(k)}</td></tr>`).join("")
+      : '<tr><td colspan="6" class="mut">尚無資料</td></tr>') + "</tbody>";
 }
 
 function renderEquity(pts) {
@@ -129,7 +146,7 @@ function renderRecent(rows) {
   t.innerHTML = "<thead><tr><th>時間</th><th>標的</th><th>方向</th><th>策略</th><th>結果</th><th>R</th></tr></thead><tbody>" +
     (rows.length ? rows.map((s) => `<tr data-id="${s.id}"><td>${tw(s.bar_close_ts)}</td><td>${esc(marketName(s.market))}</td>
       <td class="${s.direction === "LONG" ? "pos" : "neg"}">${s.direction === "LONG" ? "多" : "空"}</td>
-      <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}</td><td>${resultTag(s)}</td>
+      <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}${lowConf(s) ? ' <span class="tag late">信心較低</span>' : ""}</td><td>${resultTag(s)}</td>
       <td class="${cls(s.net_r)}">${s.net_r === null ? "" : r(s.net_r)}</td></tr>`).join("")
       : '<tr><td colspan="6" class="mut">尚無訊號</td></tr>') + "</tbody>";
   t.querySelectorAll("tbody tr[data-id]").forEach((tr) => tr.onclick = () => openSignal(tr.dataset.id));
@@ -218,9 +235,7 @@ function flowBlock(f) {
   </div>`;
 }
 
-function renderStates() {
-  const list = state.overview.markets.filter((m) => !state.market || m.key === state.market);
-  $("#states").innerHTML = list.map((m) => {
+function stateCard(m) {
     const st = m.status || {};
     const pn = st.panel;
     if (!pn) return `<div class="st"><div class="h"><b>${esc(m.name)}</b><span class="badge wait">等待資料</span></div></div>`;
@@ -234,7 +249,9 @@ function renderStates() {
       <div class="q">支撐 ${zone(pn.support)}・壓力 ${zone(pn.resistance)}・ATR ${num(pn.atr)}</div>
       ${flowBlock(st.flow)}
     </div>`;
-  }).join("");
+}
+function renderStates() {
+  $("#states").innerHTML = shownMarkets().map(stateCard).join("");
 }
 
 function renderFlows(rows) {
@@ -292,13 +309,86 @@ function renderRadar(d) {
       <td>${ratio(c.retail_ls)}／${ratio(c.top_ls)}</td>
       <td>${c.chased ? '<span class="tag to">已大幅移動</span> ' : ""}${esc(c.quadrant || "")}<div class="sm">${st}</div></td></tr>`;
     }).join("") : '<tr><td colspan="8" class="mut">沒有符合條件的幣</td></tr>') + "</tbody>";
+  const tracked = state.overview.markets.filter((m) => m.kind === "radar");
+  $("#radar-tracked").innerHTML = tracked.length ? tracked.map(stateCard).join("") : '<p class="mut">目前沒有（雷達第一輪後自動加入）</p>';
   $("#radar-light").innerHTML = rd.light.length ? rd.light.map((x) =>
     `<span class="chip"><b>${esc(x.coin)}</b> <span class="${cls(x.change_24h_pct)}">${sgn(x.change_24h_pct, 1)}</span> ${x.flags.map(esc).join("・")}</span>`).join("")
     : '<span class="mut">目前沒有</span>';
 }
 
+const FEED_SEEN = "feedSeen", OPT_B = "optBrowser", OPT_S = "optSound";
+let feedItems = [], feedPrimed = false;
+function feedText(x) {
+  const dir = x.direction === "LONG" ? "多" : "空";
+  return x.type === "signal" ? `${x.market_name}｜${x.title}｜做${dir}` : `${x.market_name}｜資金異動｜${x.title}`;
+}
+function beep() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.value = 880; g.gain.value = 0.08; o.connect(g); g.connect(ctx.destination);
+    o.start(); o.stop(ctx.currentTime + 0.25);
+  } catch (e) { /* 不支援就略過 */ }
+}
+async function pollFeed() {
+  try {
+    const d = await getJSON("/api/feed?limit=60");
+    const seen = +(localStorage.getItem(FEED_SEEN) || 0);
+    const prevTop = feedItems.length ? feedItems[0].ts : null;
+    feedItems = d.items;
+    const unread = feedItems.filter((x) => x.ts > seen).length;
+    $("#bell-n").hidden = unread === 0; $("#bell-n").textContent = unread > 99 ? "99+" : unread;
+    if (feedPrimed && prevTop !== null) {
+      const fresh = feedItems.filter((x) => x.ts > prevTop);
+      if (fresh.length) {
+        if (localStorage.getItem(OPT_S) === "1") beep();
+        if (localStorage.getItem(OPT_B) === "1" && "Notification" in window && Notification.permission === "granted") {
+          fresh.slice(0, 3).forEach((x) => new Notification("交易情報站", { body: feedText(x), tag: x.type + x.id }));
+        }
+      }
+    }
+    feedPrimed = true;
+    if (!$("#feed").hidden) renderFeed();
+  } catch (e) { /* 下次再試 */ }
+}
+function renderFeed() {
+  const seen = +(localStorage.getItem(FEED_SEEN) || 0);
+  $("#feed-list").innerHTML = feedItems.length ? feedItems.map((x) => {
+    const dir = x.direction === "LONG" ? "pos" : "neg";
+    const tags = x.type === "signal"
+      ? `${x.late ? '<span class="tag late">遲到</span>' : ""}${x.low_confidence ? '<span class="tag late">信心較低</span>' : '<span class="tag tp2">回測通過</span>'}`
+      : (x.chased ? '<span class="tag to">已大幅移動</span>' : '<span class="tag open">資金異動</span>');
+    const body = x.type === "signal" ? `進場 ${num(x.entry)}・止損 ${num(x.stop)}・TP1 ${num(x.tp1)}${x.status === "CLOSED" ? "・結果 " + r(x.net_r) : ""}` : esc(x.detail || "");
+    return `<div class="fi ${x.ts > seen ? "new" : ""}" ${x.type === "signal" ? `data-id="${x.id}"` : ""}>
+      <div><span class="${dir}">${x.type === "signal" ? (x.direction === "LONG" ? "做多" : "做空") : "●"}</span> <b>${esc(x.market_name)}</b> ${esc(x.title)} ${tags}</div>
+      <div class="sm">${tw(x.ts)}・${body}</div></div>`;
+  }).join("") : '<p class="mut">目前沒有通知。新的即時訊號與資金異動會出現在這裡。</p>';
+  $("#feed-list").querySelectorAll(".fi[data-id]").forEach((d) => d.onclick = () => { $("#feed").hidden = true; openSignal(d.dataset.id); });
+}
+$("#bell").onclick = () => {
+  const f = $("#feed"); f.hidden = !f.hidden;
+  if (!f.hidden) { renderFeed(); localStorage.setItem(FEED_SEEN, String(Math.floor(Date.now() / 1000))); $("#bell-n").hidden = true; }
+};
+$("#feed-close").onclick = () => { $("#feed").hidden = true; };
+$("#opt-browser").checked = localStorage.getItem(OPT_B) === "1";
+$("#opt-sound").checked = localStorage.getItem(OPT_S) === "1";
+$("#opt-browser").onchange = async (e) => {
+  if (e.target.checked && "Notification" in window && Notification.permission !== "granted") {
+    const p = await Notification.requestPermission();
+    if (p !== "granted") { e.target.checked = false; }
+  }
+  localStorage.setItem(OPT_B, e.target.checked ? "1" : "0"); renderChannels();
+};
+$("#opt-sound").onchange = (e) => { localStorage.setItem(OPT_S, e.target.checked ? "1" : "0"); if (e.target.checked) beep(); renderChannels(); };
+function renderChannels() {
+  const ch = state.overview?.channels; if (!ch) return;
+  const b = localStorage.getItem(OPT_B) === "1" ? "開" : "關", snd = localStorage.getItem(OPT_S) === "1" ? "開" : "關";
+  $("#channels").textContent = `通知管道：網頁通知中心 ${ch.web}・瀏覽器通知 ${b}・提示音 ${snd}・Telegram ${ch.telegram}`;
+}
+
 function renderStatic() {
   const ov = state.overview;
+  renderChannels();
   $("#demo-banner").hidden = !ov.demo;
   $("#status-line").textContent = `${ov.timeframe.toUpperCase()} K 線・最近掃描 ${tw(ov.last_scan)}（台灣時間）・來源順序 ${ov.sources.join(" → ")}`;
   $("#rules").innerHTML = `
@@ -309,6 +399,16 @@ function renderStatic() {
       <li><b>Vegas＋量能出場</b>：進場同 Vegas；收盤跌破（做空為站上）隧道時，若成交量 ≥ 20 根均量 3 倍立即出場，否則給 6 根 K 線緩衝再出場。</li>
       <li><b>SuperTrend 趨勢</b>：ATR10×2.5 翻轉、翻轉 K 線本身同向、震盪指數 ≤ 61.8（不在盤整）才進場；止損為 SuperTrend 線，反向翻轉時收盤出場。</li>
       <li><b>ADX＋隨機 RSI（1 小時，只做回測）</b>：4 小時 EMA200 定方向、ADX ≥ 50、隨機 RSI 從 20 以下金叉（做空相反）；1R 出一半、2R 出完。</li>
+    </ul>
+    <h3>你的六大交易模型（A～F，R009）</h3>
+    <ul>
+      <li>共同規則：擺動點要等右邊 3 根 K 線收完才算數；「有效反應」＝碰到關鍵位（0.25 ATR 內）後收盤回到內側，且是收針（影線 ≥ 2 倍實體）、吞沒或假突破收回；止損在關鍵位或反應 K 線外側再加 0.2 ATR；風險超過 3 ATR 不做；最近的目標（前高／前低、下一個關鍵位、型態推算）不到 1R 就不進場；有兩個目標時 TP1 出一半、止損移到進場價。</li>
+      <li><b>A 日線支撐阻力</b>：日線擺動高低點當關鍵位，4 小時 K 線碰到並有效反應。</li>
+      <li><b>B 趨勢線第三點</b>：最近兩個墊高的低點（或降低的高點）連線、之後收盤未破線，第三次碰線並有效反應。</li>
+      <li><b>C 水平二測</b>：5～60 根前的擺動高／低點，中間至少回落 1 ATR，再次測試同一水平（0.3 ATR 內）並受阻或假突破收回。</li>
+      <li><b>D 圖表結構</b>：雙頂／雙底、頭肩頂／頭肩底；第一根收盤破頸線且成交量 ≥ 1.2 倍均量才進場；目標含型態高度推算。三角形太主觀，暫不做；旗形歸 F。</li>
+      <li><b>E 震盪區間</b>：ADX ≤ 20、震盪指數 ≥ 55，上下沿各至少 2 個擺動點；碰邊界有效反應，目標中軸、對側邊界；突破後不追。</li>
+      <li><b>F 單邊趨勢延續</b>：EMA50 與 EMA200 同向且高低點墊高（或降低），6～20 根窄幅整理（≤ 2.5 ATR）後收盤順勢突破，K 線不超過 2 ATR。</li>
     </ul>
     <h3>市場狀態（四道門）</h3>
     <ul>
@@ -360,5 +460,6 @@ function syncSeg() {
 }
 document.querySelectorAll("#mode-seg button").forEach((b) => b.onclick = () => { state.mode = b.dataset.mode; state.autoMode = false; syncSeg(); refresh(); });
 
-refresh().then(() => { const m = location.hash.match(/^#signal-(\d+)$/); if (m) openSignal(m[1]); });
+refresh().then(() => { const m = location.hash.match(/^#signal-(\d+)$/); if (m) openSignal(m[1]); pollFeed(); });
 setInterval(refresh, 60000);
+setInterval(pollFeed, 60000);

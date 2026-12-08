@@ -20,7 +20,7 @@ from app.backtest import run_backtest
 from app.engine import Engine
 from app.flows import fetch_flow
 from app import radar
-from app.markets import CORE, MARKET_BY_KEY, MARKETS, set_watchlist
+from app.markets import MARKET_BY_KEY, MARKETS, set_watchlist
 from app.metrics import summarise
 from app.sources.binance import BinanceSource
 from app.sources.bybit import BybitSource
@@ -60,11 +60,13 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         engine = Engine(settings, store, sources, notifier=notifier,
                         flow_fetcher=flow_fetcher, flow_notifier=notifier.flow)
         state["engine"] = engine
+        engine.restore_radar_markets()
 
         async def radar_fn():
             if settings.demo_mode:
                 return radar.demo_scan(settings)
-            exclude = {m.key for m in MARKETS} | {m.symbols.get("binance", "")[:-4] for m in MARKETS}
+            fixed = [m for m in MARKETS if m.kind != "radar"]
+            exclude = {m.key for m in fixed} | {m.symbols.get("binance", "")[:-4] for m in fixed}
             src = sources.get("binance")
 
             async def klines(symbol: str):
@@ -133,11 +135,12 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             "sources": list(settings.sources),
             "costs": settings.costs.snapshot(),
             "alerts": bool(settings.alerts_enabled and settings.telegram_bot_token),
+            "channels": _channels(settings),
             "disclaimer": DISCLAIMER,
             "strategies": STRATEGY_NAMES,
             "live_strategies": list(STRATEGIES),
             "validation": _validation(store),
-            "markets": [{"key": m.key, "name": m.name, "group": m.group, "note": m.note,
+            "markets": [{"key": m.key, "name": m.name, "group": m.group, "note": m.note, "kind": m.kind,
                          "status": status.get(m.key)} for m in MARKETS],
         }
 
@@ -164,11 +167,36 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             rows = store.flows(market=market, limit=40)
         return {"flows": rows}
 
+    @app.get("/api/feed")
+    def feed(limit: int = Query(60, ge=1, le=200)) -> dict:
+        """通知中心：即時／遲到訊號＋資金異動，新的在前。"""
+        val = _validation(store)
+        items = []
+        for sg in store.signals(mode="live") + store.signals(mode="late"):
+            m = MARKET_BY_KEY.get(sg["market"])
+            v = val.get(sg["strategy"], "尚未驗證")
+            low = v != "通過" or (m is not None and m.kind == "radar")
+            items.append({"type": "signal", "id": sg["id"], "ts": sg["detected_at"], "market": sg["market"],
+                          "market_name": m.name if m else sg["market"], "direction": sg["direction"],
+                          "title": STRATEGY_NAMES.get(sg["strategy"], sg["strategy"]),
+                          "verdict": v, "low_confidence": low, "late": sg["mode"] == "late",
+                          "entry": sg["entry"], "stop": sg["stop"], "tp1": sg["tp1"],
+                          "status": sg["status"], "net_r": sg["net_r"]})
+        for f in store.flows(limit=limit):
+            items.append({"type": "flow", "id": f["id"], "ts": f["ts"], "market": f["market"],
+                          "market_name": (f["market"][len(radar.PREFIX):] + "（雷達）") if f["market"].startswith(radar.PREFIX)
+                          else (MARKET_BY_KEY[f["market"]].name if f["market"] in MARKET_BY_KEY else f["market"]),
+                          "direction": f["direction"], "title": f["label"], "chased": f["chased"],
+                          "detail": f["reasons"][0] if f["reasons"] else ""})
+        items.sort(key=lambda x: x["ts"], reverse=True)
+        return {"items": items[:limit], "channels": _channels(settings)}
+
     @app.get("/api/radar")
     def radar_view() -> dict:
         raw = store.get_meta("radar")
         return {"radar": json.loads(raw) if raw else None, "enabled": settings.radar_enabled,
-                "watchlist": [m.key for m in MARKETS[len(CORE):]]}
+                "watchlist": [m.key for m in MARKETS if m.kind == "watch"],
+                "tracked": [{"key": m.key, "status": store.market_status().get(m.key)} for m in MARKETS if m.kind == "radar"]}
 
     @app.get("/api/backtest")
     def backtest() -> dict:
@@ -194,6 +222,18 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app
+
+
+def _channels(settings: Settings) -> dict:
+    tg_ready = bool(settings.telegram_bot_token and settings.telegram_chat_id)
+    if settings.alerts_enabled and tg_ready:
+        tg = "開"
+    elif settings.alerts_enabled:
+        tg = "關（.env 缺 token 或 chat id）"
+    else:
+        tg = "關（ALERTS_ENABLED=0）"
+    return {"web": "開", "telegram": tg, "telegram_on": settings.alerts_enabled and tg_ready,
+            "radar_signals": settings.radar_signals}
 
 
 def _validation(store: Store) -> dict:

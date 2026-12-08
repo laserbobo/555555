@@ -12,8 +12,18 @@
   <div>
     <h1>交易情報站</h1>
     <div class="sub" id="status-line">載入中…</div>
+    <div class="sub" id="channels"></div>
   </div>
+  <button class="bell" id="bell" aria-label="通知">🔔<span class="badge-n" id="bell-n" hidden>0</span></button>
 </header>
+<div class="feed" id="feed" hidden>
+  <div class="feed-head"><b>通知</b>
+    <label><input type="checkbox" id="opt-browser"> 瀏覽器通知</label>
+    <label><input type="checkbox" id="opt-sound"> 提示音</label>
+    <button id="feed-close" class="close" aria-label="關閉">×</button>
+  </div>
+  <div id="feed-list"></div>
+</div>
 
 <main>
   <nav class="tabs" id="market-tabs"></nav>
@@ -21,9 +31,11 @@
   <section class="strip main-only" id="market-strip"></section>
 
   <section class="section radar-only">
-    <h2>小幣雷達 <small>（全市場輕掃描 → 候選抓持倉量 → 前段深入看四道門；只監控，不發策略訊號）</small></h2>
+    <h2>小幣雷達 <small>（全市場輕掃描 → 候選抓持倉量 → 前段深入看四道門；前段的幣自動跑策略與 A～F 模型）</small></h2>
     <p class="hint" id="radar-hint"></p>
     <div class="panel"><table class="tbl" id="radar"></table></div>
+    <h3 class="h3">雷達自動追蹤中的幣 <small class="mut">（前段的幣會自動跑策略與 A～F 模型；未納入驗證，訊號信心較低）</small></h3>
+    <div class="states" id="radar-tracked"></div>
     <h3 class="h3">全市場異常（24h 大幅移動、資金費率極端）</h3>
     <div class="chips" id="radar-light"></div>
   </section>
@@ -50,6 +62,8 @@
     <p class="hint" id="perf-hint"></p>
     <div class="grid" id="cards"></div>
     <p class="warn" id="sample-warn" hidden></p>
+    <h3 class="h3">各策略／模型績效 <small class="mut">（目前分頁與模式）</small></h3>
+    <div class="panel"><table class="tbl" id="by-strategy"></table></div>
   </section>
 
   <section class="section main-only">

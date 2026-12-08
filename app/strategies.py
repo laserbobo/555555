@@ -6,31 +6,8 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-
 from app.indicators import Candle, adx, atr, choppiness, ema, macd_hist, stoch_rsi, supertrend
-
-
-@dataclass
-class Signal:
-    strategy: str
-    strategy_version: str
-    direction: str            # LONG / SHORT
-    bar_index: int
-    bar_ts: int               # 訊號 K 線開盤時間（UTC 秒）
-    entry: float
-    stop: float
-    tp1: float
-    tp2: float | None
-    tp3: float | None
-    exit_plan: str            # full_at_tp1 / half_tp1_be_tp3 / half_tp1_trail
-    max_hold_bars: int
-    reasons: list[str] = field(default_factory=list)
-    params: dict = field(default_factory=dict)
-
-    @property
-    def risk(self) -> float:
-        return abs(self.entry - self.stop)
+from app.signal import Signal  # noqa: F401（其他模組從這裡匯入）
 
 
 def atr_tier_stop(c: Candle, atr_value: float, direction: str) -> tuple[float | None, str]:
@@ -395,3 +372,11 @@ EXIT_FLAGS = {"vegas_vol": vegas_exit_flags, "supertrend": supertrend_exit_flags
 BACKTEST_PLAN = [("vegas", "4h"), ("vegas_vol", "4h"), ("macd_div", "4h"), ("macd_div", "1d"),
                  ("supertrend", "4h"), ("adx_stochrsi", "1h")]
 ALL_DETECTORS = {**STRATEGIES, "adx_stochrsi": detect_adx_stochrsi}
+
+# 使用者的六大交易模型（R009，app/models.py）：與其他策略同樣即時偵測、同樣回測驗證
+from app.models import MODEL_NAMES, MODELS  # noqa: E402
+
+STRATEGIES.update(MODELS)
+STRATEGY_NAMES.update(MODEL_NAMES)
+ALL_DETECTORS.update(MODELS)
+BACKTEST_PLAN += [(k, "4h") for k in MODELS]

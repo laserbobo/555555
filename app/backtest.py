@@ -147,7 +147,7 @@ def run_all(histories: dict, settings: Settings) -> dict:
     """histories: {(market, tf): (source, candles)} → 報告。純計算。"""
     rows: list[dict] = []
     pooled: dict = {}
-    for m in MARKETS:
+    for m in [x for x in MARKETS if x.kind != "radar"]:
         hist = {tf: v for (k, tf), v in histories.items() if k == m.key}
         r, p = market_rows(m, hist, settings)
         rows += r
@@ -194,7 +194,7 @@ async def run_backtest(settings: Settings, store: Store, sources: dict, log=prin
     tfs = sorted({tf for _, tf in BACKTEST_PLAN})
     rows: list[dict] = []
     pooled: dict = {}
-    for m in list(MARKETS):
+    for m in [x for x in MARKETS if x.kind != "radar"]:  # 雷達幣名單會變，不納入驗證
         hist = {}
         for tf in tfs:
             src, data = await load_history(store, sources, m, tf, settings, log)

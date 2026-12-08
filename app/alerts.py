@@ -57,6 +57,16 @@ class TelegramNotifier:
     def active(self) -> bool:
         return bool(self.s.alerts_enabled and self.s.telegram_bot_token and self.s.telegram_chat_id)
 
+    def _quota(self) -> bool:
+        """每小時最多 telegram_max_per_hour 則（訊號＋資金異動合計）。"""
+        import time
+        now = time.time()
+        self._sent = [t for t in getattr(self, "_sent", []) if now - t < 3600]
+        if len(self._sent) >= self.s.telegram_max_per_hour:
+            return False
+        self._sent.append(now)
+        return True
+
     def verdict(self, strategy: str) -> str:
         rep = self.store.backtest_report()
         if not rep:
@@ -71,15 +81,19 @@ class TelegramNotifier:
         if not self.active or sig.get("notified"):
             return
         v = self.verdict(sig["strategy"])
-        if v != "通過" and not self.s.alert_unvalidated:
-            self.store.mark_notified(sig["id"], -2)  # 策略未通過驗證，不推播
+        if v == "未通過" and not self.s.alert_unvalidated:
+            self.store.mark_notified(sig["id"], -2)  # 回測未通過的策略不推播（網頁通知中心仍會顯示）
+            return
+        if not self._quota():
+            self.store.mark_notified(sig["id"], -3)  # 超過每小時上限，避免洗版
             return
         text = format_alert(sig, ctx["market"].name, self.s.public_url)
-        text = text.replace(DISCLAIMER, f"策略驗證：{v}\n{DISCLAIMER}")
+        label = "回測通過" if v == "通過" else f"{v}（信心較低）"
+        text = text.replace(DISCLAIMER, f"策略驗證：{label}\n{DISCLAIMER}")
         asyncio.get_event_loop().create_task(self._send(sig["id"], text))
 
     def flow(self, ev: dict, market) -> None:
-        if not self.active or not self.s.alert_flows:
+        if not self.active or not self.s.alert_flows or not self._quota():
             return
         t = datetime.fromtimestamp(ev["ts"], TAIPEI).strftime("%Y-%m-%d %H:%M")
         lines = [f"💰 資金異動｜{market.name}｜{ev['label']}", f"時間：{t}（台灣時間）",
@@ -105,3 +119,25 @@ class TelegramNotifier:
             self.store.mark_notified(signal_id, 1 if ok else -1)
         if not ok:
             log.warning("telegram send failed for signal %s", signal_id)
+
+
+def _test() -> None:
+    """python -m app.alerts --test：用 .env 的設定送一則測試訊息，確認 Telegram 設定正確。"""
+    from app.config import load_settings
+    s = load_settings()
+    if not (s.telegram_bot_token and s.telegram_chat_id):
+        print("❌ .env 沒有 TELEGRAM_BOT_TOKEN 或 TELEGRAM_CHAT_ID")
+        return
+    r = httpx.post(f"https://api.telegram.org/bot{s.telegram_bot_token}/sendMessage",
+                   json={"chat_id": s.telegram_chat_id, "text": "✅ 交易情報站測試訊息：Telegram 設定正確"},
+                   timeout=15)
+    ok = r.status_code == 200 and r.json().get("ok") is True
+    print("✅ 已送出，請到 Telegram 查看" if ok else f"❌ 失敗：HTTP {r.status_code} {r.text[:200]}")
+    if ok and not s.alerts_enabled:
+        print("提醒：ALERTS_ENABLED 目前是 0，正式播報還沒開。")
+
+
+if __name__ == "__main__":
+    import sys
+    if "--test" in sys.argv:
+        _test()

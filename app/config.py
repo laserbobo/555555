@@ -53,6 +53,10 @@ class Settings:
     backtest_interval_sec: int = 86400
     alert_unvalidated: bool = False
     alert_flows: bool = True
+    telegram_max_per_hour: int = 20
+    radar_signals: bool = True
+    radar_signal_max: int = 15
+    radar_keep_hours: int = 72
     watchlist: tuple[str, ...] = ()
     max_watchlist: int = 30
     radar_enabled: bool = True
@@ -94,6 +98,10 @@ def load_settings() -> Settings:
         backtest_interval_sec=_env_int("BACKTEST_INTERVAL_SEC", 86400),
         alert_unvalidated=_env_bool("ALERT_UNVALIDATED", False),
         alert_flows=_env_bool("ALERT_FLOWS", True),
+        telegram_max_per_hour=_env_int("TELEGRAM_MAX_PER_HOUR", 20),
+        radar_signals=_env_bool("RADAR_SIGNALS", True),
+        radar_signal_max=_env_int("RADAR_SIGNAL_MAX", 15),
+        radar_keep_hours=_env_int("RADAR_KEEP_HOURS", 72),
         watchlist=tuple(c.strip().upper() for c in os.environ.get("WATCHLIST", "").split(",") if c.strip()),
         max_watchlist=_env_int("MAX_WATCHLIST", 30),
         radar_enabled=_env_bool("RADAR_ENABLED", True),

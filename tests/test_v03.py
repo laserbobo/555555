@@ -178,3 +178,29 @@ def test_engine_scan_radar_records_events_and_outcomes(tmp_path):
     e = min((x for x in store.flows() if x["market"] == "radar:DEMOC"), key=lambda x: x["ts"])
     assert e["done"] == 1 and e["price_24h"] == 0.0080 and e["max_up_pct"] > 12
     assert store.get_meta("radar")
+
+
+def test_radar_coins_become_tracked_markets_and_feed(tmp_path):
+    from fastapi.testclient import TestClient
+    from app.api import create_app
+    from app.engine import Engine
+    from app.markets import set_radar_markets
+    store = Store(str(tmp_path / "t.db"))
+    eng = Engine(Settings(), store, {}, now_fn=lambda: NOW)
+    try:
+        async def fn():
+            return radar.demo_scan(Settings(), now=NOW)
+        asyncio.run(eng.scan_radar(fn))
+        tracked = [m.key for m in MARKETS if m.kind == "radar"]
+        assert set(tracked) == {"DEMOA", "DEMOB", "DEMOC"}
+        assert MARKET_BY_KEY["DEMOA"].symbols == {"binance": "DEMOAUSDT", "demo": "DEMOA"}
+        set_watchlist(["WIF"], 5)  # 自選清單重設時不會把雷達幣弄丟
+        assert "DEMOA" in MARKET_BY_KEY and "WIF" in MARKET_BY_KEY
+        app = create_app(Settings(data_dir=str(tmp_path), demo_mode=True, sources=("demo",)),
+                         start_scheduler=False)
+        with TestClient(app) as cl:
+            d = cl.get("/api/feed").json()
+            assert d["channels"]["web"] == "開" and d["channels"]["telegram_on"] is False
+    finally:
+        set_radar_markets([])
+        set_watchlist([], 0)

@@ -261,17 +261,22 @@ docker compose --profile https up -d --build
 
 ---
 
-## 選用：開啟 Telegram 播報
+## 通知
 
-預設是關閉的。若要開啟：
-1. 在 Telegram 搜尋 `@BotFather`，輸入 `/newbot` 建立 bot，取得 token。
+**預設只用網頁通知**：網頁右上角 🔔 會列出新的即時訊號與資金異動（有未讀數字）。在通知面板勾「瀏覽器通知」「提示音」，開著網頁時有新通知就會跳出／響一聲（設定存在你自己的瀏覽器，不需要任何金鑰）。網頁頂端會顯示每個通知管道目前是開還是關。
+
+## 選用：開啟 Telegram 播報（目前不開）
+
+模組已經做好，預設關閉。哪天要開：
+1. 在 Telegram 搜尋 `@BotFather`，輸入 `/newbot` 建立 bot，取得 token。**token 只貼在主機的 .env，不要貼到聊天或 git。**
 2. 傳一則訊息給你的 bot，然後在瀏覽器打開 `https://api.telegram.org/bot<你的token>/getUpdates`，找到 `"chat":{"id":數字`，這個數字就是 chat id。
-3. 編輯 `.env`：
+3. 編輯主機的 `.env`：
    ```
    ALERTS_ENABLED=1
    TELEGRAM_BOT_TOKEN=你的token
    TELEGRAM_CHAT_ID=你的chat id
    ```
-4. `docker compose --profile https up -d` 重新套用。
+4. `sudo docker compose --profile https up -d` 重新套用。
+5. 測試：`sudo docker compose exec app python -m app.alerts --test`，Telegram 收到「測試訊息」就代表設定正確；網頁頂端的 Telegram 會顯示「開」。
 
-只有「即時」訊號會推播，每則只送一次；回測與遲到的訊號不會推播。
+播報規則：只播「即時」訊號，每則只送一次；回測「未通過」的策略不播（網頁通知中心照樣顯示），「樣本不足」的會標「信心較低」；每小時最多 `TELEGRAM_MAX_PER_HOUR`（預設 20）則，避免洗版。
