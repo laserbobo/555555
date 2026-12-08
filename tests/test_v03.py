@@ -244,3 +244,17 @@ def test_door3_text_cases():
     t = market_state(cs, [], TF)["doors"][2]["text"]
     assert "無可用區間" not in t
     assert ("ATR" in t) or ("資料不足" in t)
+
+
+def test_deploy_info_reads_status_file(tmp_path, monkeypatch):
+    import json as _j
+    from app.api import _deploy_info
+    from app.config import Settings
+    s = Settings(data_dir=str(tmp_path))
+    monkeypatch.setenv("GIT_COMMIT", "")
+    assert _deploy_info(s).get("auto") is None
+    (tmp_path / "deploy-status.json").write_text(_j.dumps({
+        "branch": "main", "commit": "abc1234", "updated_at": 5,
+        "last_rollback": {"time": 9, "note": "x", "to": "def5678"}, "events": [{"kind": "updated"}]}))
+    d = _deploy_info(s)
+    assert d["auto"] and d["commit"] == "abc1234" and d["branch"] == "main" and d["last_rollback"]["to"] == "def5678"

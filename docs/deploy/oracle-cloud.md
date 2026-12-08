@@ -243,6 +243,8 @@ docker compose --profile https up -d --build
 
 ## 8. 日常維護
 
+> 建議開啟自動更新，之後就不用手動更新：見 [autoupdate.md](autoupdate.md)。
+
 | 想做的事 | 指令（先 `cd ~/trading-intel`） |
 |----------|------|
 | 看服務狀態 | `docker compose ps` |

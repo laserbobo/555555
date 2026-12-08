@@ -4,6 +4,9 @@ WORKDIR /srv
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
+ARG GIT_COMMIT=""
+ARG BUILD_TIME=""
+ENV GIT_COMMIT=$GIT_COMMIT BUILD_TIME=$BUILD_TIME
 RUN useradd --system --uid 10001 appuser && mkdir -p /data && chown appuser /data
 USER appuser
 EXPOSE 8000

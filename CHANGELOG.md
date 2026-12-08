@@ -4,6 +4,21 @@
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-09
+
+### 新增（主機自動更新）
+- `scripts/install-autoupdate.sh`：一行安裝 systemd 計時器，預設每 5 分鐘檢查追蹤的分支，只有在有新版時才更新。也提供 on／off／now／status／`--interval N`／`branch main` 子指令。
+- `scripts/autoupdate.sh` 的更新流程：
+  - 回測執行中或記憶體不足時延後到下一輪。
+  - 更新前先備份資料庫。
+  - 以低優先權建置。
+  - 建置後做健康檢查，失敗會自動退回上一版（程式碼和映像都退回）。
+  - 失敗過的版本不重試。
+  - 紀錄寫到 `/var/log/trading-intel-autoupdate.log`。
+- 網頁標題下方顯示版本、提交編號、自動更新狀態與上次更新時間；最近一次退回以紅字顯示。
+- 映像固定命名為 `trading-intel-app`，並帶入 GIT_COMMIT／BUILD_TIME。
+- 說明文件：`docs/deploy/autoupdate.md`。
+
 ## [0.4.6] - 2026-12-09
 
 ### 新增

@@ -43,6 +43,21 @@ def build_sources(settings: Settings, client: httpx.AsyncClient) -> dict:
     return {k: v for k, v in all_sources.items() if k in settings.sources}
 
 
+def _deploy_info(settings: Settings) -> dict:
+    """目前部署的版本、上次自動更新、最近一次退回（由 scripts/autoupdate.sh 寫入）。"""
+    info: dict = {"commit": (os.environ.get("GIT_COMMIT") or "")[:7] or None,
+                  "built_at": int(os.environ.get("BUILD_TIME") or 0) or None}
+    try:
+        with open(os.path.join(settings.data_dir, "deploy-status.json"), encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        return info
+    info.update({"auto": True, "branch": st.get("branch"), "updated_at": st.get("updated_at"),
+                 "last_rollback": st.get("last_rollback"), "events": st.get("events", [])[:5]})
+    info["commit"] = info["commit"] or st.get("commit")
+    return info
+
+
 def create_app(settings: Settings | None = None, start_scheduler: bool = True) -> FastAPI:
     settings = settings or load_settings()
     set_watchlist(list(settings.watchlist), settings.max_watchlist)
@@ -199,6 +214,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         status = store.market_status()
         return {
             "version": __version__,
+            "deploy": _deploy_info(settings),
             "demo": settings.demo_mode,
             "timeframe": settings.timeframe,
             "live_since": int(store.get_meta("live_since") or 0) or None,

@@ -193,6 +193,16 @@ function renderDiag(d) {
       <td class="sm">${x.total_r > 0 ? `前 5 筆占總獲利 ${pct(x.top5_share)}<br>${esc(x.best_market)} 占 ${pct(x.best_market_share)}` : "整體虧損"}<br>${Object.entries(x.by_market).map(([k, v]) => `${esc(k)} <span class="${cls(v.r)}">${money(v.r)}</span>`).join("・")}</td>
       <td class="sm">${Object.entries(x.by_year).map(([k, v]) => `${k}：<span class="${cls(v.r)}">${money(v.r)}</span>（${v.n}）`).join("<br>")}</td></tr>`).join("") + "</tbody>";
 }
+function renderDeploy(ov) {
+  const d = ov.deploy || {};
+  let t = `版本 ${esc(ov.version)}${d.commit ? "（" + esc(d.commit) + "）" : ""}`;
+  if (d.auto) t += `・自動更新開啟（${esc(d.branch || "")}）・上次更新 ${d.updated_at ? tw(d.updated_at, true) : "—"}`;
+  else if (d.built_at) t += `・建置於 ${tw(d.built_at, true)}`;
+  const rb = d.last_rollback;
+  if (rb && (!d.updated_at || rb.time > d.updated_at))
+    t += `・<b class="neg">最近一次更新失敗已退回：${tw(rb.time, true)}，${esc(rb.note)}（新版 ${esc(rb.to)} 未上線）</b>`;
+  $("#deploy").innerHTML = t;
+}
 function alertBox(t) { const el = $("#perf-empty"); el.hidden = false; el.textContent = t; }
 
 function tpList(x) {
@@ -552,6 +562,7 @@ function renderStatic() {
   syncAcct();
   renderChannels();
   $("#demo-banner").hidden = !ov.demo;
+  renderDeploy(ov);
   $("#status-line").textContent = `${ov.timeframe.toUpperCase()} K 線・最近掃描 ${tw(ov.last_scan)}（台灣時間）・來源順序 ${ov.sources.join(" → ")}`;
   $("#rules").innerHTML = `
     <h3>策略（每個指標只負責一件事）</h3>
