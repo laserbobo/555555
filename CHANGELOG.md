@@ -13,6 +13,7 @@
 - 開發日誌 `docs/devlog/`。
 - 階段規劃 `docs/roadmap.md` 與架構草案 `docs/architecture.md`。
 - `CLAUDE.md`：AI 助手工作規範。
+- 知識庫第一筆參考：R001 sa-signal.com 訊號績效頁（UI 參考）。
 
 ### 移除
 - 原有測試用 README 內容（10 筆 "Commit N line" 佔位文字）。
