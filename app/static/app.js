@@ -154,6 +154,17 @@ function renderRunBox() {
     };
   });
 }
+function renderRuns(runs) {
+  $("#runs").innerHTML = "<thead><tr><th>執行</th><th>資料與期間</th><th>通過的策略</th><th>各策略合計（扣成本）</th></tr></thead><tbody>" +
+    (runs.length ? runs.map((x) => {
+      const main = x.summary.filter((y) => (y.strategy === "adx_stochrsi" ? "1h" : "4h") === y.tf);
+      const passed = main.filter((y) => y.verdict === "通過").map((y) => esc(y.strategy_name));
+      return `<tr><td>${tw(x.finished_at, true)}<div class="sm">${esc(x.run_id)}・${esc(x.trigger || "")}${x.current ? "" : "・<span class='warn'>舊版程式</span>"}</div></td>
+        <td class="sm">${x.synthetic ? "<b class='warn'>合成示範資料</b>" : "交易所真實歷史（" + esc(x.sources.join("、")) + "）"}<br>${tw(x.from, true)}～${tw(x.to, true)}<br>${esc(x.markets.join("、"))}</td>
+        <td class="sm">${passed.length ? passed.join("、") : "沒有策略通過"}</td>
+        <td class="sm">${main.map((y) => `${esc(y.strategy_name)} <span class="${cls(y.total_r)}">${money(y.total_r)}</span>（${y.n} 筆）`).join("<br>")}</td></tr>`;
+    }).join("") : '<tr><td colspan="4" class="mut">還沒有執行過回測</td></tr>') + "</tbody>";
+}
 function alertBox(t) { const el = $("#perf-empty"); el.hidden = false; el.textContent = t; }
 
 function tpList(x) {
@@ -567,10 +578,14 @@ async function refresh() {
     renderStrip(); renderStrategySeg(); renderStates();
     getJSON("/api/open").then((d) => renderOpen(d.positions)).catch(() => {});
     getJSON("/api/backtest").then((d) => renderValidation(d.report)).catch(() => {});
+    getJSON("/api/backtest/runs").then((d) => renderRuns(d.runs)).catch(() => {});
     const q = new URLSearchParams({ mode: state.mode });
     if (state.market) q.set("market", state.market);
     if (state.strategy) q.set("strategy", state.strategy);
     let data = await getJSON("/api/summary?" + q);
+    if (!state.modeChosen && state.mode === "live" && !data.available && state.bt && state.bt.last_run) {
+      state.modeChosen = true; state.mode = "backtest"; syncSeg(); return refresh();
+    }
     renderSummary(data);
   } catch (e) {
     $("#status-line").textContent = "無法連線到伺服器，稍後自動重試（" + e.message + "）";
@@ -579,9 +594,8 @@ async function refresh() {
 function syncSeg() {
   document.querySelectorAll("#mode-seg button").forEach((b) => b.classList.toggle("on", b.dataset.mode === state.mode));
 }
-document.querySelectorAll("#mode-seg button").forEach((b) => b.onclick = () => { state.mode = b.dataset.mode; syncSeg(); refresh(); });
+document.querySelectorAll("#mode-seg button").forEach((b) => b.onclick = () => { state.mode = b.dataset.mode; state.modeChosen = true; syncSeg(); refresh(); });
 
-pollBt();
-refresh().then(() => { const m = location.hash.match(/^#signal-(\d+)$/); if (m) openSignal(m[1]); pollFeed(); });
+pollBt().then(() => refresh()).then(() => { const m = location.hash.match(/^#signal-(\d+)$/); if (m) openSignal(m[1]); pollFeed(); });
 setInterval(refresh, 60000);
 setInterval(pollFeed, 60000);

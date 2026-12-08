@@ -236,6 +236,24 @@ def to_markdown(rep: dict) -> str:
     return "\n".join(out) + "\n"
 
 
+def _append_history(store: Store, rep: dict) -> None:
+    """歷次回測摘要（最多 30 筆），方便比較；完整明細只保留最新一次。"""
+    runs = json.loads(store.get_meta("backtest_runs") or "[]")
+    d4 = [d for d in rep.get("data", []) if d["tf"] == "4h" and d["from"]]
+    runs.append({
+        "run_id": rep["run_id"], "finished_at": rep["finished_at"], "trigger": rep.get("trigger"),
+        "code_version": rep["code_version"], "synthetic": rep.get("synthetic", False),
+        "sources": sorted({d["source"] for d in rep.get("data", []) if d["source"]}),
+        "from": min((d["from"] for d in d4), default=None), "to": max((d["to"] for d in d4), default=None),
+        "markets": rep.get("markets", []), "costs": rep.get("costs"),
+        "summary": [{"strategy": x["strategy"], "strategy_name": x["strategy_name"], "tf": x["tf"],
+                     "verdict": x["verdict"], "n": x["in_sample"]["closed"] + x["out_of_sample"]["closed"],
+                     "total_r": round((x["in_sample"]["total_r"] or 0) + (x["out_of_sample"]["total_r"] or 0), 3)}
+                    for x in rep.get("summary", [])],
+    })
+    store.set_meta("backtest_runs", json.dumps(runs[-30:], ensure_ascii=False))
+
+
 async def run_backtest(settings: Settings, store: Store, sources: dict, log=print,
                        progress=None, trigger: str = "手動") -> dict:
     """完整驗證回測。progress(文字) 回報進度。結果帶執行編號、資料來源與期間，存成報告。"""
@@ -268,6 +286,7 @@ async def run_backtest(settings: Settings, store: Store, sources: dict, log=prin
                 "trigger": trigger, "data": data_info,
                 "synthetic": settings.demo_mode})
     store.set_meta("backtest_report", json.dumps(rep, ensure_ascii=False))
+    _append_history(store, rep)
     os.makedirs(settings.data_dir, exist_ok=True)
     with open(os.path.join(settings.data_dir, "backtest-report.md"), "w", encoding="utf-8") as f:
         f.write(to_markdown(rep))

@@ -60,14 +60,23 @@ class Store:
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         with self.lock:
             self.conn.executescript(SCHEMA)
             self.conn.execute("PRAGMA journal_mode=WAL")
 
+    def _all(self, sql: str, args=()) -> list:
+        """Locked read: the shared connection is used from several threads."""
+        with self.lock:
+            return self.conn.execute(sql, args).fetchall()
+
+    def _one(self, sql: str, args=()):
+        with self.lock:
+            return self.conn.execute(sql, args).fetchone()
+
     # ---------------------------------------------------------- meta
     def get_meta(self, key: str) -> str | None:
-        row = self.conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        row = self._one("SELECT value FROM meta WHERE key=?", (key,))
         return row["value"] if row else None
 
     def set_meta(self, key: str, value: str) -> None:
@@ -91,14 +100,14 @@ class Store:
                 "close=excluded.close, volume=excluded.volume", rows)
 
     def load_candles(self, source: str, market: str, tf: str, limit: int) -> list[Candle]:
-        rows = self.conn.execute(
+        rows = self._all(
             "SELECT ts,open,high,low,close,volume FROM candles WHERE source=? AND market=? "
-            "AND tf=? ORDER BY ts DESC LIMIT ?", (source, market, tf, limit)).fetchall()
+            "AND tf=? ORDER BY ts DESC LIMIT ?", (source, market, tf, limit))
         return [Candle(r[0], r[1], r[2], r[3], r[4], r[5]) for r in reversed(rows)]
 
     def count_candles(self, source: str, market: str, tf: str) -> int:
-        return self.conn.execute("SELECT COUNT(*) FROM candles WHERE source=? AND market=? "
-                                 "AND tf=?", (source, market, tf)).fetchone()[0]
+        return self._one("SELECT COUNT(*) FROM candles WHERE source=? AND market=? "
+                         "AND tf=?", (source, market, tf))[0]
 
     # ---------------------------------------------------------- signals
     def insert_signal(self, row: dict[str, Any]) -> int | None:
@@ -133,10 +142,10 @@ class Store:
                 q += f" AND {col}=?"
                 args.append(val)
         q += " ORDER BY bar_ts DESC, id DESC"
-        return [self._row(r) for r in self.conn.execute(q, args).fetchall()]
+        return [self._row(r) for r in self._all(q, args)]
 
     def signal(self, signal_id: int) -> dict | None:
-        r = self.conn.execute("SELECT * FROM signals WHERE id=?", (signal_id,)).fetchone()
+        r = self._one("SELECT * FROM signals WHERE id=?", (signal_id,))
         return self._row(r) if r else None
 
     @staticmethod
@@ -173,7 +182,7 @@ class Store:
         q += " ORDER BY ts DESC LIMIT ?"
         args.append(limit)
         out = []
-        for r in self.conn.execute(q, args).fetchall():
+        for r in self._all(q, args):
             d = dict(r)
             d["reasons"], d["metrics"] = json.loads(d["reasons"]), json.loads(d["metrics"])
             d["chased"] = bool(d["chased"])
@@ -203,6 +212,6 @@ class Store:
                 (market, json.dumps(data, ensure_ascii=False), now))
 
     def market_status(self) -> dict[str, dict]:
-        rows = self.conn.execute("SELECT market,data,updated_at FROM market_status").fetchall()
+        rows = self._all("SELECT market,data,updated_at FROM market_status")
         return {r["market"]: {**json.loads(r["data"]), "updated_at": r["updated_at"]}
                 for r in rows}

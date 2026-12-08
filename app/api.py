@@ -277,6 +277,13 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         bt["task"] = asyncio.create_task(backtest_job("網頁按鈕"))
         return {"ok": True}
 
+    @app.get("/api/backtest/runs")
+    def backtest_runs() -> dict:
+        runs = json.loads(store.get_meta("backtest_runs") or "[]")
+        for r in runs:
+            r["current"] = r["code_version"] == CODE_VERSION
+        return {"runs": list(reversed(runs))}
+
     @app.get("/api/backtest/status")
     def backtest_status() -> dict:
         rep = store.backtest_report()
