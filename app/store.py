@@ -33,6 +33,15 @@ CREATE TABLE IF NOT EXISTS signals (
 );
 CREATE INDEX IF NOT EXISTS ix_signals_market ON signals(market, strategy, bar_ts);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS flow_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  market TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL, direction TEXT NOT NULL,
+  ts INTEGER NOT NULL, price REAL, chased INTEGER NOT NULL DEFAULT 0,
+  reasons TEXT NOT NULL, metrics TEXT NOT NULL,
+  price_4h REAL, price_24h REAL, max_up_pct REAL, max_down_pct REAL,
+  done INTEGER NOT NULL DEFAULT 0, notified INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_flow_market ON flow_events(market, kind, ts);
 CREATE TABLE IF NOT EXISTS market_status (
   market TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL
 );
@@ -138,6 +147,52 @@ class Store:
         d["tp1_hit"] = bool(d["tp1_hit"])
         d["ambiguous"] = bool(d["ambiguous"])
         return d
+
+    # ---------------------------------------------------------- flow events
+    def insert_flow(self, market: str, ev: dict, metrics: dict, ts: int, cooldown: int) -> int | None:
+        with self.lock, self.conn:
+            last = self.conn.execute("SELECT MAX(ts) FROM flow_events WHERE market=? AND kind=?",
+                                     (market, ev["kind"])).fetchone()[0]
+            if last is not None and ts - last < cooldown:
+                return None
+            cur = self.conn.execute(
+                "INSERT INTO flow_events(market,kind,label,direction,ts,price,chased,reasons,metrics) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                (market, ev["kind"], ev["label"], ev["direction"], ts, ev.get("price"),
+                 int(ev.get("chased", False)), json.dumps(ev["reasons"], ensure_ascii=False),
+                 json.dumps(metrics, ensure_ascii=False)))
+            return cur.lastrowid
+
+    def flows(self, market: str | None = None, limit: int = 50, pending_only: bool = False) -> list[dict]:
+        q, args = "SELECT * FROM flow_events WHERE 1=1", []
+        if market:
+            q += " AND market=?"
+            args.append(market)
+        if pending_only:
+            q += " AND done=0"
+        q += " ORDER BY ts DESC LIMIT ?"
+        args.append(limit)
+        out = []
+        for r in self.conn.execute(q, args).fetchall():
+            d = dict(r)
+            d["reasons"], d["metrics"] = json.loads(d["reasons"]), json.loads(d["metrics"])
+            d["chased"] = bool(d["chased"])
+            out.append(d)
+        return out
+
+    def update_flow_outcome(self, fid: int, data: dict) -> None:
+        keys = [k for k in ("price_4h", "price_24h", "max_up_pct", "max_down_pct", "done") if k in data]
+        with self.lock, self.conn:
+            self.conn.execute(f"UPDATE flow_events SET {','.join(k + '=?' for k in keys)} WHERE id=?",
+                              (*[data[k] for k in keys], fid))
+
+    def mark_flow_notified(self, fid: int, value: int) -> None:
+        with self.lock, self.conn:
+            self.conn.execute("UPDATE flow_events SET notified=? WHERE id=?", (value, fid))
+
+    def backtest_report(self) -> dict | None:
+        raw = self.get_meta("backtest_report")
+        return json.loads(raw) if raw else None
 
     # ---------------------------------------------------------- market status
     def set_market_status(self, market: str, data: dict, now: int) -> None:

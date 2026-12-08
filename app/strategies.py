@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from app.indicators import Candle, atr, ema, macd_hist
+from app.indicators import Candle, adx, atr, choppiness, ema, macd_hist, stoch_rsi, supertrend
 
 
 @dataclass
@@ -23,7 +23,7 @@ class Signal:
     tp1: float
     tp2: float | None
     tp3: float | None
-    exit_plan: str            # full_at_tp1 / half_tp1_be_tp3
+    exit_plan: str            # full_at_tp1 / half_tp1_be_tp3 / half_tp1_trail
     max_hold_bars: int
     reasons: list[str] = field(default_factory=list)
     params: dict = field(default_factory=dict)
@@ -125,19 +125,18 @@ MACD_PARAMS = {"fast": 12, "slow": 26, "signal": 9, "atr": 14, "lookback": 80,
                "max_hold_bars": 30}
 
 
-def _extreme_points(h: list[float | None], i_max: int, sign: int, swing: int) -> list[int]:
-    """柱狀圖在零軸下（sign=-1）的波谷或零軸上（sign=+1）的波峰；需為前後 swing 根內的極值。"""
+def _extreme_points(h: list[float | None], sign: int, swing: int) -> list[int]:
+    """柱狀圖在零軸下（sign=-1）的波谷或零軸上（sign=+1）的波峰；需為前後 swing 根內的極值。
+    呼叫端只使用 x + swing 早於判斷時點的點，因此不會用到未來資料。"""
     pts = []
-    for x in range(swing, i_max + 1):
+    for x in range(swing, len(h) - swing):
         v = h[x]
         if v is None or v * sign <= 0:
             continue
-        window = [h[y] for y in range(x - swing, min(len(h), x + swing + 1)) if y <= i_max]
+        window = h[x - swing: x + swing + 1]
         if any(w is None for w in window):
             continue
-        if sign < 0 and v == min(window):  # type: ignore[type-var]
-            pts.append(x)
-        if sign > 0 and v == max(window):  # type: ignore[type-var]
+        if (sign < 0 and v == min(window)) or (sign > 0 and v == max(window)):  # type: ignore[type-var]
             pts.append(x)
     return pts
 
@@ -155,6 +154,8 @@ def detect_macd_divergence(candles: list[Candle]) -> list[Signal]:
     h = macd_hist(closes, p["fast"], p["slow"], p["signal"])
     a = atr(candles, p["atr"])
     out: list[Signal] = []
+    import bisect
+    extremes = {-1: _extreme_points(h, -1, p["swing"]), 1: _extreme_points(h, 1, p["swing"])}
     for i in range(len(candles)):
         t0 = i - 2
         if t0 < p["swing"] + 1 or a[i] is None:
@@ -171,8 +172,10 @@ def detect_macd_divergence(candles: list[Candle]) -> list[Signal]:
                 continue
             if not (abs(h1) < abs(h0) and abs(h2) < abs(h1)):
                 continue
-            pts = [x for x in _extreme_points(h, t0 - 1, sign, p["swing"])
-                   if x >= t0 - p["lookback"] and x < t0 - p["swing"]]
+            ext = extremes[sign]
+            lo_i = bisect.bisect_left(ext, t0 - p["lookback"])
+            hi_i = bisect.bisect_left(ext, t0 - p["swing"])
+            pts = ext[lo_i:hi_i]
             chain = [t0]
 
             def price_ext(x: int) -> float:
@@ -218,5 +221,177 @@ def detect_macd_divergence(candles: list[Candle]) -> list[Signal]:
     return out
 
 
-STRATEGIES = {"vegas": detect_vegas, "macd_div": detect_macd_divergence}
-STRATEGY_NAMES = {"vegas": "Vegas 隧道回踩", "macd_div": "MACD 柱背離"}
+# ------------------------------------------------------------------ S2b Vegas＋量能出場
+VEGAS_VOL_PARAMS = {"vol_mult": 3.0, "vol_avg": 20, "grace_bars": 6, "max_hold_bars": 180}
+
+
+def vegas_exit_flags(candles: list[Candle]) -> tuple[list[bool], list[bool]]:
+    """R004 ③ 跌破隧道的出場規則（多單；空單對稱）：
+    收盤跌破隧道下緣時，若該根成交量 ≥ 前 20 根均量 3 倍 → 當根收盤出場；
+    否則給 6 根 K 線（4H 約 24 小時）寬限，期間收不回隧道上緣之上 → 第 6 根收盤出場。"""
+    p = {**VEGAS_PARAMS, **VEGAS_VOL_PARAMS}
+    closes = [c.close for c in candles]
+    e144, e169 = ema(closes, 144), ema(closes, 169)
+    n = len(candles)
+    long_f, short_f = [False] * n, [False] * n
+    since_l = since_s = None
+    for i, c in enumerate(candles):
+        if e144[i] is None or e169[i] is None:
+            continue
+        t_hi, t_lo = max(e144[i], e169[i]), min(e144[i], e169[i])  # type: ignore[type-var]
+        prev = candles[max(0, i - p["vol_avg"]): i]
+        avg_v = sum(x.volume for x in prev) / len(prev) if prev else 0
+        big = avg_v > 0 and c.volume >= p["vol_mult"] * avg_v
+        # 多單
+        if c.close < t_lo:
+            if big:
+                long_f[i] = True
+            since_l = i if since_l is None else since_l
+        elif c.close > t_hi:
+            since_l = None
+        if since_l is not None and i - since_l >= p["grace_bars"]:
+            long_f[i] = True
+        # 空單
+        if c.close > t_hi:
+            if big:
+                short_f[i] = True
+            since_s = i if since_s is None else since_s
+        elif c.close < t_lo:
+            since_s = None
+        if since_s is not None and i - since_s >= p["grace_bars"]:
+            short_f[i] = True
+    return long_f, short_f
+
+
+def detect_vegas_vol(candles: list[Candle]) -> list[Signal]:
+    """與 Vegas 隧道回踩同樣的進場與 ATR 止損；出場改為 R004 原文：1R 出一半並保本，
+    其餘依「跌破隧道＋成交量」規則出場（不設固定 3R）。"""
+    out = []
+    for s in detect_vegas(candles):
+        s.strategy, s.strategy_version = "vegas_vol", "vegas-vol-exit-v1"
+        s.exit_plan, s.max_hold_bars, s.tp2, s.tp3 = "half_tp1_trail", VEGAS_VOL_PARAMS["max_hold_bars"], None, None
+        s.reasons[-1] = ("出場：1R 出一半並將止損移到進場價；其餘在收盤跌破隧道時出場——"
+                         "爆量（≥ 前 20 根均量 3 倍）立即出場，否則給 6 根 K 線收回隧道")
+        s.params = {**s.params, **VEGAS_VOL_PARAMS}
+        out.append(s)
+    return out
+
+
+# ------------------------------------------------------------------ S4 超級趨勢＋震盪過濾
+ST_PARAMS = {"atr": 10, "mult": 2.5, "chop_len": 14, "chop_max": 61.8, "max_hold_bars": 180}
+
+
+def supertrend_exit_flags(candles: list[Candle]) -> tuple[list[bool], list[bool]]:
+    _, d = supertrend(candles, ST_PARAMS["atr"], ST_PARAMS["mult"])
+    return [x == -1 for x in d], [x == 1 for x in d]
+
+
+def detect_supertrend(candles: list[Candle]) -> list[Signal]:
+    """超級趨勢（R004 ⑤，方向＋移動止損；震盪過濾用標準 CHOP 指數代替原文未公開的指標）。
+
+    做多：超級趨勢線剛翻到價格下方（方向由空轉多），該根為陽線，且 CHOP ≤ 61.8（非震盪）。
+    止損：超級趨勢線；1R 出一半並保本，其餘在收盤跌破超級趨勢線（翻空）時出場。空單對稱。
+    原文的「AI 顏色」為黑箱，不採用。"""
+    p = ST_PARAMS
+    line, d = supertrend(candles, p["atr"], p["mult"])
+    chop = choppiness(candles, p["chop_len"])
+    out: list[Signal] = []
+    for i in range(1, len(candles)):
+        if line[i] is None or chop[i] is None or d[i - 1] == 0 or d[i] == d[i - 1]:
+            continue
+        c = candles[i]
+        direction = "LONG" if d[i] == 1 else "SHORT"
+        if (direction == "LONG" and c.close <= c.open) or (direction == "SHORT" and c.close >= c.open):
+            continue
+        if chop[i] > p["chop_max"]:  # type: ignore[operator]
+            continue
+        entry, stop = c.close, line[i]
+        risk = abs(entry - stop)  # type: ignore[operator]
+        if risk <= 0 or (direction == "LONG" and stop >= entry) or (direction == "SHORT" and stop <= entry):  # type: ignore[operator]
+            continue
+        sgn = 1 if direction == "LONG" else -1
+        out.append(Signal(
+            strategy="supertrend", strategy_version="supertrend-chop-v1", direction=direction,
+            bar_index=i, bar_ts=c.ts, entry=entry, stop=stop, tp1=entry + sgn * risk,  # type: ignore[arg-type]
+            tp2=None, tp3=None, exit_plan="half_tp1_trail", max_hold_bars=p["max_hold_bars"],
+            reasons=[f"方向：超級趨勢（ATR10×2.5）剛翻{'多' if sgn > 0 else '空'}，且本根為{'陽' if sgn > 0 else '陰'}線",
+                     f"過濾：震盪指數 CHOP = {chop[i]:.1f}（≤ 61.8，非震盪）",
+                     f"止損：超級趨勢線 {stop:.6g}",
+                     "出場：1R 出一半並保本，其餘在收盤穿越超級趨勢線時出場"],
+            params=dict(p)))
+    return out
+
+
+# ------------------------------------------------------------------ S3 ADX＋StochRSI（1 小時）
+ADX_PARAMS = {"adx": 14, "adx_min": 50, "htf_ema": 200, "htf_bars": 4, "k_max": 20,
+              "atr": 14, "tp_r": (1.0, 2.0), "max_hold_bars": 72}
+
+
+def detect_adx_stochrsi(candles: list[Candle]) -> list[Signal]:
+    """ADX 強趨勢回調（R004 ④，用於 1 小時 K 線）。
+
+    做多：價格在 4 小時 EMA200 之上（只用已收盤的 4 小時 K 線），ADX ≥ 50（標準 Wilder 算法，
+    原文的社群版數值可能不同），隨機 RSI 在 20 以下金叉 → 收盤進場。
+    止損：ATR 分檔（原文未定義）；1R 出一半並保本，其餘在 2R 出場。空單對稱（EMA200 之下、80 以上死叉）。"""
+    p = ADX_PARAMS
+    closes = [c.close for c in candles]
+    a_dx = adx(candles, p["adx"])
+    k, d = stoch_rsi(closes)
+    a = atr(candles, p["atr"])
+    # 4 小時 EMA200：每 4 根 1 小時 K 線組成一根，只在完整收盤後更新
+    htf_close: list[float] = []
+    htf_ema_at: list[float | None] = [None] * len(candles)
+    ema_val = None
+    kf = 2 / (p["htf_ema"] + 1)
+    for i, c in enumerate(candles):
+        if (c.ts + 3600) % (3600 * p["htf_bars"]) == 0:
+            htf_close.append(c.close)
+            if len(htf_close) == p["htf_ema"]:
+                ema_val = sum(htf_close) / p["htf_ema"]
+            elif len(htf_close) > p["htf_ema"]:
+                ema_val = c.close * kf + ema_val * (1 - kf)  # type: ignore[operator]
+        htf_ema_at[i] = ema_val
+    out: list[Signal] = []
+    for i in range(1, len(candles)):
+        vals = (a_dx[i], k[i], d[i], k[i - 1], d[i - 1], a[i], htf_ema_at[i])
+        if any(v is None for v in vals):
+            continue
+        adx_v, k0, d0, k1, d1, av, h = vals  # type: ignore[misc]
+        c = candles[i]
+        if adx_v < p["adx_min"]:
+            continue
+        if c.close > h and k1 <= d1 and k0 > d0 and min(k0, k1) < p["k_max"]:
+            direction = "LONG"
+        elif c.close < h and k1 >= d1 and k0 < d0 and max(k0, k1) > 100 - p["k_max"]:
+            direction = "SHORT"
+        else:
+            continue
+        stop, note = atr_tier_stop(c, av, direction)
+        if stop is None:
+            continue
+        entry = c.close
+        risk = abs(entry - stop)
+        sgn = 1 if direction == "LONG" else -1
+        out.append(Signal(
+            strategy="adx_stochrsi", strategy_version="adx-stochrsi-v1", direction=direction,
+            bar_index=i, bar_ts=c.ts, entry=entry, stop=stop, tp1=entry + sgn * risk,
+            tp2=None, tp3=entry + sgn * 2 * risk, exit_plan="half_tp1_be_tp3",
+            max_hold_bars=p["max_hold_bars"],
+            reasons=[f"方向：價格在 4 小時 EMA200 之{'上' if sgn > 0 else '下'}，ADX = {adx_v:.1f}（≥ 50，強趨勢）",
+                     f"進場：隨機 RSI 在{'超賣 20 以下金叉' if sgn > 0 else '超買 80 以上死叉'}（回調結束）",
+                     f"止損：{note}",
+                     "出場：1R 出一半並保本，其餘在 2R 出場"],
+            params={**p, "tp_r": list(p["tp_r"])}))
+    return out
+
+
+STRATEGIES = {"vegas": detect_vegas, "macd_div": detect_macd_divergence,
+              "vegas_vol": detect_vegas_vol, "supertrend": detect_supertrend}
+STRATEGY_NAMES = {"vegas": "Vegas 隧道回踩", "macd_div": "MACD 柱背離",
+                  "vegas_vol": "Vegas＋量能出場", "supertrend": "超級趨勢＋震盪過濾",
+                  "adx_stochrsi": "ADX＋隨機 RSI（1H）"}
+EXIT_FLAGS = {"vegas_vol": vegas_exit_flags, "supertrend": supertrend_exit_flags}
+# 回測用：策略 → 週期（ADX 策略只在 1 小時回測，暫不上線）
+BACKTEST_PLAN = [("vegas", "4h"), ("vegas_vol", "4h"), ("macd_div", "4h"), ("macd_div", "1d"),
+                 ("supertrend", "4h"), ("adx_stochrsi", "1h")]
+ALL_DETECTORS = {**STRATEGIES, "adx_stochrsi": detect_adx_stochrsi}

@@ -23,6 +23,7 @@ function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 async function getJSON(url) { const res = await fetch(url); if (!res.ok) throw new Error(res.status); return res.json(); }
 
 function marketName(k) {
+  if (k.startsWith("radar:")) return k.slice(6) + "（雷達）";
   const m = (state.overview?.markets || []).find((x) => x.key === k);
   return m ? m.name : k;
 }
@@ -31,6 +32,7 @@ function resultTag(s) {
   if (s.status === "OPEN") return '<span class="tag open">進行中</span>';
   if (s.exit_reason === "STOP") return '<span class="tag sl">止損</span>';
   if (s.exit_reason === "TIMEOUT") return '<span class="tag to">到期</span>';
+  if (s.exit_reason === "RULE" && !s.tp1_hit) return `<span class="tag ${s.net_r > 0 ? "tp1" : "be"}">規則出場</span>`;
   if (s.best_tp >= 3) return '<span class="tag tp3">TP3</span>';
   if (s.best_tp >= 2) return '<span class="tag tp2">TP2</span>';
   if (s.exit_reason === "BE") return '<span class="tag tp1">TP1・保本</span>';
@@ -39,7 +41,7 @@ function resultTag(s) {
 }
 
 function renderTabs() {
-  const tabs = [{ key: "", name: "全部" }].concat(state.overview.markets.map((m) => ({ key: m.key, name: m.name })));
+  const tabs = [{ key: "", name: "全部" }].concat(state.overview.markets.map((m) => ({ key: m.key, name: m.name })), [{ key: "RADAR", name: "小幣雷達" }]);
   $("#market-tabs").innerHTML = tabs.map((t) =>
     `<button data-m="${t.key}" class="${t.key === state.market ? "on" : ""}">${esc(t.name)}</button>`).join("");
   $("#market-tabs").querySelectorAll("button").forEach((b) => b.onclick = () => { state.market = b.dataset.m; refresh(); });
@@ -155,7 +157,7 @@ function miniChart(sig) {
 async function openSignal(id) {
   const s = await getJSON(`/api/signals/${id}`);
   const modeText = { live: "即時發布", late: "遲到（偵測晚於收盤 15 分鐘，不計入即時績效）", backtest: "歷史回測" }[s.mode];
-  const exitText = { STOP: "止損", TP: "達到目標", BE: "保本出場", TIMEOUT: "持有到期", INVALID: "無效" }[s.exit_reason] || "進行中";
+  const exitText = { STOP: "止損", TP: "達到目標", BE: "保本出場", TIMEOUT: "持有到期", RULE: "規則出場（收盤觸發出場條件）", INVALID: "無效" }[s.exit_reason] || "進行中";
   location.hash = `signal-${id}`;
   $("#modal-body").innerHTML = `
     <h2 class="${s.direction === "LONG" ? "pos" : "neg"}">${s.direction === "LONG" ? "做多" : "做空"}｜${esc(s.market_name)}</h2>
@@ -173,6 +175,7 @@ async function openSignal(id) {
       <div>R（扣成本）</div><div class="${cls(s.net_r)}">${r(s.net_r)}（未扣 ${r(s.gross_r)}，成本 ${s.cost_r === null ? "—" : s.cost_r.toFixed(3) + "R"}）</div>
       <div>持有</div><div>${s.bars_held} 根 K 線</div>
     </div>
+    <p>${verdictTag(s.strategy)} <span class="hint">回測驗證結果（4 小時、全部市場合計）</span></p>
     <h3>為什麼</h3><ul>${s.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
     <p class="hint">進場、止損、目標在發布時就鎖定，之後不會修改。成本假設：手續費 ${(s.costs.fee_rate * 100).toFixed(3)}%、滑價 ${(s.costs.slippage_rate * 100).toFixed(3)}%（單邊），資金費率每 8 小時 ${(s.costs.funding_rate_8h * 100).toFixed(3)}%。</p>
     <p class="warn">${esc(state.overview.disclaimer)}</p>`;
@@ -180,6 +183,119 @@ async function openSignal(id) {
 }
 $("#modal-close").onclick = () => { $("#modal").hidden = true; history.replaceState(null, "", location.pathname); };
 $("#modal").onclick = (e) => { if (e.target.id === "modal") $("#modal-close").onclick(); };
+
+function verdictTag(k) {
+  const v = (state.overview.validation || {})[k];
+  if (!v) return '<span class="tag be">尚未驗證</span>';
+  const c = v === "通過" ? "tp2" : v === "未通過" ? "sl" : "to";
+  return `<span class="tag ${c}">驗證：${esc(v)}</span>`;
+}
+
+function renderStrategySeg() {
+  const ov = state.overview;
+  const keys = [""].concat(ov.live_strategies || []);
+  $("#strategy-seg").innerHTML = keys.map((k) => {
+    const v = (ov.validation || {})[k];
+    const mark = !k ? "" : v === "通過" ? " ✓" : v === "未通過" ? " ✗" : "";
+    return `<button data-strategy="${k}" class="${k === state.strategy ? "on" : ""}">${k ? esc(ov.strategies[k]) + mark : "全部策略"}</button>`;
+  }).join("");
+  $("#strategy-seg").querySelectorAll("button").forEach((b) => b.onclick = () => { state.strategy = b.dataset.strategy; refresh(); });
+}
+
+function sgn(x, d = 1, unit = "%") { return x === null || x === undefined ? "—" : (x > 0 ? "+" : "") + x.toFixed(d) + unit; }
+function statusClass(st) { return { "可交易機會": "go", "機會靠近": "near", "有分歧": "split" }[st] || "wait"; }
+
+function flowBlock(f) {
+  if (!f) return "";
+  if (!f.available) return `<div class="m">${esc(f.note || "資金數據暫時無法取得")}</div>`;
+  const p = (v) => v === null || v === undefined ? "—" : sgn(v * 100);
+  const ratio = (v) => v === null || v === undefined ? "—" : v.toFixed(2);
+  return `<div class="flow">
+    <div><span>持倉量 3h／6h／24h</span><b>${p(f.oi_3h)}／${p(f.oi_6h)}／${p(f.oi_24h)}</b></div>
+    <div><span>資金費率 3 天累計</span><b class="${f.funding_3d > 0.0015 ? "neg" : f.funding_3d < -0.0015 ? "pos" : ""}">${f.funding_3d === undefined ? "—" : sgn(f.funding_3d * 100, 3)}</b></div>
+    <div><span>散戶多空比／大戶多空比</span><b>${ratio(f.retail_ls)}／${ratio(f.top_ls)}</b></div>
+    <div><span>主動買賣比（4h）</span><b>${ratio(f.taker_buy_ratio_4h)}</b></div>
+  </div>`;
+}
+
+function renderStates() {
+  const list = state.overview.markets.filter((m) => !state.market || m.key === state.market);
+  $("#states").innerHTML = list.map((m) => {
+    const st = m.status || {};
+    const pn = st.panel;
+    if (!pn) return `<div class="st"><div class="h"><b>${esc(m.name)}</b><span class="badge wait">等待資料</span></div></div>`;
+    const q = pn.quality || {};
+    const zone = (z) => z ? `${num(z.low)}～${num(z.high)}` : "—";
+    return `<div class="st">
+      <div class="h"><b>${esc(m.name)}</b><span class="badge ${statusClass(pn.status)}">${esc(pn.status)}</span>
+        <span class="${pn.direction === "LONG" ? "pos" : pn.direction === "SHORT" ? "neg" : "mut"}">${esc(pn.direction_text || "")}</span></div>
+      <ul class="doors">${(pn.doors || []).map((d) => `<li class="${d.ok ? "ok" : "no"}"><i>${d.ok ? "✓" : "✗"}</i><b>${esc(d.name)}</b> ${esc(d.text)}</li>`).join("")}</ul>
+      <div class="q">日線 ${esc(q.daily_bias || "—")}${q.against_daily ? '<span class="neg">（逆日線）</span>' : ""}・ADX ${q.adx ?? "—"}${q.adx >= 25 ? "（有趨勢）" : "（弱）"}・震盪指數 ${q.chop ?? "—"}${q.chop > 61.8 ? "（盤整）" : ""}・MACD ${esc(q.macd_hist || "—")}</div>
+      <div class="q">支撐 ${zone(pn.support)}・壓力 ${zone(pn.resistance)}・ATR ${num(pn.atr)}</div>
+      ${flowBlock(st.flow)}
+    </div>`;
+  }).join("");
+}
+
+function renderFlows(rows) {
+  const out = (e) => {
+    if (e.price_24h) return `${sgn((e.price_24h / e.price - 1) * 100, 2)}（24h）`;
+    if (e.price_4h) return `${sgn((e.price_4h / e.price - 1) * 100, 2)}（4h）`;
+    return '<span class="mut">追蹤中</span>';
+  };
+  $("#flows").innerHTML = "<thead><tr><th>時間</th><th>標的</th><th>事件</th><th>之後走勢</th><th>最大漲／跌</th></tr></thead><tbody>" +
+    (rows.length ? rows.map((e) => `<tr title="${esc(e.reasons.join("\n"))}"><td>${tw(e.ts)}</td><td>${esc(marketName(e.market))}</td>
+      <td class="${e.chased ? "mut" : e.direction === "LONG" ? "pos" : "neg"}">${esc(e.label)}<div class="sm">${esc(e.reasons[0] || "")}</div></td>
+      <td>${out(e)}</td><td>${e.max_up_pct === null ? "—" : sgn(e.max_up_pct, 1) + "／" + sgn(e.max_down_pct, 1)}</td></tr>`).join("")
+      : `<tr><td colspan="5" class="mut">${state.overview.demo ? "示範模式不抓資金數據" : "目前沒有超過門檻的資金異動"}</td></tr>`) + "</tbody>";
+}
+
+function renderValidation(rep) {
+  const hint = $("#bt-hint");
+  if (!rep) {
+    hint.textContent = "回測尚未完成（啟動後幾分鐘內自動執行，之後每 24 小時更新）。";
+    $("#validation").innerHTML = ""; $("#validation-rows").innerHTML = ""; return;
+  }
+  hint.textContent = `產生時間 ${tw(rep.generated_at, true)}${rep.demo ? "（示範資料，數字無意義）" : ""}。「通過」= 前後兩段扣成本後平均都賺錢，且後 30% 至少有足夠筆數（合計 30 筆、單一市場 ${rep.min_oos} 筆）；未通過的策略照樣顯示，但不發 Telegram 警報。`;
+  const cell = (m) => m.closed ? `<span class="${cls(m.avg_r)}">${r(m.avg_r)}</span><div class="sm">${m.closed} 筆・勝率 ${pct(m.win_rate)}</div>` : '<span class="mut">0 筆</span>';
+  const vt = (v) => `<span class="tag ${v === "通過" ? "tp2" : v === "未通過" ? "sl" : "to"}">${esc(v)}</span>`;
+  $("#validation").innerHTML = "<thead><tr><th>策略</th><th>週期</th><th>前 70%（每筆平均）</th><th>後 30%（每筆平均）</th><th>結論</th></tr></thead><tbody>" +
+    rep.summary.map((x) => `<tr><td>${esc(x.strategy_name)}</td><td>${x.tf.toUpperCase()}</td><td>${cell(x.in_sample)}</td><td>${cell(x.out_of_sample)}</td><td>${vt(x.verdict)}</td></tr>`).join("") + "</tbody>";
+  $("#validation-rows").innerHTML = "<thead><tr><th>策略</th><th>週期</th><th>市場</th><th>前 70%</th><th>後 30%</th><th>結論</th></tr></thead><tbody>" +
+    rep.rows.filter((x) => !state.market || x.market === state.market).map((x) => `<tr><td>${esc(x.strategy_name)}</td><td>${x.tf.toUpperCase()}</td><td>${esc(marketName(x.market))}</td><td>${cell(x.in_sample)}</td><td>${cell(x.out_of_sample)}</td><td>${vt(x.verdict)}</td></tr>`).join("") + "</tbody>";
+}
+
+function usd(x) { return x === null || x === undefined ? "—" : x >= 1e9 ? "$" + (x / 1e9).toFixed(2) + "B" : "$" + (x / 1e6).toFixed(0) + "M"; }
+
+function renderRadar(d) {
+  const rd = d.radar;
+  const wl = d.watchlist.length ? d.watchlist.join("、") : "（目前沒有）";
+  if (!d.enabled) { $("#radar-hint").textContent = "小幣雷達已關閉（RADAR_ENABLED=0）。"; }
+  if (!rd) {
+    $("#radar-hint").textContent = `第一次掃描尚未完成（啟動後幾分鐘內）。自選小幣：${wl}。`;
+    $("#radar").innerHTML = ""; $("#radar-light").innerHTML = ""; return;
+  }
+  const ru = rd.rules;
+  $("#radar-hint").innerHTML = `${rd.demo ? '<b class="warn">示範資料。</b>' : ""}掃描時間 ${tw(rd.ts)}（每 ${Math.round(ru.interval_sec / 60)} 分鐘）・合格合約 ${rd.eligible} 個（上市滿 ${ru.min_age_days} 天、24h 成交額 ≥ ${usd(ru.min_turnover_usd)}）・顯示持倉量變化最大的 ${ru.max_coins} 個，前 ${ru.deep} 個看四道門。<br>
+    自選小幣（完整跑策略與回測，顯示在上方分頁）：${esc(wl)}。要加幣請在主機 .env 設定 <code>WATCHLIST=PEPE,WIF,…</code> 後重啟。`;
+  const p = (v) => v === null || v === undefined ? "—" : sgn(v * 100);
+  const ratio = (v) => v === null || v === undefined ? "—" : v.toFixed(2);
+  $("#radar").innerHTML = "<thead><tr><th>幣</th><th>價格／24h</th><th>成交額</th><th>持倉量 3h／24h</th><th>OI 倍數</th><th>資金費率</th><th>散戶／大戶多空</th><th>判讀</th></tr></thead><tbody>" +
+    (rd.coins.length ? rd.coins.map((c) => {
+      const pn = c.panel;
+      const st = pn && pn.status ? `<span class="badge ${statusClass(pn.status)}">${esc(pn.status)}</span> ${esc(pn.direction_text || "")}` : "";
+      return `<tr><td><b>${esc(c.coin)}</b></td>
+      <td>${num(c.price)}<div class="sm ${cls(c.change_24h_pct)}">${sgn(c.change_24h_pct, 1)}</div></td>
+      <td>${usd(c.turnover_usd)}</td><td>${p(c.oi_3h)}／${p(c.oi_24h)}</td>
+      <td>${c.oi_multiple ? c.oi_multiple.toFixed(2) + "×" : "—"}</td>
+      <td class="${c.funding_last > 0.0005 ? "neg" : c.funding_last < -0.0005 ? "pos" : ""}">${c.funding_last === null || c.funding_last === undefined ? "—" : sgn(c.funding_last * 100, 4)}</td>
+      <td>${ratio(c.retail_ls)}／${ratio(c.top_ls)}</td>
+      <td>${c.chased ? '<span class="tag to">已大幅移動</span> ' : ""}${esc(c.quadrant || "")}<div class="sm">${st}</div></td></tr>`;
+    }).join("") : '<tr><td colspan="8" class="mut">沒有符合條件的幣</td></tr>') + "</tbody>";
+  $("#radar-light").innerHTML = rd.light.length ? rd.light.map((x) =>
+    `<span class="chip"><b>${esc(x.coin)}</b> <span class="${cls(x.change_24h_pct)}">${sgn(x.change_24h_pct, 1)}</span> ${x.flags.map(esc).join("・")}</span>`).join("")
+    : '<span class="mut">目前沒有</span>';
+}
 
 function renderStatic() {
   const ov = state.overview;
@@ -190,6 +306,20 @@ function renderStatic() {
     <ul>
       <li><b>Vegas 隧道回踩</b>：方向看 EMA144/169 隧道與 EMA576/676 的排列；位置是價格回踩隧道後收盤站回；止損依訊號 K 線長度用 1 或 2 倍 ATR（超過 2 ATR 不進場）；1R 出一半、止損移到進場價，其餘在 3R、保本或 60 根 K 線到期出場；同段趨勢最多 2 次。</li>
       <li><b>MACD 柱背離</b>：零軸下柱子波谷一次比一次淺（每次至少縮小 20%）且價格創新低（頂背離相反），波谷後第 2 根縮短的柱子收盤確認；止損為確認 K 線極值外加 1 ATR；1.1R 全部出場。</li>
+      <li><b>Vegas＋量能出場</b>：進場同 Vegas；收盤跌破（做空為站上）隧道時，若成交量 ≥ 20 根均量 3 倍立即出場，否則給 6 根 K 線緩衝再出場。</li>
+      <li><b>SuperTrend 趨勢</b>：ATR10×2.5 翻轉、翻轉 K 線本身同向、震盪指數 ≤ 61.8（不在盤整）才進場；止損為 SuperTrend 線，反向翻轉時收盤出場。</li>
+      <li><b>ADX＋隨機 RSI（1 小時，只做回測）</b>：4 小時 EMA200 定方向、ADX ≥ 50、隨機 RSI 從 20 以下金叉（做空相反）；1R 出一半、2R 出完。</li>
+    </ul>
+    <h3>市場狀態（四道門）</h3>
+    <ul>
+      <li>門 1 週期：4 小時決策、日線看環境；門 2 趨勢：高低點結構與 Vegas 排列，兩者衝突時標「有分歧」；門 3 關鍵位：用擺動高低點畫出支撐／壓力區，價格在 0.5 ATR 內才算到位；門 4 訊號：上述策略在最近幾根 K 線有訊號。</li>
+      <li>趨勢方向明確且最近一根 K 線有同向訊號 =「可交易機會」；方向明確且價格到達關鍵位 =「機會靠近」；結構與 Vegas 方向衝突 =「有分歧」；其餘 =「等」。指標（ADX、震盪指數、MACD）只做過濾參考，不單獨產生訊號。</li>
+    </ul>
+    <h3>資金異動</h3>
+    <ul>
+      <li>資料來自幣安合約公開數據：持倉量（OI）、資金費率、散戶與大戶多空比、主動買賣比。</li>
+      <li>加密貨幣 OI 3 小時變動 ≥ 5% 或 24 小時 ≥ 15%（小幣 10%／30%，黃金、原油 3%／10%）記為事件；依價格與 OI 方向分為新多單進場、新空單進場、空單回補、多單平倉。資金費率 3 天累計超過 ±0.15% 標示擁擠。</li>
+      <li>24 小時已大幅移動的事件標「已大幅移動」，避免追高殺低；每個事件都追蹤之後 4／24 小時價格，檢驗它到底有沒有用。</li>
     </ul>
     <h3>統計口徑</h3>
     <ul>
@@ -206,7 +336,13 @@ function renderStatic() {
 async function refresh() {
   try {
     state.overview = await getJSON("/api/overview");
-    renderStatic(); renderTabs(); renderStrip();
+    renderStatic(); renderTabs();
+    const radarMode = state.market === "RADAR";
+    document.body.classList.toggle("radar-mode", radarMode);
+    getJSON("/api/flows" + (state.market ? "?market=" + state.market : "")).then((d) => renderFlows(d.flows)).catch(() => {});
+    if (radarMode) { getJSON("/api/radar").then(renderRadar).catch(() => {}); return; }
+    renderStrip(); renderStrategySeg(); renderStates();
+    getJSON("/api/backtest").then((d) => renderValidation(d.report)).catch(() => {});
     const q = new URLSearchParams({ mode: state.mode });
     if (state.market) q.set("market", state.market);
     if (state.strategy) q.set("strategy", state.strategy);
@@ -221,10 +357,8 @@ async function refresh() {
 }
 function syncSeg() {
   document.querySelectorAll("#mode-seg button").forEach((b) => b.classList.toggle("on", b.dataset.mode === state.mode));
-  document.querySelectorAll("#strategy-seg button").forEach((b) => b.classList.toggle("on", b.dataset.strategy === state.strategy));
 }
 document.querySelectorAll("#mode-seg button").forEach((b) => b.onclick = () => { state.mode = b.dataset.mode; state.autoMode = false; syncSeg(); refresh(); });
-document.querySelectorAll("#strategy-seg button").forEach((b) => b.onclick = () => { state.strategy = b.dataset.strategy; syncSeg(); refresh(); });
 
 refresh().then(() => { const m = location.hash.match(/^#signal-(\d+)$/); if (m) openSignal(m[1]); });
 setInterval(refresh, 60000);

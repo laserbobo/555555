@@ -18,9 +18,27 @@
 <main>
   <nav class="tabs" id="market-tabs"></nav>
 
-  <section class="strip" id="market-strip"></section>
+  <section class="strip main-only" id="market-strip"></section>
+
+  <section class="section radar-only">
+    <h2>小幣雷達 <small>（全市場輕掃描 → 候選抓持倉量 → 前段深入看四道門；只監控，不發策略訊號）</small></h2>
+    <p class="hint" id="radar-hint"></p>
+    <div class="panel"><table class="tbl" id="radar"></table></div>
+    <h3 class="h3">全市場異常（24h 大幅移動、資金費率極端）</h3>
+    <div class="chips" id="radar-light"></div>
+  </section>
+
+  <section class="section main-only">
+    <h2>市場狀態 <small>（四道門：週期 → 趨勢 → 關鍵位 → 訊號）</small></h2>
+    <div class="states" id="states"></div>
+  </section>
 
   <section class="section">
+    <h2>資金異動 <small>（持倉量、資金費率；事後追蹤 4／24 小時走勢）</small></h2>
+    <div class="panel"><table class="tbl" id="flows"></table></div>
+  </section>
+
+  <section class="section main-only">
     <div class="section-head">
       <h2><span class="dot"></span><span id="perf-title">實盤績效</span></h2>
       <div class="seg" id="mode-seg">
@@ -28,29 +46,32 @@
         <button data-mode="backtest">歷史回測</button>
       </div>
     </div>
-    <div class="seg small" id="strategy-seg">
-      <button data-strategy="" class="on">全部策略</button>
-      <button data-strategy="vegas">Vegas 隧道</button>
-      <button data-strategy="macd_div">MACD 背離</button>
-    </div>
+    <div class="seg small" id="strategy-seg"></div>
     <p class="hint" id="perf-hint"></p>
     <div class="grid" id="cards"></div>
     <p class="warn" id="sample-warn" hidden></p>
   </section>
 
-  <section class="section">
+  <section class="section main-only">
     <h2>累積 R 曲線 <small>（已扣手續費、滑價、資金費率）</small></h2>
     <div class="panel"><svg id="equity" viewBox="0 0 360 180" preserveAspectRatio="none"></svg></div>
   </section>
 
-  <section class="section">
+  <section class="section main-only">
     <h2>每月結果</h2>
     <div class="panel"><table class="tbl" id="monthly"></table></div>
   </section>
 
-  <section class="section">
+  <section class="section main-only">
     <h2>最近訊號 <small>（台灣時間，點擊看詳情）</small></h2>
     <div class="panel"><table class="tbl click" id="recent"></table></div>
+  </section>
+
+  <section class="section main-only">
+    <h2>策略驗證 <small>（較早 70% 資料調整、最近 30% 資料檢驗，皆已扣成本）</small></h2>
+    <p class="hint" id="bt-hint"></p>
+    <div class="panel"><table class="tbl" id="validation"></table></div>
+    <details class="more"><summary>各市場明細</summary><div class="panel"><table class="tbl" id="validation-rows"></table></div></details>
   </section>
 
   <section class="section">

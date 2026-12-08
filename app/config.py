@@ -49,6 +49,19 @@ class Settings:
     telegram_chat_id: str = ""
     public_url: str = ""
     http_timeout_sec: float = 15.0
+    backtest_enabled: bool = True
+    backtest_interval_sec: int = 86400
+    alert_unvalidated: bool = False
+    alert_flows: bool = True
+    watchlist: tuple[str, ...] = ()
+    max_watchlist: int = 30
+    radar_enabled: bool = True
+    radar_interval_sec: int = 900
+    radar_min_turnover_usd: float = 20_000_000
+    radar_min_age_days: int = 30
+    radar_candidates: int = 30
+    radar_max_coins: int = 20
+    radar_deep: int = 10
 
     @property
     def db_path(self) -> str:
@@ -77,4 +90,17 @@ def load_settings() -> Settings:
         telegram_chat_id=os.environ.get("TELEGRAM_CHAT_ID", ""),
         public_url=os.environ.get("PUBLIC_URL", ""),
         http_timeout_sec=_env_float("HTTP_TIMEOUT_SEC", 15.0),
+        backtest_enabled=_env_bool("BACKTEST_ENABLED", True),
+        backtest_interval_sec=_env_int("BACKTEST_INTERVAL_SEC", 86400),
+        alert_unvalidated=_env_bool("ALERT_UNVALIDATED", False),
+        alert_flows=_env_bool("ALERT_FLOWS", True),
+        watchlist=tuple(c.strip().upper() for c in os.environ.get("WATCHLIST", "").split(",") if c.strip()),
+        max_watchlist=_env_int("MAX_WATCHLIST", 30),
+        radar_enabled=_env_bool("RADAR_ENABLED", True),
+        radar_interval_sec=_env_int("RADAR_INTERVAL_SEC", 900),
+        radar_min_turnover_usd=_env_float("RADAR_MIN_TURNOVER_USD", 20_000_000),
+        radar_min_age_days=_env_int("RADAR_MIN_AGE_DAYS", 30),
+        radar_candidates=_env_int("RADAR_CANDIDATES", 30),
+        radar_max_coins=_env_int("RADAR_MAX_COINS", 20),
+        radar_deep=_env_int("RADAR_DEEP", 10),
     )

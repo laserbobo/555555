@@ -9,7 +9,7 @@ from typing import Any
 from app.indicators import Candle
 from app.sources.base import TF_SECONDS
 
-START_PRICE = {"BTC": 60000.0, "ETH": 2500.0, "SOL": 120.0, "XAU": 3000.0, "CL": 70.0}
+START_PRICE = {"BTC": 60000.0, "ETH": 2500.0, "SOL": 120.0, "XAU": 3000.0, "CL": 70.0, "HYPE": 30.0, "ZEC": 60.0}
 EPOCH = 1704067200  # 2024-01-01 UTC
 
 
@@ -17,7 +17,7 @@ def synthetic_series(symbol: str, tf: str, end_ts: int) -> list[Candle]:
     step = TF_SECONDS[tf]
     rng = random.Random(f"{symbol}-{tf}")
     price = START_PRICE.get(symbol, 100.0)
-    vol = 0.012 if symbol in ("BTC", "ETH", "SOL") else 0.006
+    vol = 0.02 if symbol in ("HYPE", "ZEC") else 0.012 if symbol in ("BTC", "ETH", "SOL") else 0.006
     out: list[Candle] = []
     drift = 0.0
     ts = EPOCH
@@ -48,7 +48,7 @@ class DemoSource:
         return synthetic_series(symbol, tf, int(self.now_fn()))[-limit:]
 
     async def fetch_ticker(self, symbol: str) -> dict[str, Any]:
-        s = synthetic_series(symbol, "1h", int(self.now_fn()))
-        last, prev = s[-1].close, s[-25].close
+        s = synthetic_series(symbol, "4h", int(self.now_fn()))  # 與 K 線同一序列，價格才一致
+        last, prev = s[-1].close, s[-7].close
         return {"price": last, "change_24h_pct": (last / prev - 1) * 100,
                 "funding_rate": None, "open_interest_usd": None}

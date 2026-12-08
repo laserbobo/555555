@@ -1,6 +1,7 @@
 """掃描流程：抓行情（含備援）→ 只用已收盤 K 線 → 偵測訊號 → 鎖定發布 → 事後評分 → 選擇性播報。"""
 from __future__ import annotations
 
+import json
 import logging
 import time
 from typing import Any, Callable
@@ -10,8 +11,10 @@ from app.grading import grade
 from app.indicators import Candle
 from app.markets import MARKETS, Market
 from app.sources.base import TF_SECONDS, Source, SourceError
+from app.flows import COOLDOWN_SEC, detect_events
+from app.state import market_state
 from app.store import Store
-from app.strategies import STRATEGIES, Signal
+from app.strategies import EXIT_FLAGS, STRATEGIES, Signal
 
 log = logging.getLogger("engine")
 
@@ -30,11 +33,15 @@ def count_gaps(candles: list[Candle], tf_sec: int) -> int:
 class Engine:
     def __init__(self, settings: Settings, store: Store, sources: dict[str, Source],
                  notifier: Callable[[dict, dict], Any] | None = None,
+                 flow_fetcher: Callable[[str], Any] | None = None,
+                 flow_notifier: Callable[[dict, Market], Any] | None = None,
                  now_fn: Callable[[], float] = time.time):
         self.s = settings
         self.store = store
         self.sources = sources
         self.notifier = notifier
+        self.flow_fetcher = flow_fetcher
+        self.flow_notifier = flow_notifier
         self.now_fn = now_fn
         self.tf = settings.timeframe
         self.tf_sec = TF_SECONDS[self.tf]
@@ -91,13 +98,62 @@ class Engine:
             errors.append(f"{source} 報價：{e}")
         if len(bars) >= MIN_BARS:
             self._process(market, source, bars, now, live_since, allow_live=not stale)
+        recent = [s for s in self.store.signals(market=market.key)
+                  if s["source"] == source and s["bar_ts"] >= (bars[-1].ts - self.tf_sec if bars else 0)]
+        try:
+            status["panel"] = market_state(bars, recent, self.tf_sec)
+        except Exception as e:  # noqa: BLE001
+            log.exception("state %s", market.key)
+            status["panel"] = {"status": "錯誤", "doors": [], "quality": {}, "error": repr(e)}
+        status["flow"] = await self._flow(market, status.get("ticker"), now)
+        self._flow_outcomes(market, bars)
         self.store.set_market_status(market.key, status, now)
         return status
+
+    async def _flow(self, market: Market, ticker: dict | None, now: int) -> dict:
+        if self.flow_fetcher is None or "binance" not in market.symbols:
+            return {"available": False, "note": "示範模式或無資料來源，不顯示資金數據"}
+        try:
+            flow = await self.flow_fetcher(market.symbols["binance"])
+        except Exception as e:  # noqa: BLE001
+            return {"available": False, "note": f"資金數據取得失敗：{e}"}
+        flow["available"] = any(k in flow for k in ("oi_3h", "funding_3d", "retail_ls"))
+        price = (ticker or {}).get("price")
+        chg = (ticker or {}).get("change_24h_pct")
+        if flow["available"] and price is not None:
+            for ev in detect_events(market.group, flow, price, chg):
+                fid = self.store.insert_flow(market.key, ev, {k: v for k, v in flow.items()
+                                                              if k not in ("errors",)}, now, COOLDOWN_SEC)
+                if fid and self.flow_notifier is not None:
+                    self.flow_notifier({**ev, "id": fid, "ts": now}, market)
+        return flow
+
+    def _flow_outcomes(self, market: Market, bars: list[Candle]) -> None:
+        """異動後 4 小時、24 小時的價格表現（以 4H K 線收盤計，最大漲跌以期間高低點計）。"""
+        if not bars:
+            return
+        for ev in self.store.flows(market=market.key, pending_only=True, limit=200):
+            if not ev["price"]:
+                continue
+            after = [c for c in bars if c.ts >= ev["ts"]]
+            data: dict[str, Any] = {}
+            if after:
+                data["price_4h"] = after[0].close
+            within = [c for c in after if c.ts < ev["ts"] + 86400]
+            if within:
+                data["max_up_pct"] = (max(c.high for c in within) / ev["price"] - 1) * 100
+                data["max_down_pct"] = (min(c.low for c in within) / ev["price"] - 1) * 100
+            if len(within) >= 6:
+                data["price_24h"] = within[5].close
+                data["done"] = 1
+            if data:
+                self.store.update_flow_outcome(ev["id"], data)
 
     def _process(self, market: Market, source: str, bars: list[Candle], now: int,
                  live_since: int, allow_live: bool) -> None:
         index = {c.ts: i for i, c in enumerate(bars)}
         for strat, detect in STRATEGIES.items():
+            flags = EXIT_FLAGS[strat](bars) if strat in EXIT_FLAGS else None
             existing = self.store.signals(market=market.key, strategy=strat)
             for sig in detect(bars):
                 if sig.bar_index < MIN_BARS - 1:
@@ -120,13 +176,13 @@ class Engine:
                     continue
                 stored = self.store.signal(new_id)
                 existing.append(stored)  # type: ignore[arg-type]
-                self._grade(stored, bars, index, now)  # type: ignore[arg-type]
+                self._grade(stored, bars, index, now, flags)  # type: ignore[arg-type]
                 existing[-1] = self.store.signal(new_id)  # type: ignore[assignment]
                 if mode == "live" and self.notifier is not None:
                     self.notifier(self.store.signal(new_id), {"market": market})  # type: ignore[arg-type]
             for e in self.store.signals(market=market.key, strategy=strat, status="OPEN"):
                 if e["source"] == source:
-                    self._grade(e, bars, index, now)
+                    self._grade(e, bars, index, now, flags)
 
     @staticmethod
     def _blocked(existing: list[dict], bar_close: int) -> bool:
@@ -145,18 +201,41 @@ class Engine:
                 "tp3": sig.tp3, "exit_plan": sig.exit_plan, "max_hold_bars": sig.max_hold_bars,
                 "reasons": sig.reasons, "params": sig.params, "costs": self.s.costs.snapshot()}
 
-    def _grade(self, sig: dict, bars: list[Candle], index: dict[int, int], now: int) -> None:
+    def _grade(self, sig: dict, bars: list[Candle], index: dict[int, int], now: int,
+               flags: tuple[list[bool], list[bool]] | None = None) -> None:
         i = index.get(sig["bar_ts"])
         if i is None:
             return
+        ef = None
+        if flags is not None:
+            ef = (flags[0] if sig["direction"] == "LONG" else flags[1])[i + 1:]
         o = grade(sig["direction"], sig["entry"], sig["stop"], sig["tp1"], sig["tp2"],
                   sig["tp3"], sig["exit_plan"], sig["max_hold_bars"], bars[i + 1:],
-                  self.tf_sec, self.s.costs)
+                  self.tf_sec, self.s.costs, exit_flags=ef)
         self.store.update_outcome(sig["id"], {
             "status": o.status, "tp1_hit": int(o.tp1_hit), "best_tp": o.best_tp,
             "exit_ts": o.exit_ts, "exit_reason": o.exit_reason, "gross_r": o.gross_r,
             "net_r": o.net_r, "cost_r": o.cost_r, "ambiguous": int(o.ambiguous),
             "bars_held": o.bars_held, "updated_at": now})
+
+    async def scan_radar(self, radar_fn: Callable[[], Any]) -> dict | None:
+        """小幣雷達一輪：存快照、記錄異動事件、更新事後表現。radar_fn 回傳 radar.scan() 結果。"""
+        from app import radar
+        now = int(self.now_fn())
+        snap = await radar_fn()
+        prices = snap.pop("prices", {})
+        for coin in snap["coins"]:
+            for ev in radar.radar_events(coin):
+                key = radar.PREFIX + coin["coin"]
+                metrics = {k: coin.get(k) for k in ("oi_3h", "oi_24h", "oi_multiple", "funding_last",
+                                                    "retail_ls", "top_ls", "turnover_usd")}
+                fid = self.store.insert_flow(key, ev, metrics, now, COOLDOWN_SEC)
+                if fid and self.flow_notifier is not None:
+                    self.flow_notifier({**ev, "id": fid, "ts": now},
+                                       Market(key, coin["coin"] + "（小幣雷達）", "alt", {}))
+        radar.update_outcomes(self.store, prices, now)
+        self.store.set_meta("radar", json.dumps(snap, ensure_ascii=False))
+        return snap
 
     async def scan_all(self) -> list[dict]:
         out = []

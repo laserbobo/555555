@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import time
@@ -15,15 +16,18 @@ from fastapi.staticfiles import StaticFiles
 from app import __version__
 from app.alerts import DISCLAIMER, TelegramNotifier
 from app.config import Settings, load_settings
+from app.backtest import run_backtest
 from app.engine import Engine
-from app.markets import MARKET_BY_KEY, MARKETS
+from app.flows import fetch_flow
+from app import radar
+from app.markets import CORE, MARKET_BY_KEY, MARKETS, set_watchlist
 from app.metrics import summarise
 from app.sources.binance import BinanceSource
 from app.sources.bybit import BybitSource
 from app.sources.demo import DemoSource
 from app.sources.okx import OkxSource
 from app.store import Store
-from app.strategies import STRATEGY_NAMES
+from app.strategies import STRATEGIES, STRATEGY_NAMES
 
 log = logging.getLogger("api")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
@@ -39,6 +43,7 @@ def build_sources(settings: Settings, client: httpx.AsyncClient) -> dict:
 
 def create_app(settings: Settings | None = None, start_scheduler: bool = True) -> FastAPI:
     settings = settings or load_settings()
+    set_watchlist(list(settings.watchlist), settings.max_watchlist)
     store = Store(settings.db_path)
     state: dict = {}
 
@@ -47,9 +52,34 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         client = httpx.AsyncClient(timeout=settings.http_timeout_sec,
                                    headers={"User-Agent": "crypto-ai-trading-intel/" + __version__})
         notifier = TelegramNotifier(settings, store)
-        engine = Engine(settings, store, build_sources(settings, client), notifier=notifier)
+        sources = build_sources(settings, client)
+        flow_fetcher = None
+        if not settings.demo_mode and "binance" in settings.sources:
+            async def flow_fetcher(symbol: str):  # noqa: E306
+                return await fetch_flow(client, symbol)
+        engine = Engine(settings, store, sources, notifier=notifier,
+                        flow_fetcher=flow_fetcher, flow_notifier=notifier.flow)
         state["engine"] = engine
+
+        async def radar_fn():
+            if settings.demo_mode:
+                return radar.demo_scan(settings)
+            exclude = {m.key for m in MARKETS} | {m.symbols.get("binance", "")[:-4] for m in MARKETS}
+            src = sources.get("binance")
+
+            async def klines(symbol: str):
+                return await src.fetch_klines(symbol, "4h", 800)
+            return await radar.scan(client, settings, exclude, klines_fn=klines if src else None)
         task = None
+        bt: dict = {"task": None}
+
+        async def backtest_job() -> None:
+            try:
+                log.info("backtest start")
+                await run_backtest(settings, store, sources, log=log.info)
+                log.info("backtest done")
+            except Exception:  # noqa: BLE001
+                log.exception("backtest failed")
         if start_scheduler:
             async def loop() -> None:
                 while True:
@@ -57,11 +87,26 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                         await engine.scan_all()
                     except Exception:  # noqa: BLE001
                         log.exception("scan failed")
+                    last_radar = int(store.get_meta("radar_at") or 0)
+                    radar_ok = settings.radar_enabled and ("binance" in settings.sources or settings.demo_mode)
+                    if radar_ok and time.time() - last_radar >= settings.radar_interval_sec:
+                        try:
+                            await engine.scan_radar(radar_fn)
+                        except Exception:  # noqa: BLE001
+                            log.exception("radar failed")
+                        store.set_meta("radar_at", str(int(time.time())))
+                    rep = store.backtest_report()
+                    due = rep is None or time.time() - rep["generated_at"] > settings.backtest_interval_sec
+                    if settings.backtest_enabled and due and (bt["task"] is None or bt["task"].done()):
+                        # 回測在背景跑（計算在執行緒內），不擋住每 5 分鐘的即時掃描
+                        bt["task"] = asyncio.create_task(backtest_job())
                     await asyncio.sleep(settings.scan_interval_sec)
             task = asyncio.create_task(loop())
         yield
         if task:
             task.cancel()
+        if bt["task"]:
+            bt["task"].cancel()
         await client.aclose()
 
     app = FastAPI(title="Crypto AI Trading Intelligence", version=__version__, lifespan=lifespan)
@@ -90,6 +135,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             "alerts": bool(settings.alerts_enabled and settings.telegram_bot_token),
             "disclaimer": DISCLAIMER,
             "strategies": STRATEGY_NAMES,
+            "live_strategies": list(STRATEGIES),
+            "validation": _validation(store),
             "markets": [{"key": m.key, "name": m.name, "group": m.group, "note": m.note,
                          "status": status.get(m.key)} for m in MARKETS],
         }
@@ -101,13 +148,31 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             raise HTTPException(404, "unknown market")
         sigs = store.signals(market=market, strategy=strategy, mode=mode)
         late = store.signals(market=market, strategy=strategy, mode="late") if mode == "live" else []
-        per_strategy = {k: summarise([s for s in sigs if s["strategy"] == k]) for k in STRATEGY_NAMES}
+        per_strategy = {k: summarise([s for s in sigs if s["strategy"] == k]) for k in STRATEGIES}
         for v in per_strategy.values():
             v.pop("equity"), v.pop("monthly")
         recent = sorted(sigs + late, key=lambda s: (s["bar_ts"], s["id"]), reverse=True)[:30]
         return {"mode": mode, "market": market, "summary": summarise(sigs),
                 "by_strategy": per_strategy, "late_count": len(late),
                 "recent": [_brief(s) for s in recent]}
+
+    @app.get("/api/flows")
+    def flows(market: str | None = None) -> dict:
+        if market == "RADAR":
+            rows = [f for f in store.flows(limit=200) if f["market"].startswith(radar.PREFIX)][:40]
+        else:
+            rows = store.flows(market=market, limit=40)
+        return {"flows": rows}
+
+    @app.get("/api/radar")
+    def radar_view() -> dict:
+        raw = store.get_meta("radar")
+        return {"radar": json.loads(raw) if raw else None, "enabled": settings.radar_enabled,
+                "watchlist": [m.key for m in MARKETS[len(CORE):]]}
+
+    @app.get("/api/backtest")
+    def backtest() -> dict:
+        return {"report": store.backtest_report()}
 
     @app.get("/api/signals/{signal_id}")
     def signal(signal_id: int) -> dict:
@@ -129,6 +194,13 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app
+
+
+def _validation(store: Store) -> dict:
+    rep = store.backtest_report()
+    if not rep:
+        return {}
+    return {s["strategy"]: s["verdict"] for s in rep.get("summary", []) if s["tf"] == "4h"}
 
 
 def _brief(s: dict) -> dict:

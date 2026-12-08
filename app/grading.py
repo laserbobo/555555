@@ -28,7 +28,9 @@ class Outcome:
 
 def grade(direction: str, entry: float, stop: float, tp1: float, tp2: float | None,
           tp3: float | None, exit_plan: str, max_hold_bars: int,
-          bars_after: list[Candle], tf_sec: int, costs: CostModel) -> Outcome:
+          bars_after: list[Candle], tf_sec: int, costs: CostModel,
+          exit_flags: list[bool] | None = None) -> Outcome:
+    """exit_flags：與 bars_after 對齊；某根為 True 且部位仍在時，於該根收盤出場（規則出場）。"""
     s = 1 if direction == "LONG" else -1
     risk = abs(entry - stop)
     o = Outcome()
@@ -75,9 +77,11 @@ def grade(direction: str, entry: float, stop: float, tp1: float, tp2: float | No
                     remaining = 0.5
                     cur_stop = entry
                     phase = 2
-                    continue  # 第二階段從下一根開始，避免同一根內順序不明
+                    if not (exit_flags is not None and n - 1 < len(exit_flags) and exit_flags[n - 1]):
+                        continue  # 第二階段從下一根開始，避免同一根內順序不明
         else:
-            st, tp = hit_stop(c, cur_stop), reached(c, tp3)
+            st = hit_stop(c, cur_stop)
+            tp = reached(c, tp3) if exit_plan == "half_tp1_be_tp3" else False
             if st:
                 o.ambiguous = tp
                 legs.append((remaining, cur_stop))
@@ -87,6 +91,10 @@ def grade(direction: str, entry: float, stop: float, tp1: float, tp2: float | No
                 legs.append((remaining, tp3))  # type: ignore[arg-type]
                 remaining = 0
                 o.exit_reason = "TP"
+        if remaining > 0 and exit_flags is not None and n - 1 < len(exit_flags) and exit_flags[n - 1]:
+            legs.append((remaining, c.close))
+            remaining = 0
+            o.exit_reason = "RULE"
         if remaining == 0:
             o.exit_ts = c.ts + tf_sec
             break

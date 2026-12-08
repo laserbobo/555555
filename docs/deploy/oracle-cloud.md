@@ -248,9 +248,14 @@ docker compose --profile https up -d --build
 | 看服務狀態 | `docker compose ps` |
 | 看最近紀錄 | `docker compose logs --tail 50 app` |
 | 健康檢查 | `curl -s localhost:8000/api/health`（`"ok":true` 代表最近有成功掃描） |
-| 更新到最新版 | `git pull && docker compose --profile https up -d --build` |
+| 更新到最新版 | `sudo bash scripts/backup.sh && git pull && sudo docker compose --profile https up -d --build` |
 | 停止 | `docker compose --profile https down`（資料保留在 Docker volume `app_data`） |
-| 備份資料 | `docker compose cp app:/data/app.db ~/app-backup-$(date +%F).db` |
+| 備份資料 | `sudo bash scripts/backup.sh`（資料庫＋.env，存到 `~/trading-intel-backups/`） |
+| 還原資料 | `sudo bash scripts/restore.sh <備份檔>`（加 `--with-env` 連 .env 一起還原） |
+| 加盯其他幣 | 編輯 `.env` 的 `WATCHLIST=PEPE,WIF,…` 後 `sudo docker compose --profile https up -d` |
+| 看策略驗證 | 網頁「策略驗證」區，或 `sudo docker compose exec app cat /data/backtest-report.md` |
+
+多處修改（聊天、自己電腦、主機）的流程見 [`docs/workflow.md`](../workflow.md)。
 
 **資料存在哪裡**：Docker volume `app_data` 裡的 `/data/app.db`（SQLite 單一檔案）。執行 `docker compose down -v` 會連資料一起刪除，等於從頭開始累積，「即時績效」的起算時間也會重設，請勿隨意加 `-v`。
 

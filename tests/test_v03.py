@@ -1,0 +1,180 @@
+"""v0.3.0 新模組：指標、規則出場、資金異動、四道門、回測驗證、小幣雷達、自選清單。"""
+import asyncio
+import math
+
+from app import radar
+from app.backtest import evaluate, run_all
+from app.config import CostModel, Settings
+from app.flows import detect_events, quadrant
+from app.grading import grade
+from app.indicators import adx, choppiness, stoch_rsi, supertrend
+from app.markets import CORE, MARKETS, MARKET_BY_KEY, set_watchlist
+from app.sources.demo import synthetic_series
+from app.state import market_state
+from app.store import Store
+from tests.helpers import TF, bars, c
+
+NOCOST = CostModel(0, 0, 0)
+
+
+# ---------------------------------------------------------------- indicators
+def test_adx_high_in_steady_trend():
+    up = bars([100 + i for i in range(80)], spread=0.2)
+    assert adx(up)[-1] > 50
+
+
+def test_supertrend_flips_on_reversal():
+    prices = [100 + i for i in range(40)] + [140 - 3 * i for i in range(30)]
+    _, d = supertrend(bars(prices, spread=0.5))
+    assert d[39] == 1 and d[-1] == -1
+
+
+def test_choppiness_range_vs_trend():
+    rng = bars([100 + (1 if i % 2 else -1) for i in range(60)], spread=0.5)
+    trend = bars([100 + 2 * i for i in range(60)], spread=0.5)
+    assert choppiness(rng)[-1] > 61.8 > choppiness(trend)[-1]
+
+
+def test_stoch_rsi_bounds():
+    k, d = stoch_rsi([100 + 5 * math.sin(i / 3) for i in range(120)])
+    vals = [v for v in k + d if v is not None]
+    assert vals and all(0 <= v <= 100 for v in vals)
+
+
+# ---------------------------------------------------------------- grading
+def test_rule_exit_at_close():
+    after = [c(0, 100, 102, 99, 101), c(TF, 101, 103, 100, 102)]
+    o = grade("LONG", 100.0, 90.0, 130.0, None, None, "full_at_tp1", 30, after, TF, NOCOST,
+              exit_flags=[False, True])
+    assert o.exit_reason == "RULE" and abs(o.gross_r - 0.2) < 1e-9 and o.bars_held == 2
+
+
+def test_half_tp1_trail_keeps_runner_until_rule():
+    after = [c(0, 100, 111, 99, 108), c(TF, 108, 125, 107, 120)]
+    o = grade("LONG", 100.0, 90.0, 110.0, None, None, "half_tp1_trail", 30, after, TF, NOCOST,
+              exit_flags=[False, True])
+    assert o.tp1_hit and o.exit_reason == "RULE"
+    assert abs(o.gross_r - (0.5 * 1.0 + 0.5 * 2.0)) < 1e-9
+
+
+# ---------------------------------------------------------------- flows
+def test_quadrant_labels():
+    assert quadrant(0.02, 0.1) == "新多單進場"
+    assert quadrant(-0.02, 0.1) == "新空單進場"
+    assert quadrant(0.02, -0.1) == "空單回補"
+    assert quadrant(-0.02, -0.1) == "多單平倉"
+
+
+def test_detect_events_thresholds_and_chase_guard():
+    assert detect_events("crypto", {"oi_3h": 0.02}, 100.0, 1.0) == []
+    ev = detect_events("crypto", {"oi_3h": 0.06}, 100.0, 12.0)
+    assert len(ev) == 1 and ev[0]["chased"] and ev[0]["label"].startswith("已大幅移動")
+    # 小幣門檻較寬：6% 不觸發
+    assert detect_events("alt", {"oi_3h": 0.06}, 100.0, 1.0) == []
+    f = detect_events("crypto", {"funding_3d": 0.002}, 100.0, 0.0)
+    assert f[0]["kind"] == "funding" and "多方擁擠" in f[0]["label"]
+
+
+# ---------------------------------------------------------------- state
+def test_market_state_shape():
+    cs = synthetic_series("BTC", "4h", 1_780_000_000)[-800:]
+    st = market_state(cs, [], TF)
+    assert st["status"] in ("可交易機會", "機會靠近", "有分歧", "等")
+    assert [d["name"][:3] for d in st["doors"]] == ["門 1", "門 2", "門 3", "門 4"]
+    assert {"adx", "chop", "daily_bias"} <= set(st["quality"])
+
+
+def test_market_state_short_history():
+    assert market_state(bars([100.0] * 50), [], TF)["status"] == "資料不足"
+
+
+# ---------------------------------------------------------------- backtest
+def _t(ts, r):
+    return {"bar_close_ts": ts, "status": "CLOSED", "exit_ts": ts + 1, "net_r": r, "gross_r": r,
+            "tp1_hit": r > 0, "best_tp": 1 if r > 0 else 0, "ambiguous": False, "exit_reason": "TP"}
+
+
+def test_evaluate_verdicts():
+    good = [_t(i, 0.5) for i in range(40)]
+    assert evaluate(good, 20)["verdict"] == "通過"
+    bad_oos = [_t(i, 0.5 if i < 20 else -0.5) for i in range(40)]
+    assert evaluate(bad_oos, 20)["verdict"] == "未通過"
+    assert evaluate(good, 35)["verdict"] == "樣本不足"
+
+
+def test_run_all_demo_report_structure():
+    now = 1_780_000_000
+    hist = {(m.key, tf): ("demo", synthetic_series(m.key, tf, now))
+            for m in CORE[:1] for tf in ("1h", "4h", "1d")}
+    rep = run_all(hist, Settings(demo_mode=True))
+    assert rep["summary"] and all(s["verdict"] in ("通過", "未通過", "樣本不足") for s in rep["summary"])
+    assert any(r["market"] == "BTC" and "in_sample" in r for r in rep["rows"])
+
+
+# ---------------------------------------------------------------- watchlist
+def test_watchlist_adds_and_resets():
+    try:
+        added = set_watchlist(["pepe", "BTC", "bad-1", "WIF", "PEPE"], limit=5)
+        assert added == ["PEPE", "WIF"]
+        assert MARKET_BY_KEY["PEPE"].symbols["okx"] == "PEPE-USDT-SWAP"
+        assert len(MARKETS) == len(CORE) + 2
+        assert set_watchlist(["A1", "B2", "C3"], limit=2) == ["A1", "B2"]
+    finally:
+        set_watchlist([], 0)
+    assert len(MARKETS) == len(CORE) and "PEPE" not in MARKET_BY_KEY
+
+
+# ---------------------------------------------------------------- radar
+NOW = 1_780_000_000
+INFO = {"symbols": [
+    {"symbol": "AAAUSDT", "baseAsset": "AAA", "quoteAsset": "USDT", "contractType": "PERPETUAL",
+     "status": "TRADING", "underlyingType": "COIN", "onboardDate": (NOW - 90 * 86400) * 1000},
+    {"symbol": "NEWUSDT", "baseAsset": "NEW", "quoteAsset": "USDT", "contractType": "PERPETUAL",
+     "status": "TRADING", "underlyingType": "COIN", "onboardDate": (NOW - 5 * 86400) * 1000},
+    {"symbol": "XAUUSDT", "baseAsset": "XAU", "quoteAsset": "USDT", "contractType": "PERPETUAL",
+     "status": "TRADING", "underlyingType": "COMMODITY", "onboardDate": 0},
+    {"symbol": "BTCUSDT", "baseAsset": "BTC", "quoteAsset": "USDT", "contractType": "PERPETUAL",
+     "status": "TRADING", "underlyingType": "COIN", "onboardDate": 0},
+    {"symbol": "THINUSDT", "baseAsset": "THIN", "quoteAsset": "USDT", "contractType": "PERPETUAL",
+     "status": "TRADING", "underlyingType": "COIN", "onboardDate": 0},
+]}
+TICKERS = [{"symbol": s, "quoteVolume": v, "lastPrice": "1.0", "priceChangePercent": ch}
+           for s, v, ch in (("AAAUSDT", "5e7", "20"), ("NEWUSDT", "9e7", "1"), ("XAUUSDT", "9e8", "0"),
+                            ("BTCUSDT", "9e9", "0"), ("THINUSDT", "1e6", "50"))]
+
+
+def test_radar_eligible_filters_junk():
+    rows = radar.eligible(INFO, TICKERS, {"BTC"}, NOW, min_age_days=30, min_turnover=2e7)
+    assert [r["coin"] for r in rows] == ["AAA"]
+    assert radar.light_flags(rows[0]) == ["24h 大漲"]
+
+
+def test_radar_rank_and_chase_label():
+    rows = [{"coin": "A", "change_24h_pct": 20.0, "turnover_usd": 1e8, "oi_24h": 0.4},
+            {"coin": "B", "change_24h_pct": 1.0, "turnover_usd": 5e8, "oi_24h": 0.05},
+            {"coin": "C", "change_24h_pct": 1.0, "turnover_usd": 9e8}]
+    out = radar.rank(rows, 2)
+    assert [r["coin"] for r in out] == ["A", "B"]
+    assert out[0]["chased"] and out[0]["quadrant"] == "新多單進場" and not out[1]["chased"]
+
+
+def test_engine_scan_radar_records_events_and_outcomes(tmp_path):
+    from app.engine import Engine
+    store = Store(str(tmp_path / "t.db"))
+    clock = {"t": NOW}
+    eng = Engine(Settings(), store, {}, now_fn=lambda: clock["t"])
+    snap = radar.demo_scan(Settings(), now=NOW)
+
+    async def fn():
+        return dict(snap, prices={"DEMOC": 0.0071})
+    asyncio.run(eng.scan_radar(fn))
+    evs = [e for e in store.flows() if e["market"].startswith(radar.PREFIX)]
+    assert evs and all(e["price"] for e in evs)
+    clock["t"] = NOW + 25 * 3600
+
+    async def later():
+        return dict(snap, prices={"DEMOC": 0.0080, "DEMOA": 0.40, "DEMOB": 1.9})
+    asyncio.run(eng.scan_radar(later))
+    e = min((x for x in store.flows() if x["market"] == "radar:DEMOC"), key=lambda x: x["ts"])
+    assert e["done"] == 1 and e["price_24h"] == 0.0080 and e["max_up_pct"] > 12
+    assert store.get_meta("radar")

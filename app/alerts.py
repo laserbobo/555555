@@ -57,13 +57,40 @@ class TelegramNotifier:
     def active(self) -> bool:
         return bool(self.s.alerts_enabled and self.s.telegram_bot_token and self.s.telegram_chat_id)
 
+    def verdict(self, strategy: str) -> str:
+        rep = self.store.backtest_report()
+        if not rep:
+            return "尚未驗證"
+        tf = "4h"
+        for s in rep.get("summary", []):
+            if s["strategy"] == strategy and s["tf"] == tf:
+                return s["verdict"]
+        return "尚未驗證"
+
     def __call__(self, sig: dict, ctx: dict) -> None:
         if not self.active or sig.get("notified"):
             return
+        v = self.verdict(sig["strategy"])
+        if v != "通過" and not self.s.alert_unvalidated:
+            self.store.mark_notified(sig["id"], -2)  # 策略未通過驗證，不推播
+            return
         text = format_alert(sig, ctx["market"].name, self.s.public_url)
+        text = text.replace(DISCLAIMER, f"策略驗證：{v}\n{DISCLAIMER}")
         asyncio.get_event_loop().create_task(self._send(sig["id"], text))
 
-    async def _send(self, signal_id: int, text: str) -> None:
+    def flow(self, ev: dict, market) -> None:
+        if not self.active or not self.s.alert_flows:
+            return
+        t = datetime.fromtimestamp(ev["ts"], TAIPEI).strftime("%Y-%m-%d %H:%M")
+        lines = [f"💰 資金異動｜{market.name}｜{ev['label']}", f"時間：{t}（台灣時間）",
+                 f"現價：{_fmt(ev.get('price'))}", "為什麼留意："]
+        lines += [f"・{r}" for r in ev["reasons"]]
+        if self.s.public_url:
+            lines.append(f"網頁：{self.s.public_url}")
+        lines.append(DISCLAIMER)
+        asyncio.get_event_loop().create_task(self._send(ev["id"], "\n".join(lines), flow=True))
+
+    async def _send(self, signal_id: int, text: str, flow: bool = False) -> None:
         url = f"https://api.telegram.org/bot{self.s.telegram_bot_token}/sendMessage"
         try:
             async with httpx.AsyncClient(timeout=15) as c:
@@ -72,6 +99,9 @@ class TelegramNotifier:
             ok = r.status_code == 200 and r.json().get("ok") is True
         except httpx.HTTPError:
             ok = False
-        self.store.mark_notified(signal_id, 1 if ok else -1)
+        if flow:
+            self.store.mark_flow_notified(signal_id, 1 if ok else -1)
+        else:
+            self.store.mark_notified(signal_id, 1 if ok else -1)
         if not ok:
             log.warning("telegram send failed for signal %s", signal_id)
