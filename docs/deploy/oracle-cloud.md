@@ -169,7 +169,20 @@ cd trading-intel
 > 在 v0.2.0 的 Pull Request 合併之前，請改用：
 > `git clone -b claude/project-thread-8z83dc https://github.com/laserbobo/555555.git trading-intel`
 
-**6-2 決定網址（三選一）**
+**6-2 檢查這台主機連得到哪些交易所**（上線前先確認）
+```bash
+bash scripts/check-sources.sh
+```
+**做對會看到**：每個交易所列出 BTC、黃金、原油三行，每個市場至少有一家顯示「✅ 可用」。
+
+**出錯會看到**：
+- 某一家全部「❌ 被拒（HTTP 451／403）」：該交易所封鎖這個地區的機房 IP。不用處理，系統會自動改用可用的那家；也可以在第 6-4 步的 `.env` 把可用的放前面，例如 `DATA_SOURCES=okx,binance,bybit`。
+- 某個市場（例如原油）三家都不是「✅ 可用」：把結果貼給我，我再找其他資料來源。
+- 全部「❌ 連不上」：主機連不到外網，檢查 VCN 是否有 Internet Gateway。
+
+> 日本區域的注意事項：Bybit 已宣布停止服務日本用戶，可能封鎖日本 IP，所以排在最後；幣安與 OKX 在日本機房的情況以這個檢查結果為準。
+
+**6-3 決定網址（三選一）**
 
 | 選項 | 費用 | 需要註冊 | 網址範例 | 適合 |
 |------|------|----------|----------|------|
@@ -181,7 +194,7 @@ cd trading-intel
 - **B. DuckDNS**：到 <https://www.duckdns.org> 登入，建立一個子網域，在「current ip」填你的主機 IP，按「update ip」。
 - **C. 自己的網域**：到網域商的 DNS 設定新增一筆 **A 記錄**，名稱填 `trade`（或 `@`），值填主機 IP，等幾分鐘生效。
 
-**6-3 建立設定檔**
+**6-4 建立設定檔**
 ```bash
 cp .env.example .env
 nano .env
