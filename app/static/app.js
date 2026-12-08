@@ -99,6 +99,25 @@ function renderSummary(data) {
   renderRecent(data.recent);
 }
 
+function tpList(x) {
+  const risk = Math.abs(x.entry - x.stop);
+  return [x.tp1, x.tp2, x.tp3].filter((v) => v).map((v, i) => ({ label: "TP" + (i + 1), price: v, rr: risk ? Math.abs(v - x.entry) / risk : null }));
+}
+function planText(x) {
+  return `進場 ${num(x.entry)}・止損 ${num(x.stop)}・` + tpList(x).map((t) => `${t.label} ${num(t.price)}（${t.rr ? t.rr.toFixed(1) : "—"}R）`).join("・");
+}
+function gradeTag(g) { return g ? `<span class="tag ${g === "A" ? "tp2" : g === "B" ? "to" : "sl"}">${g} 級</span>` : ""; }
+
+function renderOpen(rows) {
+  const list = rows.filter((x) => !state.market || state.market === "RADAR" ? true : x.market === state.market);
+  $("#open").innerHTML = "<thead><tr><th>開單</th><th>標的／策略</th><th>計畫（進場・止損・目標）</th><th>現價</th><th>浮動 R</th></tr></thead><tbody>" +
+    (list.length ? list.map((x) => `<tr data-id="${x.id}"><td>${tw(x.detected_at)}</td>
+      <td><span class="${x.direction === "LONG" ? "pos" : "neg"}">${x.direction === "LONG" ? "多" : "空"}</span> ${esc(x.market_name)}<div class="sm">${esc(x.strategy_name)} ${gradeTag(x.grade)}${x.tp1_hit ? ' <span class="tag tp1">TP1 已出一半</span>' : ""}</div></td>
+      <td class="sm">${planText(x)}</td><td>${num(x.price)}</td><td class="${cls(x.float_r)}">${x.float_r === null ? "—" : r(x.float_r)}</td></tr>`).join("")
+      : '<tr><td colspan="5" class="mut">目前沒有持倉中的模擬單（上線後的即時訊號會自動開單）</td></tr>') + "</tbody>";
+  $("#open").querySelectorAll("tr[data-id]").forEach((tr) => { tr.style.cursor = "pointer"; tr.onclick = () => openSignal(tr.dataset.id); });
+}
+
 function lowConf(s) {
   const m = (state.overview.markets || []).find((x) => x.key === s.market);
   return (state.overview.validation || {})[s.strategy] !== "通過" || (m && m.kind === "radar");
@@ -146,7 +165,7 @@ function renderRecent(rows) {
   t.innerHTML = "<thead><tr><th>時間</th><th>標的</th><th>方向</th><th>策略</th><th>結果</th><th>R</th></tr></thead><tbody>" +
     (rows.length ? rows.map((s) => `<tr data-id="${s.id}"><td>${tw(s.bar_close_ts)}</td><td>${esc(marketName(s.market))}</td>
       <td class="${s.direction === "LONG" ? "pos" : "neg"}">${s.direction === "LONG" ? "多" : "空"}</td>
-      <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}${lowConf(s) ? ' <span class="tag late">信心較低</span>' : ""}</td><td>${resultTag(s)}</td>
+      <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}${lowConf(s) ? ' <span class="tag late">信心較低</span>' : ""}${s.grade ? " " + gradeTag(s.grade) : ""}${s.poor_location ? ' <span class="tag to">位置不佳</span>' : ""}</td><td>${resultTag(s)}</td>
       <td class="${cls(s.net_r)}">${s.net_r === null ? "" : r(s.net_r)}</td></tr>`).join("")
       : '<tr><td colspan="6" class="mut">尚無訊號</td></tr>') + "</tbody>";
   t.querySelectorAll("tbody tr[data-id]").forEach((tr) => tr.onclick = () => openSignal(tr.dataset.id));
@@ -185,9 +204,8 @@ async function openSignal(id) {
       <div>發布時間</div><div>${s.mode === "backtest" ? "回測（未即時發布）" : tw(s.detected_at, true)}</div>
       <div>進場參考</div><div>${num(s.entry)}</div>
       <div>止損</div><div class="neg">${num(s.stop)}</div>
-      <div>TP1</div><div class="pos">${num(s.tp1)}</div>
-      ${s.tp2 ? `<div>TP2</div><div class="pos">${num(s.tp2)}</div>` : ""}
-      ${s.tp3 ? `<div>TP3</div><div class="pos">${num(s.tp3)}</div>` : ""}
+      ${tpList(s).map((t) => `<div>${t.label}</div><div class="pos">${num(t.price)}（報酬風險比 ${t.rr ? t.rr.toFixed(1) : "—"}R）</div>`).join("")}
+      ${s.params && s.params.grade ? `<div>分級</div><div>${gradeTag(s.params.grade)} ${esc(s.params.trend || "")}；${esc(s.params.location || "")}</div>` : ""}
       <div>結果</div><div>${resultTag(s)} ${exitText}${s.exit_ts ? "・" + tw(s.exit_ts) : ""}${s.ambiguous ? "・同 K 線先後不明（算止損）" : ""}</div>
       <div>R（扣成本）</div><div class="${cls(s.net_r)}">${r(s.net_r)}（未扣 ${r(s.gross_r)}，成本 ${s.cost_r === null ? "—" : s.cost_r.toFixed(3) + "R"}）</div>
       <div>持有</div><div>${s.bars_held} 根 K 線</div>
@@ -220,7 +238,8 @@ function renderStrategySeg() {
 }
 
 function sgn(x, d = 1, unit = "%") { return x === null || x === undefined ? "—" : (x > 0 ? "+" : "") + x.toFixed(d) + unit; }
-function statusClass(st) { return { "可交易機會": "go", "機會靠近": "near", "有分歧": "split" }[st] || "wait"; }
+function statusClass(st) { return { "可交易機會": "go", "機會靠近": "near", "有分歧": "split", "位置不佳": "poor" }[st] || "wait"; }
+function headline(pn) { return pn.headline || pn.status; }
 
 function flowBlock(f) {
   if (!f) return "";
@@ -242,11 +261,13 @@ function stateCard(m) {
     const q = pn.quality || {};
     const zone = (z) => z ? `${num(z.low)}～${num(z.high)}` : "—";
     return `<div class="st">
-      <div class="h"><b>${esc(m.name)}</b><span class="badge ${statusClass(pn.status)}">${esc(pn.status)}</span>
-        <span class="${pn.direction === "LONG" ? "pos" : pn.direction === "SHORT" ? "neg" : "mut"}">${esc(pn.direction_text || "")}</span></div>
+      <div class="h"><b>${esc(m.name)}</b><span class="badge ${statusClass(pn.status)}">${esc(headline(pn))}</span></div>
       <ul class="doors">${(pn.doors || []).map((d) => `<li class="${d.ok ? "ok" : "no"}"><i>${d.ok ? "✓" : "✗"}</i><b>${esc(d.name)}</b> ${esc(d.text)}</li>`).join("")}</ul>
       <div class="q">日線 ${esc(q.daily_bias || "—")}${q.against_daily ? '<span class="neg">（逆日線）</span>' : ""}・ADX ${q.adx ?? "—"}${q.adx >= 25 ? "（有趨勢）" : "（弱）"}・震盪指數 ${q.chop ?? "—"}${q.chop > 61.8 ? "（盤整）" : ""}・MACD ${esc(q.macd_hist || "—")}</div>
-      <div class="q">支撐 ${zone(pn.support)}・壓力 ${zone(pn.resistance)}・ATR ${num(pn.atr)}</div>
+      <div class="q">最近支撐 ${zone(pn.support)}${pn.support ? `（距 ${pn.support.dist_atr} ATR）` : ""}・最近壓力 ${zone(pn.resistance)}${pn.resistance ? `（距 ${pn.resistance.dist_atr} ATR）` : ""}・ATR ${num(pn.atr)}</div>
+      ${pn.zones ? `<details class="more"><summary>區間明細（${pn.zones.length} 個；4H 與日線擺動點聚類、資料期間高低點，必要時補整數關卡）</summary>
+        <table class="tbl"><thead><tr><th>區間</th><th>距離</th><th>來源</th></tr></thead><tbody>${pn.zones.slice().reverse().map((z) =>
+          `<tr><td>${num(z.low)}～${num(z.high)}</td><td class="${z.dist_atr > 0 ? "neg" : z.dist_atr < 0 ? "pos" : ""}">${z.dist_atr > 0 ? "上方 " + z.dist_atr : z.dist_atr < 0 ? "下方 " + (-z.dist_atr) : "價格所在"}${z.dist_atr ? " ATR" : ""}</td><td class="sm">${esc(z.sources.join("、"))}</td></tr>`).join("")}</tbody></table></details>` : ""}
       ${flowBlock(st.flow)}
     </div>`;
 }
@@ -277,7 +298,8 @@ function renderValidation(rep) {
   const cell = (m) => m.closed ? `<span class="${cls(m.avg_r)}">${r(m.avg_r)}</span><div class="sm">${m.closed} 筆・勝率 ${pct(m.win_rate)}</div>` : '<span class="mut">0 筆</span>';
   const vt = (v) => `<span class="tag ${v === "通過" ? "tp2" : v === "未通過" ? "sl" : "to"}">${esc(v)}</span>`;
   $("#validation").innerHTML = "<thead><tr><th>策略</th><th>週期</th><th>前 70%（每筆平均）</th><th>後 30%（每筆平均）</th><th>結論</th></tr></thead><tbody>" +
-    rep.summary.map((x) => `<tr><td>${esc(x.strategy_name)}</td><td>${x.tf.toUpperCase()}</td><td>${cell(x.in_sample)}</td><td>${cell(x.out_of_sample)}</td><td>${vt(x.verdict)}</td></tr>`).join("") + "</tbody>";
+    rep.summary.map((x) => `<tr><td>${esc(x.strategy_name)}</td><td>${x.tf.toUpperCase()}</td><td>${cell(x.in_sample)}</td><td>${cell(x.out_of_sample)}</td><td>${vt(x.verdict)}</td></tr>` +
+      (x.grades ? `<tr class="sub"><td colspan="5" class="sm">分級：${["A", "B", "C"].map((g) => { const v = x.grades[g]; return `${g} 級 ${v.all.closed} 筆・平均 <span class="${cls(v.all.avg_r)}">${r(v.all.avg_r)}</span>・每市場每月 ${v.per_market_month} 筆`; }).join("　")}</td></tr>` : "")).join("") + "</tbody>";
   $("#validation-rows").innerHTML = "<thead><tr><th>策略</th><th>週期</th><th>市場</th><th>前 70%</th><th>後 30%</th><th>結論</th></tr></thead><tbody>" +
     rep.rows.filter((x) => !state.market || x.market === state.market).map((x) => `<tr><td>${esc(x.strategy_name)}</td><td>${x.tf.toUpperCase()}</td><td>${esc(marketName(x.market))}</td><td>${cell(x.in_sample)}</td><td>${cell(x.out_of_sample)}</td><td>${vt(x.verdict)}</td></tr>`).join("") + "</tbody>";
 }
@@ -300,7 +322,7 @@ function renderRadar(d) {
   $("#radar").innerHTML = "<thead><tr><th>幣</th><th>價格／24h</th><th>成交額</th><th>持倉量 3h／24h</th><th>OI 倍數</th><th>資金費率</th><th>散戶／大戶多空</th><th>判讀</th></tr></thead><tbody>" +
     (rd.coins.length ? rd.coins.map((c) => {
       const pn = c.panel;
-      const st = pn && pn.status ? `<span class="badge ${statusClass(pn.status)}">${esc(pn.status)}</span> ${esc(pn.direction_text || "")}` : "";
+      const st = pn && pn.status ? `<span class="badge ${statusClass(pn.status)}">${esc(headline(pn))}</span>` : "";
       return `<tr><td><b>${esc(c.coin)}</b></td>
       <td>${num(c.price)}<div class="sm ${cls(c.change_24h_pct)}">${sgn(c.change_24h_pct, 1)}</div></td>
       <td>${usd(c.turnover_usd)}</td><td>${p(c.oi_3h)}／${p(c.oi_24h)}</td>
@@ -316,7 +338,7 @@ function renderRadar(d) {
     : '<span class="mut">目前沒有</span>';
 }
 
-const FEED_SEEN = "feedSeen", OPT_B = "optBrowser", OPT_S = "optSound";
+const FEED_SEEN = "feedSeen", OPT_B = "optBrowser", OPT_S = "optSound", OPT_P = "optPoor";
 let feedItems = [], feedPrimed = false;
 function feedText(x) {
   const dir = x.direction === "LONG" ? "多" : "空";
@@ -339,7 +361,8 @@ async function pollFeed() {
     const unread = feedItems.filter((x) => x.ts > seen).length;
     $("#bell-n").hidden = unread === 0; $("#bell-n").textContent = unread > 99 ? "99+" : unread;
     if (feedPrimed && prevTop !== null) {
-      const fresh = feedItems.filter((x) => x.ts > prevTop);
+      const allowPoor = localStorage.getItem(OPT_P) === "1";
+      const fresh = feedItems.filter((x) => x.ts > prevTop && (allowPoor || !x.poor_location));
       if (fresh.length) {
         if (localStorage.getItem(OPT_S) === "1") beep();
         if (localStorage.getItem(OPT_B) === "1" && "Notification" in window && Notification.permission === "granted") {
@@ -356,9 +379,9 @@ function renderFeed() {
   $("#feed-list").innerHTML = feedItems.length ? feedItems.map((x) => {
     const dir = x.direction === "LONG" ? "pos" : "neg";
     const tags = x.type === "signal"
-      ? `${x.late ? '<span class="tag late">遲到</span>' : ""}${x.low_confidence ? '<span class="tag late">信心較低</span>' : '<span class="tag tp2">回測通過</span>'}`
+      ? `${x.late ? '<span class="tag late">遲到</span>' : ""}${gradeTag(x.grade)}${x.poor_location ? '<span class="tag to">位置不佳</span>' : ""}${x.low_confidence ? '<span class="tag late">信心較低</span>' : '<span class="tag tp2">回測通過</span>'}`
       : (x.chased ? '<span class="tag to">已大幅移動</span>' : '<span class="tag open">資金異動</span>');
-    const body = x.type === "signal" ? `進場 ${num(x.entry)}・止損 ${num(x.stop)}・TP1 ${num(x.tp1)}${x.status === "CLOSED" ? "・結果 " + r(x.net_r) : ""}` : esc(x.detail || "");
+    const body = x.type === "signal" ? `${planText(x)}${x.status === "CLOSED" ? "・結果 " + r(x.net_r) : ""}` : esc(x.detail || "");
     return `<div class="fi ${x.ts > seen ? "new" : ""}" ${x.type === "signal" ? `data-id="${x.id}"` : ""}>
       <div><span class="${dir}">${x.type === "signal" ? (x.direction === "LONG" ? "做多" : "做空") : "●"}</span> <b>${esc(x.market_name)}</b> ${esc(x.title)} ${tags}</div>
       <div class="sm">${tw(x.ts)}・${body}</div></div>`;
@@ -372,6 +395,8 @@ $("#bell").onclick = () => {
 $("#feed-close").onclick = () => { $("#feed").hidden = true; };
 $("#opt-browser").checked = localStorage.getItem(OPT_B) === "1";
 $("#opt-sound").checked = localStorage.getItem(OPT_S) === "1";
+$("#opt-poor").checked = localStorage.getItem(OPT_P) === "1";
+$("#opt-poor").onchange = (e) => localStorage.setItem(OPT_P, e.target.checked ? "1" : "0");
 $("#opt-browser").onchange = async (e) => {
   if (e.target.checked && "Notification" in window && Notification.permission !== "granted") {
     const p = await Notification.requestPermission();
@@ -413,7 +438,7 @@ function renderStatic() {
     <h3>市場狀態（四道門）</h3>
     <ul>
       <li>門 1 週期：4 小時決策、日線看環境；門 2 趨勢：高低點結構與 Vegas 排列，兩者衝突時標「有分歧」；門 3 關鍵位：用擺動高低點畫出支撐／壓力區，價格在 0.5 ATR 內才算到位；門 4 訊號：上述策略在最近幾根 K 線有訊號。</li>
-      <li>趨勢方向明確且最近一根 K 線有同向訊號 =「可交易機會」；方向明確且價格到達關鍵位 =「機會靠近」；結構與 Vegas 方向衝突 =「有分歧」；其餘 =「等」。指標（ADX、震盪指數、MACD）只做過濾參考，不單獨產生訊號。</li>
+      <li>四道門全過（方向明確、已到關鍵位、最近一根有同向訊號）才叫「可交易機會」；有訊號但不在關鍵位 =「位置不佳」；已到關鍵位但還沒訊號 =「機會靠近」；方向明確但沒到關鍵位 =「等待進場位」；結構與 Vegas 衝突 =「有分歧，觀望」；都沒方向 =「無明確方向」。訊號發布時也會檢查位置，不在關鍵位的訊號標「位置不佳」，預設不跳瀏覽器通知與 Telegram。指標（ADX、震盪指數、MACD）只做過濾參考，不單獨產生訊號。</li>
     </ul>
     <h3>資金異動</h3>
     <ul>
@@ -442,6 +467,7 @@ async function refresh() {
     getJSON("/api/flows" + (state.market ? "?market=" + state.market : "")).then((d) => renderFlows(d.flows)).catch(() => {});
     if (radarMode) { getJSON("/api/radar").then(renderRadar).catch(() => {}); return; }
     renderStrip(); renderStrategySeg(); renderStates();
+    getJSON("/api/open").then((d) => renderOpen(d.positions)).catch(() => {});
     getJSON("/api/backtest").then((d) => renderValidation(d.report)).catch(() => {});
     const q = new URLSearchParams({ mode: state.mode });
     if (state.market) q.set("market", state.market);

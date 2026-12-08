@@ -91,3 +91,6 @@ code{background:#1a2430;padding:0 4px;border-radius:4px}
 .fi[data-id]{cursor:pointer}
 .fi.new{background:#14202c}
 .fi .tag{margin-left:4px}
+.badge.poor{background:#3a2a14;color:#ffcf8a}
+.feed-head{flex-wrap:wrap}
+.tbl td.sm{white-space:normal;min-width:180px}

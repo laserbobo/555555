@@ -167,6 +167,29 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             rows = store.flows(market=market, limit=40)
         return {"flows": rows}
 
+    @app.get("/api/open")
+    def open_positions() -> dict:
+        """模擬持倉：上線後發布、尚未出場的訊號，用最新價算浮動 R（未扣成本）。"""
+        st = store.market_status()
+        out = []
+        for sg in store.signals(status="OPEN"):
+            if sg["mode"] not in ("live", "late"):
+                continue
+            price = ((st.get(sg["market"]) or {}).get("ticker") or {}).get("price")
+            risk = abs(sg["entry"] - sg["stop"])
+            sgn = 1 if sg["direction"] == "LONG" else -1
+            fr = sgn * (price - sg["entry"]) / risk if price and risk else None
+            if fr is not None and sg["tp1_hit"] and sg["exit_plan"] != "full_at_tp1":
+                tp1_r = sgn * (sg["tp1"] - sg["entry"]) / risk
+                fr = 0.5 * tp1_r + 0.5 * fr  # 已在 TP1 出一半
+            m = MARKET_BY_KEY.get(sg["market"])
+            out.append({**_brief(sg), "market_name": m.name if m else sg["market"],
+                        "strategy_name": STRATEGY_NAMES.get(sg["strategy"], sg["strategy"]),
+                        "price": price, "float_r": round(fr, 2) if fr is not None else None,
+                        "tp2": sg["tp2"], "tp3": sg["tp3"], "detected_at": sg["detected_at"]})
+        out.sort(key=lambda x: x["detected_at"], reverse=True)
+        return {"positions": out}
+
     @app.get("/api/feed")
     def feed(limit: int = Query(60, ge=1, le=200)) -> dict:
         """通知中心：即時／遲到訊號＋資金異動，新的在前。"""
@@ -180,6 +203,10 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                           "market_name": m.name if m else sg["market"], "direction": sg["direction"],
                           "title": STRATEGY_NAMES.get(sg["strategy"], sg["strategy"]),
                           "verdict": v, "low_confidence": low, "late": sg["mode"] == "late",
+                          "poor_location": (sg.get("params") or {}).get("location_ok") is False,
+                          "grade": (sg.get("params") or {}).get("grade"),
+                          "tp2": sg["tp2"], "tp3": sg["tp3"],
+                          "location": (sg.get("params") or {}).get("location"),
                           "entry": sg["entry"], "stop": sg["stop"], "tp1": sg["tp1"],
                           "status": sg["status"], "net_r": sg["net_r"]})
         for f in store.flows(limit=limit):
@@ -246,4 +273,7 @@ def _validation(store: Store) -> dict:
 def _brief(s: dict) -> dict:
     keys = ("id", "market", "strategy", "direction", "mode", "bar_close_ts", "entry", "stop",
             "tp1", "status", "tp1_hit", "best_tp", "exit_reason", "net_r", "ambiguous", "source")
-    return {k: s[k] for k in keys}
+    out = {k: s[k] for k in keys}
+    out["poor_location"] = (s.get("params") or {}).get("location_ok") is False
+    out["grade"] = (s.get("params") or {}).get("grade")
+    return out

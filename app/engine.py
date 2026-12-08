@@ -12,7 +12,7 @@ from app.indicators import Candle
 from app.markets import MARKETS, Market, set_radar_markets
 from app.sources.base import TF_SECONDS, Source, SourceError
 from app.flows import COOLDOWN_SEC, detect_events
-from app.state import market_state
+from app.state import grade_signal, market_state
 from app.store import Store
 from app.strategies import EXIT_FLAGS, STRATEGIES, Signal
 
@@ -174,6 +174,11 @@ class Engine:
                     continue
                 else:
                     mode = "live" if now - bar_close <= LATE_GRACE_SEC else "late"
+                if mode in ("live", "late"):
+                    # 發布當下檢查「門 3 關鍵位」，位置不佳的訊號照發但降級標示（不冒充完整機會）
+                    g = grade_signal(bars[: sig.bar_index + 1], sig.direction, strat)
+                    sig.params = {**sig.params, **g}
+                    sig.reasons = sig.reasons + [f"分級：{g['grade']} 級（{g['trend']}；{g['location']}）"]
                 row = self._row(market, source, sig, bar_close, now, mode, uid)
                 new_id = self.store.insert_signal(row)
                 if new_id is None:

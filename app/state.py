@@ -9,6 +9,8 @@ ADX、CHOP、MACD、日線方向只作品質參考，不單獨決定狀態。
 """
 from __future__ import annotations
 
+import math
+
 from app.indicators import Candle, adx, atr, choppiness, ema, macd_hist
 from app.strategies import STRATEGY_NAMES
 
@@ -87,6 +89,119 @@ def daily_bias(candles4h: list[Candle]) -> str | None:
 WORD = {"LONG": "偏多", "SHORT": "偏空", None: "不明"}
 
 
+def _round_level(price: float, up: bool) -> float:
+    step = 5 * 10 ** (math.floor(math.log10(price)) - 1) if price > 0 else 1
+    return (math.floor(price / step) + 1) * step if up else math.floor(price / step) * step
+
+
+def level_zones(candles: list[Candle], a: float) -> list[dict]:
+    """支撐／壓力區：4H 擺動點（近 180 根）＋ 日線擺動點（近 250 天，右側 2 天確認）＋ 資料期間最高／最低，
+    相近的點聚成區間並記錄來源；價格上方（或下方）完全沒有區間時，補上最近的整數關卡。"""
+    if len(candles) < 30 or a <= 0:
+        return []
+    from app.models import daily_from_4h, pivots
+    pts: list[tuple[float, str]] = []
+    highs, lows = swings(candles[-180:])
+    pts += [(p, "4H 擺動高點") for _, p in highs] + [(p, "4H 擺動低點") for _, p in lows]
+    daily = [d for end, d in daily_from_4h(candles) if end <= candles[-1].ts + 14400][-250:]
+    dh, dl = pivots(daily, 2)
+    pts += [(v, "日線擺動高點") for _, _, v in dh] + [(v, "日線擺動低點") for _, _, v in dl]
+    pts += [(max(c.high for c in candles), "資料期間最高"), (min(c.low for c in candles), "資料期間最低")]
+    out: list[dict] = []
+    for p, src in sorted(pts):
+        if out and p - out[-1]["high"] <= 0.6 * a and p - out[-1]["low"] <= 1.5 * a:  # 區間最寬 1.5 ATR
+            out[-1]["high"] = p
+            out[-1]["touches"] += 1
+            out[-1]["sources"].add(src)
+        else:
+            out.append({"low": p, "high": p, "touches": 1, "sources": {src}})
+    for z in out:
+        z["low"] -= 0.25 * a
+        z["high"] += 0.25 * a
+        z["sources"] = sorted(z["sources"])
+    price = candles[-1].close
+    if not any(z["low"] > price - 0.5 * a for z in out):
+        r = _round_level(price, True)
+        out.append({"low": r - 0.25 * a, "high": r + 0.25 * a, "touches": 0, "sources": ["整數關卡（上方無歷史區間）"]})
+    if not any(z["high"] < price + 0.5 * a for z in out):
+        r = _round_level(price, False)
+        out.append({"low": r - 0.25 * a, "high": r + 0.25 * a, "touches": 0, "sources": ["整數關卡（下方無歷史區間）"]})
+    return sorted(out, key=lambda z: z["low"])
+
+
+def nearest_levels(candles: list[Candle], a: float) -> dict:
+    """最近的支撐、壓力與距離（以 ATR 計）。"""
+    price = candles[-1].close
+    zs = level_zones(candles, a)
+    sup = [z for z in zs if z["high"] < price + 0.5 * a]
+    res = [z for z in zs if z["low"] > price - 0.5 * a]
+    ns = max(sup, key=lambda z: z["high"]) if sup else None
+    nr = min(res, key=lambda z: z["low"]) if res else None
+    if ns:
+        ns = {**ns, "dist_atr": round(max(0.0, price - ns["high"]) / a, 2)}
+    if nr:
+        nr = {**nr, "dist_atr": round(max(0.0, nr["low"] - price) / a, 2)}
+    for z in zs:
+        z["dist_atr"] = round((z["low"] - price) / a if z["low"] > price else (z["high"] - price) / a if z["high"] < price else 0.0, 2)
+    return {"zones": zs, "support": ns, "resistance": nr}
+
+
+def _zone_check(candles: list[Candle], a: float, direction: str | None):
+    lv = nearest_levels(candles, a)
+    ns, nr = lv["support"], lv["resistance"]
+    in_zone = False
+    if direction == "LONG" and ns:
+        in_zone = ns["dist_atr"] <= 0.5
+    elif direction == "SHORT" and nr:
+        in_zone = nr["dist_atr"] <= 0.5
+    return in_zone, ns, nr, lv["zones"]
+
+
+def _zstr(z: dict) -> str:
+    return f"{z['low']:.6g}～{z['high']:.6g}"
+
+
+# 以關鍵位本身為進場條件的模型：位置由模型自己保證
+KEY_LEVEL_MODELS = {"model_a", "model_b", "model_c", "model_d", "model_e", "model_f"}  # D 頸線、F 整理區也是關鍵位
+
+
+def location_check(candles: list[Candle], direction: str, strategy: str) -> tuple[bool, str]:
+    """訊號發布當下的「門 3 關鍵位」：做多要靠近支撐區、做空要靠近阻力區（0.5 ATR 內）。"""
+    if strategy in KEY_LEVEL_MODELS:
+        return True, "模型本身就是在關鍵位進場"
+    if len(candles) < 200:
+        return False, "資料不足，無法判斷位置"
+    a = atr(candles[-400:], 14)[-1] or 0.0
+    ok, sup, res, _ = _zone_check(candles[-1500:], a, direction)
+    z = sup if direction == "LONG" else res
+    word = "支撐" if direction == "LONG" else "壓力"
+    if z is None:
+        return False, "沒有偵測到區間（資料不足）"
+    if ok:
+        return True, f"位於{word}區 {_zstr(z)} 附近（距 {z['dist_atr']} ATR）"
+    return False, f"位置不佳：最近的{word}區 {_zstr(z)}，距離 {z['dist_atr']} ATR"
+
+
+def trend_check(candles: list[Candle]) -> str | None:
+    """「門 2 看趨勢」：結構與 Vegas 一致（或只有一個有方向）時的方向；衝突或都沒方向 → None。"""
+    highs, lows = swings(candles[-180:])
+    st = structure_trend(highs, lows)
+    vg = vegas_regime([c.close for c in candles[-1400:]])
+    dirs = {d for d in (st, vg) if d}
+    return dirs.pop() if len(dirs) == 1 else None
+
+
+def grade_signal(candles: list[Candle], direction: str, strategy: str) -> dict:
+    """訊號分級（門 4 = 訊號本身）：A＝門 2 方向一致且門 3 在關鍵位；B＝其中一個不符；C＝兩個都不符。"""
+    trend = trend_check(candles)
+    trend_ok = trend == direction
+    loc_ok, loc_text = location_check(candles, direction, strategy)
+    grade = "A" if trend_ok and loc_ok else "C" if not trend_ok and not loc_ok else "B"
+    t_text = f"趨勢{'一致' if trend_ok else '不一致'}（門 2：{WORD[trend] if trend else '無明確方向'}）"
+    return {"grade": grade, "trend_ok": trend_ok, "location_ok": loc_ok,
+            "location": loc_text, "trend": t_text}
+
+
 def market_state(candles: list[Candle], recent_signals: list[dict], tf_sec: int = 14400) -> dict:
     if len(candles) < 200:
         return {"status": "資料不足", "doors": [], "quality": {}}
@@ -106,19 +221,27 @@ def market_state(candles: list[Candle], recent_signals: list[dict], tf_sec: int 
     doors.append({"name": "門 2 看趨勢", "ok": direction is not None,
                   "text": t2 + ("→ 兩者衝突，有分歧" if conflict else "")})
 
-    sup = [z for z in zones([p for _, p in lows], a) if z["high"] < price + 0.5 * a]
-    res = [z for z in zones([p for _, p in highs], a) if z["low"] > price - 0.5 * a]
-    near_sup = max(sup, key=lambda z: z["high"]) if sup else None
-    near_res = min(res, key=lambda z: z["low"]) if res else None
-    in_zone = False
-    if direction == "LONG" and near_sup:
-        in_zone = price - near_sup["high"] <= 0.5 * a
-    elif direction == "SHORT" and near_res:
-        in_zone = near_res["low"] - price <= 0.5 * a
-    key = near_sup if direction == "LONG" else near_res if direction == "SHORT" else None
-    doors.append({"name": "門 3 關鍵位", "ok": in_zone,
-                  "text": ("價格已進入" if in_zone else "價格尚未到")
-                  + (f"{'支撐' if direction == 'LONG' else '阻力'}區 {key['low']:.6g}～{key['high']:.6g}" if key else "關鍵區（無可用區間）")})
+    in_zone, near_sup, near_res, all_zones = _zone_check(candles, a, direction)
+
+    def zdesc(z, word):
+        return f"{word} {_zstr(z)}（距 {z['dist_atr']} ATR）" if z else f"{word}：無"
+    if not all_zones:
+        t3 = "沒有偵測到區間（資料不足）"
+    elif direction is None:
+        if near_sup is not None and near_res is not None and near_sup["low"] == near_res["low"]:
+            t3 = f"方向未定，不判斷位置；價格位於區間 {_zstr(near_sup)} 內"
+        else:
+            t3 = "方向未定，不判斷位置；" + zdesc(near_sup, "最近支撐") + "、" + zdesc(near_res, "最近壓力")
+    else:
+        key = near_sup if direction == "LONG" else near_res
+        word = "支撐" if direction == "LONG" else "壓力"
+        if key is None:
+            t3 = f"沒有偵測到{word}區（資料不足）"
+        elif in_zone:
+            t3 = f"價格在{word}區 {_zstr(key)} 內或附近（距 {key['dist_atr']} ATR）"
+        else:
+            t3 = f"已偵測到{word}區 {_zstr(key)}，價格不在區間內，距離 {key['dist_atr']} ATR"
+    doors.append({"name": "門 3 關鍵位", "ok": in_zone, "text": t3})
 
     last_bar = candles[-1].ts
     trig = [s for s in recent_signals if s["bar_ts"] >= last_bar - tf_sec and
@@ -126,16 +249,20 @@ def market_state(candles: list[Candle], recent_signals: list[dict], tf_sec: int 
     doors.append({"name": "門 4 找訊號", "ok": bool(trig),
                   "text": ("最近一根 K 線出現：" + "、".join(sorted({STRATEGY_NAMES.get(s['strategy'], s['strategy']) for s in trig}))) if trig else "尚無進場訊號"})
 
+    # 標題必須反映四道門實際結果：只有四道門全過才叫「可交易機會」
+    dword = WORD[direction] if direction else ""
     if conflict:
-        status = "有分歧"
+        status, headline = "有分歧", "有分歧，觀望（結構與 Vegas 方向衝突）"
     elif direction is None:
-        status = "等"
+        status, headline = "無明確方向", "無明確方向，觀望"
+    elif in_zone and trig:
+        status, headline = "可交易機會", f"可交易機會・{dword}（四道門全過）"
     elif trig:
-        status = "可交易機會"
+        status, headline = "位置不佳", f"方向{dword}・有訊號但未在關鍵位（位置不佳）"
     elif in_zone:
-        status = "機會靠近"
+        status, headline = "機會靠近", f"方向{dword}・已到關鍵位，等進場訊號"
     else:
-        status = "等"
+        status, headline = "等待進場位", f"方向{dword}・等待進場位（未到關鍵位）"
 
     adx_v = adx(candles, 14)[-1]
     chop = choppiness(candles, 14)[-1]
@@ -148,6 +275,6 @@ def market_state(candles: list[Candle], recent_signals: list[dict], tf_sec: int 
         "chop": round(chop, 1) if chop is not None else None,
         "macd_hist": "多方" if h and h > 0 else "空方" if h and h < 0 else "—",
     }
-    return {"status": status, "direction": direction, "direction_text": WORD[direction],
+    return {"status": status, "headline": headline, "direction": direction, "direction_text": WORD[direction],
             "doors": doors, "quality": quality, "price": price, "atr": a,
-            "support": near_sup, "resistance": near_res}
+            "support": near_sup, "resistance": near_res, "zones": all_zones}

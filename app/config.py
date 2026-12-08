@@ -54,6 +54,7 @@ class Settings:
     alert_unvalidated: bool = False
     alert_flows: bool = True
     telegram_max_per_hour: int = 20
+    alert_poor_location: bool = False
     radar_signals: bool = True
     radar_signal_max: int = 15
     radar_keep_hours: int = 72
@@ -99,6 +100,7 @@ def load_settings() -> Settings:
         alert_unvalidated=_env_bool("ALERT_UNVALIDATED", False),
         alert_flows=_env_bool("ALERT_FLOWS", True),
         telegram_max_per_hour=_env_int("TELEGRAM_MAX_PER_HOUR", 20),
+        alert_poor_location=_env_bool("ALERT_POOR_LOCATION", False),
         radar_signals=_env_bool("RADAR_SIGNALS", True),
         radar_signal_max=_env_int("RADAR_SIGNAL_MAX", 15),
         radar_keep_hours=_env_int("RADAR_KEEP_HOURS", 72),

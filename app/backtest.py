@@ -23,6 +23,7 @@ from app.config import Settings, load_settings
 from app.grading import grade
 from app.indicators import Candle
 from app.markets import MARKETS, set_watchlist
+from app.state import grade_signal
 from app.metrics import TAIPEI, summarise
 from app.sources.base import TF_SECONDS, SourceError
 from app.store import Store
@@ -55,7 +56,9 @@ def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings) 
         if o.status != "CLOSED":
             break  # 資料尾端尚未結束的部位不計入
         busy_until = o.exit_ts or bar_close
+        g = grade_signal(candles[: s.bar_index + 1], s.direction, strategy)
         trades.append({"bar_close_ts": bar_close, "direction": s.direction, "status": "CLOSED",
+                       "grade": g["grade"],
                        "exit_ts": o.exit_ts, "net_r": o.net_r, "gross_r": o.gross_r,
                        "tp1_hit": o.tp1_hit, "best_tp": o.best_tp, "ambiguous": o.ambiguous,
                        "exit_reason": o.exit_reason})
@@ -118,8 +121,19 @@ def market_rows(m, hist: dict, settings: Settings) -> tuple[list[dict], dict]:
     return rows, pooled
 
 
+def _months(trades: list[dict]) -> float:
+    if not trades:
+        return 1.0
+    ts = [t["bar_close_ts"] for t in trades]
+    return max(1.0, (max(ts) - min(ts)) / (30 * 86400))
+
+
 def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
     summary = []
+    n_markets: dict = {}
+    for r in rows:
+        if "in_sample" in r:
+            n_markets[(r["strategy"], r["tf"])] = n_markets.get((r["strategy"], r["tf"]), 0) + 1
     for strategy, tf in BACKTEST_PLAN:
         trades = pooled.get((strategy, tf), [])
         ins = [t for t in trades if not t["oos"]]
@@ -131,8 +145,16 @@ def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
             verdict = "通過"
         else:
             verdict = "未通過"
+        grades = {}
+        for gk in ("A", "B", "C"):
+            gt = [t for t in trades if t.get("grade") == gk]
+            gm = summarise(gt)
+            months = _months(trades)
+            grades[gk] = {"all": _brief(gm), "oos": _brief(summarise([t for t in gt if t["oos"]])),
+                          "per_market_month": round(len(gt) / max(1, months * n_markets.get((strategy, tf), 1)), 2)}
         summary.append({"strategy": strategy, "strategy_name": STRATEGY_NAMES[strategy], "tf": tf,
-                        "in_sample": _brief(mi), "out_of_sample": _brief(mo), "verdict": verdict})
+                        "in_sample": _brief(mi), "out_of_sample": _brief(mo), "verdict": verdict,
+                        "grades": grades})
     return {"generated_at": int(time.time()), "costs": settings.costs.snapshot(),
             "is_fraction": IS_FRACTION, "min_oos": MIN_OOS, "demo": settings.demo_mode,
             "markets": sorted({r["market"] for r in rows}), "rows": rows, "summary": summary}

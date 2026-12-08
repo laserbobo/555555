@@ -79,7 +79,8 @@ def test_detect_events_thresholds_and_chase_guard():
 def test_market_state_shape():
     cs = synthetic_series("BTC", "4h", 1_780_000_000)[-800:]
     st = market_state(cs, [], TF)
-    assert st["status"] in ("可交易機會", "機會靠近", "有分歧", "等")
+    assert st["status"] in ("可交易機會", "機會靠近", "有分歧", "位置不佳", "等待進場位", "無明確方向")
+    assert st["headline"]
     assert [d["name"][:3] for d in st["doors"]] == ["門 1", "門 2", "門 3", "門 4"]
     assert {"adx", "chop", "daily_bias"} <= set(st["quality"])
 
@@ -204,3 +205,42 @@ def test_radar_coins_become_tracked_markets_and_feed(tmp_path):
     finally:
         set_radar_markets([])
         set_watchlist([], 0)
+
+
+def test_headline_never_claims_opportunity_without_all_gates():
+    cs = synthetic_series("BTC", "4h", 1_780_000_000)[-800:]
+    base = market_state(cs, [], TF)
+    if base["direction"] is None:
+        return
+    sig = [{"bar_ts": cs[-1].ts, "direction": base["direction"], "strategy": "vegas"}]
+    st = market_state(cs, sig, TF)
+    door3 = st["doors"][2]["ok"]
+    if door3:
+        assert st["status"] == "可交易機會"
+    else:
+        assert st["status"] == "位置不佳" and "可交易機會" not in st["headline"]
+
+
+def test_location_check():
+    from app.state import location_check
+    cs = synthetic_series("ETH", "4h", 1_780_000_000)[-400:]
+    ok, text = location_check(cs, "LONG", "model_a")
+    assert ok and "關鍵位" in text
+    ok2, text2 = location_check(cs, "LONG", "vegas")
+    assert isinstance(ok2, bool) and text2
+
+
+def test_levels_always_have_support_and_resistance_at_new_high():
+    from app.state import nearest_levels
+    cs = bars([100 + i * 0.5 for i in range(400)], spread=0.3)  # 一路創新高，上方沒有歷史區間
+    lv = nearest_levels(cs, 1.0)
+    assert lv["resistance"] is not None and lv["support"] is not None
+    assert lv["resistance"]["sources"]
+    assert lv["resistance"]["dist_atr"] >= 0
+
+
+def test_door3_text_cases():
+    cs = synthetic_series("SOL", "4h", 1_780_000_000)[-900:]
+    t = market_state(cs, [], TF)["doors"][2]["text"]
+    assert "無可用區間" not in t
+    assert ("ATR" in t) or ("資料不足" in t)

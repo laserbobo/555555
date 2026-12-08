@@ -84,6 +84,9 @@ class TelegramNotifier:
         if v == "未通過" and not self.s.alert_unvalidated:
             self.store.mark_notified(sig["id"], -2)  # 回測未通過的策略不推播（網頁通知中心仍會顯示）
             return
+        if sig.get("params", {}).get("location_ok") is False and not self.s.alert_poor_location:
+            self.store.mark_notified(sig["id"], -4)  # 位置不佳（未在關鍵位），不推播；網頁照樣顯示
+            return
         if not self._quota():
             self.store.mark_notified(sig["id"], -3)  # 超過每小時上限，避免洗版
             return

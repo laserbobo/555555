@@ -20,6 +20,7 @@
   <div class="feed-head"><b>通知</b>
     <label><input type="checkbox" id="opt-browser"> 瀏覽器通知</label>
     <label><input type="checkbox" id="opt-sound"> 提示音</label>
+    <label title="不在關鍵位的訊號也跳通知"><input type="checkbox" id="opt-poor"> 含位置不佳</label>
     <button id="feed-close" class="close" aria-label="關閉">×</button>
   </div>
   <div id="feed-list"></div>
@@ -43,6 +44,11 @@
   <section class="section main-only">
     <h2>市場狀態 <small>（四道門：週期 → 趨勢 → 關鍵位 → 訊號）</small></h2>
     <div class="states" id="states"></div>
+  </section>
+
+  <section class="section">
+    <h2>模擬持倉 <small>（每個即時訊號自動開一筆模擬單：固定 1R 風險、照規則分批出場、結算時扣手續費、滑價與資金費率）</small></h2>
+    <div class="panel"><table class="tbl" id="open"></table></div>
   </section>
 
   <section class="section">
