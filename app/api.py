@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from app import __version__
 from app.alerts import DISCLAIMER, TelegramNotifier
 from app.config import Settings, load_settings
-from app.backtest import CODE_VERSION, record_aborted
+from app.backtest import CODE_VERSION, diagnose, record_aborted
 from app.engine import Engine
 from app.flows import fetch_flow
 from app import radar
@@ -344,6 +344,15 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         bt["progress"] = "中止中…"
         await _stop_proc()
         return {"ok": True}
+
+    @app.get("/api/backtest/diagnostics")
+    def backtest_diagnostics() -> dict:
+        """最近一次完成執行的交易明細拆解（不重跑；舊版程式的報告也能看，會標示）。"""
+        rep = store.backtest_report()
+        if not rep or not rep.get("trades"):
+            return {"run": None, "items": []}
+        return {"run": {k: rep.get(k) for k in ("run_id", "finished_at", "code_version", "synthetic", "markets")},
+                "current": rep.get("code_version") == CODE_VERSION, "items": diagnose(rep)}
 
     @app.get("/api/backtest/runs")
     def backtest_runs() -> dict:

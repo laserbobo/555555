@@ -33,9 +33,10 @@ def test_models_run_and_are_causal():
     for key, fn in MODELS.items():
         sigs = fn(cs)
         for s in sigs:
-            assert s.strategy == key and s.strategy_version == "r009-v1"
+            assert s.strategy == key and s.strategy_version == "r009-v2"
             risk = abs(s.entry - s.stop)
-            assert risk > 0 and abs(s.tp1 - s.entry) >= risk * 0.999
+            assert risk > 0 and abs(s.tp1 - s.entry) >= risk * 1.499
+            assert s.entry * 0.0014 <= 0.15 * risk + 1e-9  # 成本不超過風險 15%
             assert (s.stop < s.entry < s.tp1) if s.direction == "LONG" else (s.stop > s.entry > s.tp1)
         # 因果性：只用前段資料算出的訊號，必須和用全部資料算出的同一段完全相同
         cut = len(cs) - 100
@@ -60,3 +61,20 @@ def test_model_c_second_test_short():
         cs.append(Candle((30 + k) * TF, o, h, low, cl, 1.0))
     sigs = [s for s in detect_model_c(cs) if s.bar_index == len(cs) - 1]
     assert sigs and sigs[0].direction == "SHORT" and sigs[0].stop > 110
+
+
+def test_v2_stop_at_least_min_atr_and_one_signal_per_level():
+    from app.indicators import atr
+    from app.models import PARAMS, detect_model_a, detect_model_b, detect_model_c
+    cs = synthetic_series("ETH", "4h", 1_790_000_000)[-3000:]
+    av = atr(cs, PARAMS["atr"])
+    for fn in (detect_model_a, detect_model_b, detect_model_c):
+        for s in fn(cs):
+            assert abs(s.entry - s.stop) >= PARAMS["min_risk_atr"] * av[s.bar_index] * 0.999
+    # A：同方向同一個日線關鍵位在 level_once 根內只出一次
+    seen = {}
+    for s in detect_model_a(cs):
+        lv = s.reasons[0]
+        if (s.direction, lv) in seen:
+            assert s.bar_index - seen[(s.direction, lv)] >= PARAMS["level_once"]
+        seen[(s.direction, lv)] = s.bar_index

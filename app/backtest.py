@@ -34,7 +34,7 @@ WARMUP = {"1h": 900, "4h": 700, "1d": 100}
 IS_FRACTION = 0.7
 MIN_OOS = 15          # 單一市場
 # 報告對應的程式版本：策略、評分或驗證規則改了就升，主機會自動重跑驗證
-CODE_VERSION = "bt-2026-12-09b"
+CODE_VERSION = "bt-2026-12-09c"
 MIN_OOS_POOLED = 30   # 策略合計（上線判定用）
 
 
@@ -64,7 +64,9 @@ def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
                        "grade": g["grade"],
                        "exit_ts": o.exit_ts, "net_r": o.net_r, "gross_r": o.gross_r,
                        "tp1_hit": o.tp1_hit, "best_tp": o.best_tp, "ambiguous": o.ambiguous,
-                       "exit_reason": o.exit_reason})
+                       "exit_reason": o.exit_reason,
+                       "risk_pct": round(abs(s.entry - s.stop) / s.entry * 100, 4) if s.entry else None,
+                       "hold_h": round(((o.exit_ts or bar_close) - bar_close) / 3600, 1)})
     return trades
 
 
@@ -147,7 +149,7 @@ def market_rows(m, hist: dict, settings: Settings) -> tuple[list[dict], dict]:
 
 
 TRADE_KEYS = ("strategy", "tf", "market", "direction", "bar_close_ts", "exit_ts", "net_r", "gross_r",
-              "tp1_hit", "best_tp", "ambiguous", "exit_reason", "grade", "oos")
+              "tp1_hit", "best_tp", "ambiguous", "exit_reason", "grade", "oos", "risk_pct", "hold_h")
 
 
 def _months(trades: list[dict]) -> float:
@@ -182,7 +184,67 @@ def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
     return {"generated_at": int(time.time()), "code_version": CODE_VERSION, "costs": settings.costs.snapshot(),
             "is_fraction": IS_FRACTION, "min_oos": MIN_OOS, "demo": settings.demo_mode,
             "markets": sorted({r["market"] for r in rows}), "rows": rows, "summary": summary,
-            "trades": [{k: t[k] for k in TRADE_KEYS} for ts in pooled.values() for t in ts]}
+            "trades": [{k: t.get(k) for k in TRADE_KEYS} for ts in pooled.values() for t in ts]}
+
+
+def diagnose(rep: dict) -> list[dict]:
+    """拆解一次執行的交易明細（不重跑）：頻率、虧損結構、成本占比、分市場／年份、獲利集中度。"""
+    from collections import defaultdict
+    out = []
+    by: dict = defaultdict(list)
+    for t in rep.get("trades", []):
+        by[(t["strategy"], t["tf"])].append(t)
+    n_mk = len(rep.get("markets", [])) or 1
+    for (strategy, tf), ts in by.items():
+        if not ts:
+            continue
+        ts = sorted(ts, key=lambda t: t["bar_close_ts"])
+        n = len(ts)
+        months = _months(ts)
+        net = [t["net_r"] for t in ts]
+        cost = [t["gross_r"] - t["net_r"] for t in ts]
+        losers = [t for t in ts if t["net_r"] < 0]
+        stops = [t for t in ts if t["exit_reason"] == "STOP"]
+        total = sum(net)
+        gross_total = sum(t["gross_r"] for t in ts)
+        mk: dict = defaultdict(lambda: [0, 0.0])
+        yr: dict = defaultdict(lambda: [0, 0.0])
+        for t in ts:
+            mk[t["market"]][0] += 1
+            mk[t["market"]][1] += t["net_r"]
+            y = time.gmtime(t["bar_close_ts"]).tm_year
+            yr[y][0] += 1
+            yr[y][1] += t["net_r"]
+        # 同市場同策略：上一筆出場後多快又進場（< 1 天＝貼著同一位置一直進）
+        gaps = []
+        last: dict = {}
+        for t in ts:
+            if t["market"] in last:
+                gaps.append(t["bar_close_ts"] - last[t["market"]])
+            last[t["market"]] = t["exit_ts"] or t["bar_close_ts"]
+        wins = sorted((x for x in net if x > 0), reverse=True)
+        top5 = sum(wins[:5])
+        risk = [t["risk_pct"] for t in ts if t.get("risk_pct")]
+        rs = sorted(risk)
+        best_mk = max(mk.items(), key=lambda kv: kv[1][1])
+        out.append({
+            "strategy": strategy, "strategy_name": STRATEGY_NAMES.get(strategy, strategy), "tf": tf,
+            "n": n, "per_market_month": round(n / (months * n_mk), 2),
+            "reentry_1d": round(sum(1 for g in gaps if g < 86400) / max(1, len(gaps)), 3),
+            "win_rate": round(sum(1 for x in net if x > 0) / n, 3),
+            "total_r": round(total, 2), "gross_total_r": round(gross_total, 2),
+            "cost_total_r": round(sum(cost), 2), "avg_cost_r": round(sum(cost) / n, 3),
+            "avg_loss_r": round(sum(t["net_r"] for t in losers) / len(losers), 3) if losers else None,
+            "stop_share": round(len(stops) / n, 3),
+            "avg_stop_r": round(sum(t["net_r"] for t in stops) / len(stops), 3) if stops else None,
+            "median_risk_pct": rs[len(rs) // 2] if rs else None,
+            "exits": {k: sum(1 for t in ts if t["exit_reason"] == k) for k in sorted({t["exit_reason"] for t in ts})},
+            "top5_share": round(top5 / total, 2) if total > 0 else None,
+            "best_market": best_mk[0], "best_market_share": round(best_mk[1][1] / total, 2) if total > 0 else None,
+            "by_market": {k: {"n": v[0], "r": round(v[1], 2)} for k, v in sorted(mk.items())},
+            "by_year": {str(k): {"n": v[0], "r": round(v[1], 2)} for k, v in sorted(yr.items())},
+        })
+    return out
 
 
 def _merge(pooled: dict, part: dict) -> None:

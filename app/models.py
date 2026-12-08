@@ -10,6 +10,12 @@
   一個合格目標都沒有：本次不進場（報酬風險比不夠）。
 - 持有超過 MAX_HOLD 根 K 線以收盤出場。同模型同方向訊號之間至少間隔 COOLDOWN 根。
 所有參數都在 PARAMS，可調整後重新回測；改了規則要升版本號（績效按版本分開）。
+
+r009-v2（v1 真實回測 A／B／C 大虧後的結構修正，不是調參數）：
+- 止損至少 0.75 ATR；預估來回成本 > 風險 15% 不做（v1 止損常貼著關鍵位，成本就吃掉一大塊）。
+- 第一目標至少 1.5 倍風險（v1 是 1 倍；扣成本後 1 倍目標幾乎沒有空間）。
+- 同一個關鍵位／同一條趨勢線／同一個一測點／同一個區間邊界只做一次（v1 會反覆在同一位置進場）。
+- 「假突破收回」要求收盤在本根 K 線有利的一半（v1 只要刺穿再收回就算）。
 """
 from __future__ import annotations
 
@@ -20,7 +26,11 @@ from app.signal import Signal
 
 PARAMS = {
     "pivot_k": 3, "atr": 14, "touch_atr": 0.25, "sl_buffer_atr": 0.2, "max_risk_atr": 3.0,
-    "min_r": 1.0, "max_hold": 60, "cooldown": 6, "lookback": 120,
+    "min_r": 1.5, "max_hold": 60, "cooldown": 6, "lookback": 120,
+    # v2：止損至少 min_risk_atr 個 ATR（太近會被正常波動洗掉）；預估來回成本超過風險 max_cost_r 不做
+    "min_risk_atr": 0.75, "cost_est": 0.0014, "max_cost_r": 0.15,
+    # v2：同一個關鍵位／同一條線／同一個區間只做一次（level_once 根內同價位不重複進場）
+    "level_once": 60,
     # A 日線支撐阻力
     "a_daily_k": 2, "a_daily_lookback": 120,
     # B 趨勢線第三點
@@ -35,7 +45,7 @@ PARAMS = {
     # F 單邊趨勢延續
     "f_ema_fast": 50, "f_ema_slow": 200, "f_box_min": 6, "f_box_max": 20, "f_box_atr": 2.5,
 }
-VERSION = "r009-v1"
+VERSION = "r009-v2"
 MODEL_NAMES = {
     "model_a": "A 日線支撐阻力", "model_b": "B 趨勢線第三點", "model_c": "C 水平二測",
     "model_d": "D 圖表結構", "model_e": "E 震盪區間", "model_f": "F 單邊趨勢延續",
@@ -78,7 +88,7 @@ def reaction(c: Candle, prev: Candle, level: float, direction: str, a: float, to
             return "收下影線（收針）"
         if c.close > c.open and prev.close < prev.open and c.close >= prev.open and c.open <= prev.close:
             return "多頭吞沒"
-        if c.low < level - 0.1 * a:
+        if c.low < level - 0.1 * a and c.close >= c.low + 0.5 * rng:
             return "假跌破後收回"
         return None
     if c.high < level - touch_atr * a or c.close >= level:
@@ -88,7 +98,7 @@ def reaction(c: Candle, prev: Candle, level: float, direction: str, a: float, to
         return "收上影線（收針）"
     if c.close < c.open and prev.close > prev.open and c.close <= prev.open and c.open >= prev.close:
         return "空頭吞沒"
-    if c.high > level + 0.1 * a:
+    if c.high > level + 0.1 * a and c.close <= c.high - 0.5 * rng:
         return "假突破後收回"
     return None
 
@@ -171,6 +181,34 @@ def _risk_ok(entry: float, stop: float, direction: str, a: float) -> bool:
     return 0 < risk <= PARAMS["max_risk_atr"] * a
 
 
+def _final_stop(entry: float, stop: float, direction: str, a: float) -> float | None:
+    """結構止損 → 至少 min_risk_atr 個 ATR；太遠（追價）或成本占風險太大 → None（不做）。"""
+    p = PARAMS
+    if direction == "LONG":
+        stop = min(stop, entry - p["min_risk_atr"] * a)
+    else:
+        stop = max(stop, entry + p["min_risk_atr"] * a)
+    if not _risk_ok(entry, stop, direction, a):
+        return None
+    if entry * p["cost_est"] > p["max_cost_r"] * abs(entry - stop):
+        return None
+    return stop
+
+
+class _Once:
+    """同一個位置只做一次：key 在 level_once 根內出現過就跳過。"""
+
+    def __init__(self):
+        self.seen: dict = {}
+
+    def hit(self, key, i: int) -> bool:
+        last = self.seen.get(key)
+        return last is not None and i - last < PARAMS["level_once"]
+
+    def mark(self, key, i: int) -> None:
+        self.seen[key] = i
+
+
 # ------------------------------------------------------------------ A 日線支撐阻力
 def daily_from_4h(candles: list[Candle]) -> list[tuple[int, Candle]]:
     """4H 併成 UTC 日線：(該日收完時間, 日 K)。不完整的日子（缺 K 線）也照用，但只在收完後才可見。"""
@@ -198,6 +236,7 @@ def detect_model_a(candles: list[Candle]) -> list[Signal]:
     dc = [d for _, d in daily]
     dh, dl = pivots(dc, p["a_daily_k"])
     out: list[Signal] = []
+    once = _Once()
     for i in range(1, len(candles)):
         a = ctx.a[i]
         if a is None:
@@ -216,12 +255,15 @@ def detect_model_a(candles: list[Candle]) -> list[Signal]:
                     continue
                 if direction == "SHORT" and not (lv > c.close):
                     continue
+                if once.hit((direction, lv), i):
+                    continue
                 kind = reaction(c, prev, lv, direction, a, p["touch_atr"])
                 if not kind:
                     continue
                 ref = min(lv, c.low) if direction == "LONG" else max(lv, c.high)
                 stop = _stop(direction, ref, a)
-                if not _risk_ok(c.close, stop, direction, a):
+                stop = _final_stop(c.close, stop, direction, a)
+                if stop is None:
                     continue
                 opp = [(v, "下一個日線阻力") for v in hi_lv + lo_lv if v > c.close] if direction == "LONG" \
                     else [(v, "下一個日線支撐") for v in lo_lv + hi_lv if v < c.close]
@@ -229,6 +271,7 @@ def detect_model_a(candles: list[Candle]) -> list[Signal]:
                 if not tps:
                     continue
                 word = "支撐" if direction == "LONG" else "阻力"
+                once.mark((direction, lv), i)
                 out.append(make_signal("model_a", direction, i, c, stop, tps, [
                     f"關鍵位：日線{word} {lv:.6g}（近 {p['a_daily_lookback']} 天的日線擺動點）",
                     f"有效反應：{kind}，收盤 {c.close:.6g} 回到{word}{'上' if direction == 'LONG' else '下'}方"]))
@@ -249,6 +292,7 @@ def detect_model_b(candles: list[Candle]) -> list[Signal]:
     p = PARAMS
     ctx = _Ctx(candles)
     out: list[Signal] = []
+    once = _Once()
     for i in range(1, len(candles)):
         a = ctx.a[i]
         if a is None:
@@ -263,6 +307,8 @@ def detect_model_b(candles: list[Candle]) -> list[Signal]:
                 continue
             if (direction == "LONG" and v2 <= v1) or (direction == "SHORT" and v2 >= v1):
                 continue
+            if once.hit((direction, j1, j2), i):  # 同一條線只做第 3 點，不做第 4、5 點
+                continue
             slope = (v2 - v1) / (j2 - j1)
             line = v1 + slope * (i - j1)
             broken = any((candles[t].close < v1 + slope * (t - j1)) if direction == "LONG"
@@ -274,12 +320,14 @@ def detect_model_b(candles: list[Candle]) -> list[Signal]:
                 continue
             ref = min(line, c.low) if direction == "LONG" else max(line, c.high)
             stop = _stop(direction, ref, a)
-            if not _risk_ok(c.close, stop, direction, a):
+            stop = _final_stop(c.close, stop, direction, a)
+            if stop is None:
                 continue
             tps = targets(c.close, stop, direction, ctx.levels(i, direction, c.close), p["min_r"])
             if not tps:
                 continue
             word = "上升" if direction == "LONG" else "下降"
+            once.mark((direction, j1, j2), i)
             out.append(make_signal("model_b", direction, i, c, stop, tps, [
                 f"趨勢線：{word}趨勢線連接第 1 點 {v1:.6g} 與第 2 點 {v2:.6g}，之後收盤未破線",
                 f"第 3 點：本根碰到趨勢線 {line:.6g}，{kind}"]))
@@ -296,6 +344,7 @@ def detect_model_c(candles: list[Candle]) -> list[Signal]:
     p = PARAMS
     ctx = _Ctx(candles)
     out: list[Signal] = []
+    once = _Once()
     for i in range(1, len(candles)):
         a = ctx.a[i]
         if a is None:
@@ -304,7 +353,7 @@ def detect_model_c(candles: list[Candle]) -> list[Signal]:
         done = False
         for direction, pts in (("SHORT", ctx.ph), ("LONG", ctx.pl)):
             for j, v in reversed(known(pts, i, i - p["c_max_gap"])):
-                if i - j < p["c_min_gap"]:
+                if i - j < p["c_min_gap"] or once.hit((direction, j), i):
                     continue
                 between = candles[j + 1: i]
                 tol = p["c_level_tol_atr"] * a
@@ -323,13 +372,15 @@ def detect_model_c(candles: list[Candle]) -> list[Signal]:
                     continue
                 ref = max(v, c.high) if direction == "SHORT" else min(v, c.low)
                 stop = _stop(direction, ref, a)
-                if not _risk_ok(c.close, stop, direction, a):
+                stop = _final_stop(c.close, stop, direction, a)
+                if stop is None:
                     continue
                 mid = min(x.low for x in between) if direction == "SHORT" else max(x.high for x in between)
                 cands = [(mid, "兩測之間的前低" if direction == "SHORT" else "兩測之間的前高")]
                 tps = targets(c.close, stop, direction, cands + ctx.levels(i, direction, c.close), p["min_r"])
                 if not tps:
                     continue
+                once.mark((direction, j), i)
                 out.append(make_signal("model_c", direction, i, c, stop, tps, [
                     f"一測：{i - j} 根前的擺動{'高' if direction == 'SHORT' else '低'}點 {v:.6g}",
                     f"二測：本根測試同一水平，{kind}"]))
@@ -404,7 +455,8 @@ def detect_model_d(candles: list[Candle]) -> list[Signal]:
                 stop = max(neck + p["d_sl_neck_atr"] * a, c.high + p["sl_buffer_atr"] * a)
             else:
                 stop = min(neck - p["d_sl_neck_atr"] * a, c.low - p["sl_buffer_atr"] * a)
-            if not _risk_ok(c.close, stop, direction, a):
+            stop = _final_stop(c.close, stop, direction, a)
+            if stop is None:
                 continue
             height = abs(top - neck)
             measured = neck + sgn * height
@@ -433,6 +485,7 @@ def detect_model_e(candles: list[Candle]) -> list[Signal]:
     chop = choppiness(candles, 14)
     out: list[Signal] = []
     w = p["e_window"]
+    once = _Once()
     for i in range(w + 1, len(candles)):
         a = ctx.a[i]
         if a is None or adx_v[i - 1] is None or chop[i - 1] is None:
@@ -450,17 +503,21 @@ def detect_model_e(candles: list[Candle]) -> list[Signal]:
         c, prev = candles[i], candles[i - 1]
         mid = (top + bot) / 2
         for direction, edge in (("LONG", bot), ("SHORT", top)):
+            if once.hit((direction, edge), i):
+                continue
             kind = reaction(c, prev, edge, direction, a, p["touch_atr"])
             if not kind:
                 continue
             ref = min(edge, c.low) if direction == "LONG" else max(edge, c.high)
             stop = _stop(direction, ref, a)
-            if not _risk_ok(c.close, stop, direction, a):
+            stop = _final_stop(c.close, stop, direction, a)
+            if stop is None:
                 continue
             far = top if direction == "LONG" else bot
             tps = targets(c.close, stop, direction, [(mid, "區間中軸"), (far, "對側邊界")], p["min_r"])
             if not tps:
                 continue
+            once.mark((direction, edge), i)
             out.append(make_signal("model_e", direction, i, c, stop, tps, [
                 f"區間：上沿 {top:.6g}、下沿 {bot:.6g}（近 {w} 根；ADX {adx_v[i - 1]:.0f}、震盪指數 {chop[i - 1]:.0f}）",
                 f"觸及{'下沿' if direction == 'LONG' else '上沿'}，{kind}"]))
@@ -512,7 +569,8 @@ def detect_model_f(candles: list[Candle]) -> list[Signal]:
         if direction == "SHORT" and not c.close < bl:
             continue
         stop = _stop(direction, bl if direction == "LONG" else bh, a)
-        if not _risk_ok(c.close, stop, direction, a):
+        stop = _final_stop(c.close, stop, direction, a)
+        if stop is None:
             continue
         pre = candles[max(0, i - m - 30): i - m]
         if not pre:

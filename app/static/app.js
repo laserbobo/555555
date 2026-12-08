@@ -179,6 +179,20 @@ function renderRuns(runs) {
         <td class="sm">${main.map((y) => `${esc(y.strategy_name)} <span class="${cls(y.total_r)}">${money(y.total_r)}</span>（${y.n} 筆）`).join("<br>")}</td></tr>`;
     }).join("") : '<tr><td colspan="4" class="mut">還沒有執行過回測</td></tr>') + "</tbody>";
 }
+function pct(x) { return x === null || x === undefined ? "—" : Math.round(x * 100) + "%"; }
+function renderDiag(d) {
+  const run = d.run;
+  $("#diag-hint").innerHTML = !run ? "還沒有完成的執行。" :
+    `執行編號 ${esc(run.run_id)}（${tw(run.finished_at, true)}）${run.synthetic ? "・<b class='warn'>合成示範資料</b>" : "・交易所真實歷史"}${d.current ? "" : "・<b class='warn'>這份是舊版規則跑的，規則已修正，請重新執行回測比較</b>"}。` +
+    "毛損益＝不含成本；成本＝手續費＋滑價＋資金費率；平均虧損以每筆風險 " + riskU().toFixed(2) + " U 計（理想約 −1 倍）。";
+  $("#diag").innerHTML = "<thead><tr><th>策略</th><th>頻率</th><th>毛損益／成本／淨損益</th><th>虧損結構</th><th>集中度</th><th>各年</th></tr></thead><tbody>" +
+    (d.items || []).map((x) => `<tr><td>${esc(x.strategy_name)}<div class="sm">${esc(x.tf)}・${x.n} 筆・勝率 ${pct(x.win_rate)}</div></td>
+      <td class="sm">每市場每月 ${x.per_market_month} 筆<br>出場後 1 天內又進場 ${pct(x.reentry_1d)}${x.median_risk_pct ? "<br>止損距離中位數 " + x.median_risk_pct.toFixed(2) + "%" : ""}</td>
+      <td class="sm">毛 <span class="${cls(x.gross_total_r)}">${money(x.gross_total_r)}</span><br>成本 <span class="neg">${money(-x.cost_total_r)}</span>（每筆 ${money(-x.avg_cost_r)}）<br>淨 <b class="${cls(x.total_r)}">${money(x.total_r)}</b></td>
+      <td class="sm">止損出場 ${pct(x.stop_share)}<br>平均虧損 ${money(x.avg_loss_r)}<br>${Object.entries(x.exits).map(([k, v]) => ({ STOP: "止損", TP: "目標", BE: "保本", TIMEOUT: "超時", RULE: "規則出場" }[k] || k) + " " + v).join("・")}</td>
+      <td class="sm">${x.total_r > 0 ? `前 5 筆占總獲利 ${pct(x.top5_share)}<br>${esc(x.best_market)} 占 ${pct(x.best_market_share)}` : "整體虧損"}<br>${Object.entries(x.by_market).map(([k, v]) => `${esc(k)} <span class="${cls(v.r)}">${money(v.r)}</span>`).join("・")}</td>
+      <td class="sm">${Object.entries(x.by_year).map(([k, v]) => `${k}：<span class="${cls(v.r)}">${money(v.r)}</span>（${v.n}）`).join("<br>")}</td></tr>`).join("") + "</tbody>";
+}
 function alertBox(t) { const el = $("#perf-empty"); el.hidden = false; el.textContent = t; }
 
 function tpList(x) {
@@ -593,6 +607,7 @@ async function refresh() {
     getJSON("/api/open").then((d) => renderOpen(d.positions)).catch(() => {});
     getJSON("/api/backtest").then((d) => renderValidation(d.report)).catch(() => {});
     getJSON("/api/backtest/runs").then((d) => renderRuns(d.runs)).catch(() => {});
+    getJSON("/api/backtest/diagnostics").then(renderDiag).catch(() => {});
     const q = new URLSearchParams({ mode: state.mode });
     if (state.market) q.set("market", state.market);
     if (state.strategy) q.set("strategy", state.strategy);
