@@ -33,10 +33,13 @@ HISTORY = {"1h": 17520, "4h": 9000, "1d": 2000}
 WARMUP = {"1h": 900, "4h": 700, "1d": 100}
 IS_FRACTION = 0.7
 MIN_OOS = 15          # 單一市場
+# 報告對應的程式版本：策略、評分或驗證規則改了就升，主機會自動重跑驗證
+CODE_VERSION = "bt-2026-12-09b"
 MIN_OOS_POOLED = 30   # 策略合計（上線判定用）
 
 
-def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings) -> list[dict]:
+def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
+             sub_bars: dict | None = None) -> list[dict]:
     tf_sec = TF_SECONDS[tf]
     sigs = ALL_DETECTORS[strategy](candles)
     flags = EXIT_FLAGS[strategy](candles) if strategy in EXIT_FLAGS else None
@@ -52,7 +55,7 @@ def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings) 
         if flags is not None:
             ef = (flags[0] if s.direction == "LONG" else flags[1])[s.bar_index + 1:]
         o = grade(s.direction, s.entry, s.stop, s.tp1, s.tp2, s.tp3, s.exit_plan, s.max_hold_bars,
-                  candles[s.bar_index + 1:], tf_sec, settings.costs, exit_flags=ef)
+                  candles[s.bar_index + 1:], tf_sec, settings.costs, exit_flags=ef, sub_bars=sub_bars)
         if o.status != "CLOSED":
             break  # 資料尾端尚未結束的部位不計入
         busy_until = o.exit_ts or bar_close
@@ -70,16 +73,27 @@ def _brief(m: dict) -> dict:
                               "max_drawdown_r", "ambiguous")}
 
 
+def verdict_of(ins: list[dict], oos: list[dict], min_oos: int) -> str:
+    """通過＝扣成本後：①前 70% 平均賺錢 ②後 30% 平均賺錢，且平均減一個標準誤仍 > 0（不是運氣）
+    ③全期合計賺錢 ④後 30% 筆數夠。任何一項不符＝未通過；筆數不夠＝樣本不足。"""
+    ro = [t["net_r"] for t in oos if t.get("net_r") is not None]
+    ri = [t["net_r"] for t in ins if t.get("net_r") is not None]
+    if len(ro) < min_oos:
+        return "樣本不足"
+    mean_o = sum(ro) / len(ro)
+    var = sum((x - mean_o) ** 2 for x in ro) / (len(ro) - 1) if len(ro) > 1 else 0.0
+    se = (var / len(ro)) ** 0.5
+    mean_i = sum(ri) / len(ri) if ri else -1.0
+    if mean_i > 0 and mean_o - se > 0 and sum(ri) + sum(ro) > 0:
+        return "通過"
+    return "未通過"
+
+
 def evaluate(trades: list[dict], cut_ts: int) -> dict:
     ins = [t for t in trades if t["bar_close_ts"] < cut_ts]
     oos = [t for t in trades if t["bar_close_ts"] >= cut_ts]
     mi, mo, ma = summarise(ins), summarise(oos), summarise(trades)
-    if mo["closed"] < MIN_OOS:
-        verdict = "樣本不足"
-    elif (mi["avg_r"] or 0) > 0 and (mo["avg_r"] or 0) > 0:
-        verdict = "通過"
-    else:
-        verdict = "未通過"
+    verdict = verdict_of(ins, oos, MIN_OOS)
     return {"in_sample": _brief(mi), "out_of_sample": _brief(mo), "all": _brief(ma),
             "verdict": verdict}
 
@@ -98,6 +112,13 @@ async def load_history(store: Store, sources: dict, market, tf: str, settings: S
     return None, []
 
 
+def _sub_map(small: list[Candle], big_sec: int) -> dict[int, list[Candle]]:
+    out: dict[int, list[Candle]] = {}
+    for c in small:
+        out.setdefault(c.ts - c.ts % big_sec, []).append(c)
+    return out
+
+
 def market_rows(m, hist: dict, settings: Settings) -> tuple[list[dict], dict]:
     """單一市場：hist = {tf: (source, candles)} → (各策略明細列, {(策略, 週期): 交易})。"""
     rows: list[dict] = []
@@ -114,11 +135,19 @@ def market_rows(m, hist: dict, settings: Settings) -> tuple[list[dict], dict]:
             continue
         start, end = candles[WARMUP[tf]].ts, candles[-1].ts
         cut = int(start + IS_FRACTION * (end - start))
-        trades = simulate(strategy, candles, tf, settings)
+        sub = None
+        if tf == "4h" and hist.get("1h", (None, []))[1]:
+            sub = _sub_map(hist["1h"][1], TF_SECONDS["4h"])
+        trades = simulate(strategy, candles, tf, settings, sub)
         row.update({"from": start, "to": end, "cut": cut, **evaluate(trades, cut)})
         rows.append(row)
-        pooled[(strategy, tf)] = [{**t, "oos": t["bar_close_ts"] >= cut} for t in trades]
+        pooled[(strategy, tf)] = [{**t, "oos": t["bar_close_ts"] >= cut, "market": m.key,
+                                   "strategy": strategy, "tf": tf} for t in trades]
     return rows, pooled
+
+
+TRADE_KEYS = ("strategy", "tf", "market", "direction", "bar_close_ts", "exit_ts", "net_r", "gross_r",
+              "tp1_hit", "best_tp", "ambiguous", "exit_reason", "grade", "oos")
 
 
 def _months(trades: list[dict]) -> float:
@@ -139,12 +168,7 @@ def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
         ins = [t for t in trades if not t["oos"]]
         oos = [t for t in trades if t["oos"]]
         mi, mo = summarise(ins), summarise(oos)
-        if mo["closed"] < MIN_OOS_POOLED:
-            verdict = "樣本不足"
-        elif (mi["avg_r"] or 0) > 0 and (mo["avg_r"] or 0) > 0:
-            verdict = "通過"
-        else:
-            verdict = "未通過"
+        verdict = verdict_of(ins, oos, MIN_OOS_POOLED)
         grades = {}
         for gk in ("A", "B", "C"):
             gt = [t for t in trades if t.get("grade") == gk]
@@ -155,9 +179,10 @@ def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
         summary.append({"strategy": strategy, "strategy_name": STRATEGY_NAMES[strategy], "tf": tf,
                         "in_sample": _brief(mi), "out_of_sample": _brief(mo), "verdict": verdict,
                         "grades": grades})
-    return {"generated_at": int(time.time()), "costs": settings.costs.snapshot(),
+    return {"generated_at": int(time.time()), "code_version": CODE_VERSION, "costs": settings.costs.snapshot(),
             "is_fraction": IS_FRACTION, "min_oos": MIN_OOS, "demo": settings.demo_mode,
-            "markets": sorted({r["market"] for r in rows}), "rows": rows, "summary": summary}
+            "markets": sorted({r["market"] for r in rows}), "rows": rows, "summary": summary,
+            "trades": [{k: t[k] for k in TRADE_KEYS} for ts in pooled.values() for t in ts]}
 
 
 def _merge(pooled: dict, part: dict) -> None:
@@ -211,22 +236,37 @@ def to_markdown(rep: dict) -> str:
     return "\n".join(out) + "\n"
 
 
-async def run_backtest(settings: Settings, store: Store, sources: dict, log=print) -> dict:
-    # 一次只把一個市場的歷史放進記憶體（1GB 主機），算完就丟
+async def run_backtest(settings: Settings, store: Store, sources: dict, log=print,
+                       progress=None, trigger: str = "手動") -> dict:
+    """完整驗證回測。progress(文字) 回報進度。結果帶執行編號、資料來源與期間，存成報告。"""
+    started = int(time.time())
+    run_id = time.strftime("%Y%m%d-%H%M%S", time.gmtime(started))
     tfs = sorted({tf for _, tf in BACKTEST_PLAN})
     rows: list[dict] = []
     pooled: dict = {}
-    for m in [x for x in MARKETS if x.kind != "radar"]:  # 雷達幣名單會變，不納入驗證
+    data_info: list[dict] = []
+    markets = [x for x in MARKETS if x.kind != "radar"]  # 雷達幣名單會變，不納入驗證
+    # 一次只把一個市場的歷史放進記憶體（1GB 主機），算完就丟
+    for k, m in enumerate(markets, start=1):
         hist = {}
         for tf in tfs:
+            if progress:
+                progress(f"下載 {m.key} {tf} 歷史 K 線（第 {k}/{len(markets)} 個市場）")
             src, data = await load_history(store, sources, m, tf, settings, log)
             hist[tf] = (src, data)
+            data_info.append({"market": m.key, "tf": tf, "source": src, "bars": len(data),
+                              "from": data[0].ts if data else None, "to": data[-1].ts if data else None})
             log(f"  {m.key} {tf}：{src or '無資料'}，{len(data)} 根")
+        if progress:
+            progress(f"計算 {m.key}（第 {k}/{len(markets)} 個市場）")
         r, p = await asyncio.to_thread(market_rows, m, hist, settings)
         rows += r
         _merge(pooled, p)
         del hist
     rep = assemble(rows, pooled, settings)
+    rep.update({"run_id": run_id, "started_at": started, "finished_at": int(time.time()),
+                "trigger": trigger, "data": data_info,
+                "synthetic": settings.demo_mode})
     store.set_meta("backtest_report", json.dumps(rep, ensure_ascii=False))
     os.makedirs(settings.data_dir, exist_ok=True)
     with open(os.path.join(settings.data_dir, "backtest-report.md"), "w", encoding="utf-8") as f:
@@ -247,7 +287,7 @@ def main() -> None:
 
     async def go():
         async with httpx.AsyncClient(timeout=30) as client:
-            rep = await run_backtest(settings, store, build_sources(settings, client))
+            rep = await run_backtest(settings, store, build_sources(settings, client), trigger="指令列")
         print(to_markdown(rep))
 
     asyncio.run(go())
@@ -255,3 +295,12 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+def strategy_verdicts(store: Store) -> dict[str, str]:
+    """目前有效（同版本程式、已跑完）的驗證報告中，各策略在主要週期的合計結論。"""
+    rep = store.backtest_report()
+    if not rep or rep.get("code_version") != CODE_VERSION:
+        return {}
+    main_tf = {k: ("1h" if k == "adx_stochrsi" else "4h") for k in STRATEGY_NAMES}
+    return {x["strategy"]: x["verdict"] for x in rep.get("summary", []) if x["tf"] == main_tf.get(x["strategy"])}

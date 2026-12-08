@@ -1,0 +1,79 @@
+"""帳務稽核：用手算得出的小案例，證明評分、成本、驗證結論的算術正確。"""
+from app.backtest import verdict_of
+from app.config import CostModel
+from app.grading import grade
+from tests.helpers import TF, c
+
+COSTS = CostModel(fee_rate=0.0005, slippage_rate=0.0002, funding_rate_8h=0.0001)
+
+
+def test_full_exit_cost_by_hand():
+    # 多單 100 進、止損 90（風險 10）、TP1 110，下一根碰到 TP1 全出。
+    # 成本（價格單位）= 進場 100×0.07% + 出場 110×0.07% + 資金費率 100×0.01%×(4h/8h)
+    #               = 0.07 + 0.077 + 0.005 = 0.152 → 0.0152 倍風險
+    o = grade("LONG", 100, 90, 110, None, None, "full_at_tp1", 10, [c(0, 100, 111, 99, 108)], TF, COSTS)
+    assert o.exit_reason == "TP" and abs(o.gross_r - 1.0) < 1e-12
+    assert abs(o.cost_r - 0.0152) < 1e-12 and abs(o.net_r - 0.9848) < 1e-12
+
+
+def test_half_then_target_cost_by_hand():
+    # 第 1 根到 110 出一半（+1 倍風險×0.5），第 2 根到 130 出另一半（+3 倍風險×0.5）→ 未扣成本 2.0
+    # 成本 = 100×0.07% + 0.5×110×0.07% + 0.5×130×0.07% + 100×0.01%×(8h/8h) = 0.164 → 0.0164
+    bars = [c(0, 100, 111, 99, 109), c(TF, 109, 131, 108, 129)]
+    o = grade("LONG", 100, 90, 110, None, 130, "half_tp1_be_tp3", 10, bars, TF, COSTS)
+    assert o.exit_reason == "TP" and abs(o.gross_r - 2.0) < 1e-12
+    assert abs(o.net_r - (2.0 - 0.0164)) < 1e-12
+
+
+def test_half_then_breakeven_by_hand():
+    # 出一半後回到進場價 → 另一半 0；未扣成本 0.5
+    bars = [c(0, 100, 111, 99, 109), c(TF, 109, 109, 99.5, 100)]
+    o = grade("LONG", 100, 90, 110, None, 130, "half_tp1_be_tp3", 10, bars, TF, COSTS)
+    assert o.exit_reason == "BE" and abs(o.gross_r - 0.5) < 1e-12 and o.net_r < 0.5
+
+
+def test_short_sign_by_hand():
+    o = grade("SHORT", 100, 110, 90, None, None, "full_at_tp1", 10, [c(0, 100, 101, 89, 92)], TF,
+              CostModel(0, 0, 0))
+    assert abs(o.gross_r - 1.0) < 1e-12
+    o2 = grade("SHORT", 100, 110, 90, None, None, "full_at_tp1", 10, [c(0, 100, 111, 99, 108)], TF,
+               CostModel(0, 0, 0))
+    assert abs(o2.gross_r + 1.0) < 1e-12
+
+
+def test_same_bar_resolved_by_hourly_bars():
+    big = c(0, 100, 111, 89, 100)  # 同一根 4H 同時碰到 90 與 110
+    tp_first = {0: [c(0, 100, 111, 99, 108), c(3600, 108, 109, 89, 95)]}
+    stop_first = {0: [c(0, 100, 101, 89, 95), c(3600, 95, 111, 94, 108)]}
+    both = {0: [c(0, 100, 111, 89, 100)]}
+    nc = CostModel(0, 0, 0)
+    assert grade("LONG", 100, 90, 110, None, None, "full_at_tp1", 5, [big], TF, nc, sub_bars=tp_first).exit_reason == "TP"
+    assert grade("LONG", 100, 90, 110, None, None, "full_at_tp1", 5, [big], TF, nc, sub_bars=stop_first).exit_reason == "STOP"
+    o = grade("LONG", 100, 90, 110, None, None, "full_at_tp1", 5, [big], TF, nc, sub_bars=both)
+    assert o.exit_reason == "STOP" and o.ambiguous
+    assert grade("LONG", 100, 90, 110, None, None, "full_at_tp1", 5, [big], TF, nc).exit_reason == "STOP"
+
+
+def _t(r):
+    return {"net_r": r}
+
+
+def test_verdict_never_passes_when_losing():
+    win = [_t(1.0), _t(-0.5)] * 20
+    assert verdict_of(win, win, 30) == "通過"
+    # 樣本外平均為正但雜訊大（扣一個標準誤後 ≤ 0）→ 未通過
+    noisy = [_t(3.0), _t(-2.9)] * 20
+    assert verdict_of(win, noisy, 30) == "未通過"
+    # 樣本內虧、樣本外賺 → 未通過
+    assert verdict_of([_t(-1.0)] * 40, win, 30) == "未通過"
+    # 全部虧 → 一定未通過
+    lose = [_t(-0.2)] * 40
+    assert verdict_of(lose, lose, 30) == "未通過"
+    assert verdict_of(win, win[:10], 30) == "樣本不足"
+
+
+def test_known_strategy_on_trending_series():
+    """必勝的已知情境：價格每根漲 1，多單止損 −10、目標 +10，扣成本後每筆一定是 +1 減成本。"""
+    bars = [c(i * TF, 100 + i, 101 + i, 99.5 + i, 101 + i) for i in range(1, 30)]
+    o = grade("LONG", 100, 90, 110, None, None, "full_at_tp1", 60, bars, TF, COSTS)
+    assert o.exit_reason == "TP" and 0.95 < o.net_r < 1.0

@@ -51,7 +51,7 @@
   </section>
 
   <section class="section">
-    <h2>模擬持倉 <small>（每個即時訊號自動開一筆模擬單：每筆固定風險（本金 × 風險 %）、照規則分批出場、結算時扣手續費、滑價與資金費率）</small></h2>
+    <h2>模擬持倉 <small>（符合規則的即時訊號自動開模擬單（策略已通過回測、A／B 級、非雷達幣）：每筆固定風險（本金 × 風險 %）、照規則分批出場、結算時扣手續費、滑價與資金費率）</small></h2>
     <div class="panel"><table class="tbl" id="open"></table></div>
   </section>
 
@@ -72,30 +72,29 @@
     <p class="hint" id="perf-hint"></p>
     <div class="acct">模擬本金 <input id="acct-u" type="number" min="10" step="10"> U・每筆風險 <input id="risk-pct" type="number" min="0.1" max="10" step="0.1"> %
       <span class="sm" id="risk-u"></span></div>
-    <div class="grid" id="cards"></div>
-    <p class="warn" id="sample-warn" hidden></p>
-    <h3 class="h3">各策略／模型績效 <small class="mut">（目前分頁與模式）</small></h3>
-    <div class="panel"><table class="tbl" id="by-strategy"></table></div>
+    <div class="runbox" id="run-box"></div>
+    <div class="empty" id="perf-empty" hidden></div>
+    <div id="perf-body">
+      <div class="grid" id="cards"></div>
+      <p class="warn" id="sample-warn" hidden></p>
+      <h3 class="h3">各策略／模型 <small class="mut">（目前分頁與模式）</small></h3>
+      <div class="panel"><table class="tbl" id="by-strategy"></table></div>
+      <h3 class="h3">累積損益曲線（USDT） <small class="mut">（已扣手續費、滑價、資金費率）</small></h3>
+      <div class="panel"><svg id="equity" viewBox="0 0 360 180" preserveAspectRatio="none"></svg></div>
+      <h3 class="h3">每月結果</h3>
+      <div class="panel"><table class="tbl" id="monthly"></table></div>
+    </div>
   </section>
 
   <section class="section main-only">
-    <h2>累積損益曲線（USDT） <small>（已扣手續費、滑價、資金費率）</small></h2>
-    <div class="panel"><svg id="equity" viewBox="0 0 360 180" preserveAspectRatio="none"></svg></div>
-  </section>
-
-  <section class="section main-only">
-    <h2>每月結果</h2>
-    <div class="panel"><table class="tbl" id="monthly"></table></div>
-  </section>
-
-  <section class="section main-only">
-    <h2>最近訊號 <small>（台灣時間，點擊看詳情）</small></h2>
+    <h2>最近訊號 <small>（台灣時間，點擊看詳情；「模擬單」才算進損益，「觀察」只追蹤不算）</small></h2>
     <div class="panel"><table class="tbl click" id="recent"></table></div>
   </section>
 
   <section class="section main-only">
     <h2>策略驗證 <small>（較早 70% 資料調整、最近 30% 資料檢驗，皆已扣成本）</small></h2>
     <p class="hint" id="bt-hint"></p>
+    <div class="runbox" id="run-box2"></div>
     <div class="panel"><table class="tbl" id="validation"></table></div>
     <details class="more"><summary>各市場明細</summary><div class="panel"><table class="tbl" id="validation-rows"></table></div></details>
   </section>

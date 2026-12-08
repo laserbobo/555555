@@ -29,8 +29,11 @@ class Outcome:
 def grade(direction: str, entry: float, stop: float, tp1: float, tp2: float | None,
           tp3: float | None, exit_plan: str, max_hold_bars: int,
           bars_after: list[Candle], tf_sec: int, costs: CostModel,
-          exit_flags: list[bool] | None = None) -> Outcome:
-    """exit_flags：與 bars_after 對齊；某根為 True 且部位仍在時，於該根收盤出場（規則出場）。"""
+          exit_flags: list[bool] | None = None,
+          sub_bars: dict[int, list[Candle]] | None = None) -> Outcome:
+    """exit_flags：與 bars_after 對齊；某根為 True 且部位仍在時，於該根收盤出場（規則出場）。
+    sub_bars：{K 線開盤時間: 該根內的小週期 K 線}；同一根同時碰到止損與 TP1 時，用小週期判斷誰先到，
+    小週期也分不出來（同一根小 K 線兩個都碰到）才算止損。"""
     s = 1 if direction == "LONG" else -1
     risk = abs(entry - stop)
     o = Outcome()
@@ -60,6 +63,15 @@ def grade(direction: str, entry: float, stop: float, tp1: float, tp2: float | No
                 o.best_tp = max(o.best_tp, idx)
         if phase == 1:
             st, tp = hit_stop(c, cur_stop), reached(c, tp1)
+            if st and tp and sub_bars and c.ts in sub_bars:
+                for sc in sub_bars[c.ts]:
+                    s_hit, t_hit = hit_stop(sc, cur_stop), reached(sc, tp1)
+                    if s_hit:
+                        tp = t_hit  # 同一根小 K 也碰到目標 → 仍分不出先後
+                        break
+                    if t_hit:
+                        st = False  # 目標先到
+                        break
             if st:
                 o.ambiguous = tp
                 o.best_tp = 0 if tp else o.best_tp

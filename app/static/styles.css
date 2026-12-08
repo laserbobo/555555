@@ -96,3 +96,12 @@ code{background:#1a2430;padding:0 4px;border-radius:4px}
 .tbl td.sm{white-space:normal;min-width:180px}
 .acct{font-size:13px;color:var(--muted);margin:6px 0 10px}
 .acct input{width:80px;background:var(--chip);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:3px 6px}
+.runbox{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:8px 0;font-size:13px}
+.btn{margin-top:8px;background:var(--green);color:#06261a;border:none;border-radius:8px;padding:7px 14px;font-weight:600;cursor:pointer}
+.btn[disabled]{opacity:.5;cursor:default}
+.empty{background:var(--panel);border:1px dashed var(--line);border-radius:12px;padding:18px;color:var(--muted);text-align:center;font-size:14px}
+ul.checks{list-style:none;padding:0;margin:4px 0}
+ul.checks li{padding:2px 0}
+ul.checks li i{font-style:normal;display:inline-block;width:16px}
+ul.checks li.ok i{color:var(--green)}ul.checks li.no i{color:var(--muted)}
+ul.checks li b{font-weight:500;margin-right:4px}

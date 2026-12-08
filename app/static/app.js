@@ -1,5 +1,5 @@
 "use strict";
-const state = { market: "", mode: "live", strategy: "", overview: null, autoMode: true };
+const state = { market: "", mode: "live", strategy: "", overview: null, bt: null };
 const $ = (s) => document.querySelector(s);
 const TZ = "Asia/Taipei";
 
@@ -83,10 +83,22 @@ function card(k, v, d, c) { return `<div class="card"><div class="k">${k}</div><
 function renderSummary(data) {
   const s = data.summary;
   const ov = state.overview;
-  $("#perf-title").textContent = state.mode === "live" ? "即時模擬單績效（上線後自動開的模擬單，非真實下單）" : "回測（模擬歷史：用本系統規則倒推過去，非任何人的實盤）";
+  const pr = ov.paper_rule || {};
+  $("#perf-title").textContent = state.mode === "live" ? "即時模擬單績效（上線後自動開的模擬單，非真實下單）" : "回測結果（模擬歷史：用本系統規則倒推過去，非任何人的實盤）";
   $("#perf-hint").textContent = state.mode === "live"
-    ? `統計起點：${tw(ov.live_since, true)}。只計入 K 線收盤後 15 分鐘內偵測並發布的訊號；遲到的訊號另外標示，不計入（目前 ${data.late_count} 筆）。`
-    : "以目前資料倒推過去的結果，規則與成本相同，但不是即時發布，僅供參考。";
+    ? `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：${pr.require_validated ? "策略在已完成的回測中「通過」、" : ""}等級 ${(pr.grades || []).join("、")}${pr.radar ? "" : "、不是雷達自動加入的幣"}。不符合的只當「觀察」（目前 ${data.watch_count || 0} 筆），不算進損益。`
+    : "只顯示你按下「執行回測」並完成的那一次結果（資料來源、期間、成本假設見下方）。";
+  renderRunBox();
+  const show = data.available && (state.mode === "backtest" || s.closed > 0 || s.open > 0);
+  $("#perf-body").hidden = !show;
+  $("#perf-empty").hidden = show;
+  if (!show) {
+    $("#perf-empty").textContent = state.mode === "live"
+      ? "還沒有符合規則的模擬單，所以沒有績效數字。新的 A／B 級、且策略已通過回測的訊號出現後才會開單。"
+      : "還沒有完成的回測，所以不顯示任何數字。按「執行回測」開始。";
+    renderRecent(data.recent);
+    return;
+  }
   $("#cards").innerHTML = [
     card("訊號數", s.closed, `贏 ${s.wins}・輸 ${s.losses}・進行中 ${s.open}`),
     card("勝率（碰到 TP1）", pct(s.tp1_rate), "曾經碰到第一目標的比例"),
@@ -95,7 +107,7 @@ function renderSummary(data) {
     card("平均每筆", uR(s.avg_r), `未扣成本 ${money(s.avg_gross_r)}`, cls(s.avg_r)),
     card("合計損益", uR(s.total_r), `本金 ${acct()} U・每筆風險 ${riskU().toFixed(2)} U・已扣成本`, cls(s.total_r)),
     card("最大回撤", uR(s.max_drawdown_r), "從高點最多回落", s.max_drawdown_r < 0 ? "neg" : "mut"),
-    card("同 K 線先後不明", s.ambiguous, "同一根同時碰到止損與目標，一律算止損"),
+    card("同 K 線先後不明", s.ambiguous, "同一根同時碰到止損與目標、1 小時 K 線也分不出先後，算止損"),
   ].join("");
   const w = $("#sample-warn");
   w.hidden = !s.small_sample;
@@ -105,6 +117,44 @@ function renderSummary(data) {
   renderMonthly(s.monthly);
   renderRecent(data.recent);
 }
+
+async function pollBt() {
+  try { state.bt = await getJSON("/api/backtest/status"); } catch (e) { return; }
+  renderRunBox();
+  if (state.bt.status === "running") setTimeout(() => pollBt().then(() => { if (state.bt.status !== "running") refresh(); }), 4000);
+}
+function renderRunBox() {
+  const b = state.bt;
+  const html = !b ? "" : (() => {
+    const lr = b.last_run;
+    let st;
+    if (b.status === "running") st = `<b>回測執行中…</b> ${esc(b.progress || "")}`;
+    else if (b.status === "error") st = `<b class="neg">上次執行失敗：</b>${esc(b.error || "")}`;
+    else if (lr) st = `上次完成：${tw(lr.finished_at, true)}（執行編號 ${esc(lr.run_id)}，${esc(lr.trigger)}）`;
+    else st = b.stale_report ? "程式已更新，舊的回測結果作廢，需要重新執行。" : "還沒執行過回測。";
+    let info = "";
+    if (lr) {
+      const srcs = [...new Set(lr.data.map((d) => d.source).filter(Boolean))].join("、");
+      const d4 = lr.data.filter((d) => d.tf === "4h" && d.from);
+      const from = d4.length ? Math.min(...d4.map((d) => d.from)) : null, to = d4.length ? Math.max(...d4.map((d) => d.to)) : null;
+      info = `<div class="sm">資料：${lr.synthetic ? "<b class='warn'>合成示範資料</b>" : "交易所真實歷史 K 線（" + esc(srcs) + "）"}・4H 期間 ${tw(from, true)} ～ ${tw(to, true)}・市場 ${esc(lr.markets.join("、"))}・成本 手續費 ${(lr.costs.fee_rate * 100).toFixed(3)}%＋滑價 ${(lr.costs.slippage_rate * 100).toFixed(3)}%（單邊）、資金費率每 8 小時 ${(lr.costs.funding_rate_8h * 100).toFixed(3)}%・前 70% 調整、後 30% 檢驗</div>`;
+    }
+    return `<div>${st}</div>${info}<button class="btn" id="__RUN__" ${b.status === "running" ? "disabled" : ""}>執行回測</button><span class="sm"> 約需幾分鐘，會從交易所下載歷史 K 線</span>`;
+  })();
+  ["#run-box", "#run-box2"].forEach((sel, i) => {
+    const el = $(sel); if (!el) return;
+    el.hidden = sel === "#run-box" && state.mode !== "backtest";
+    el.innerHTML = html.replace("__RUN__", "run-btn" + i);
+    const btn = $("#run-btn" + i);
+    if (btn) btn.onclick = async () => {
+      btn.disabled = true;
+      const res = await fetch("/api/backtest/run", { method: "POST" });
+      if (!res.ok) { const j = await res.json().catch(() => ({})); alertBox(j.detail || ("無法執行：" + res.status)); }
+      pollBt();
+    };
+  });
+}
+function alertBox(t) { const el = $("#perf-empty"); el.hidden = false; el.textContent = t; }
 
 function tpList(x) {
   const risk = Math.abs(x.entry - x.stop);
@@ -129,13 +179,19 @@ function renderOpen(rows) {
     (list.length ? list.map((x) => `<tr data-id="${x.id}"><td>${tw(x.detected_at)}</td>
       <td><span class="${x.direction === "LONG" ? "pos" : "neg"}">${x.direction === "LONG" ? "多" : "空"}</span> ${esc(x.market_name)}<div class="sm">${esc(x.strategy_name)} ${gradeTag(x.grade)}${x.tp1_hit ? ' <span class="tag tp1">TP1 已出一半</span>' : ""}</div></td>
       <td class="sm">${planText(x)}</td><td>${num(x.price)}</td><td class="${cls(x.float_r)}">${x.float_r === null ? "—" : uR(x.float_r)}</td></tr>`).join("")
-      : '<tr><td colspan="5" class="mut">目前沒有持倉中的模擬單（上線後的即時訊號會自動開單）</td></tr>') + "</tbody>";
+      : '<tr><td colspan="5" class="mut">目前沒有持倉中的模擬單（符合模擬單規則的即時訊號才會自動開單）</td></tr>') + "</tbody>";
   $("#open").querySelectorAll("tr[data-id]").forEach((tr) => { tr.style.cursor = "pointer"; tr.onclick = () => openSignal(tr.dataset.id); });
 }
 
-function lowConf(s) {
-  const m = (state.overview.markets || []).find((x) => x.key === s.market);
-  return (state.overview.validation || {})[s.strategy] !== "通過" || (m && m.kind === "radar");
+function confTag(x) {
+  if (!x.confidence) return "";
+  const c = x.confidence === "高" ? "tp2" : x.confidence === "中" ? "to" : "late";
+  return `<span class="tag ${c}">信心${x.confidence} ${x.score}/8</span>`;
+}
+function paperTag(x) {
+  if (x.archived) return '<span class="tag late">舊規則・封存</span>';
+  if (x.paper === undefined || x.confidence === undefined) return "";
+  return x.paper ? '<span class="tag open">模擬單</span>' : '<span class="tag be">觀察</span>';
 }
 
 function renderByStrategy(by) {
@@ -180,7 +236,7 @@ function renderRecent(rows) {
   t.innerHTML = "<thead><tr><th>時間</th><th>標的</th><th>方向</th><th>策略</th><th>結果</th><th>損益</th></tr></thead><tbody>" +
     (rows.length ? rows.map((s) => `<tr data-id="${s.id}"><td>${tw(s.bar_close_ts)}</td><td>${esc(marketName(s.market))}</td>
       <td class="${s.direction === "LONG" ? "pos" : "neg"}">${s.direction === "LONG" ? "多" : "空"}</td>
-      <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}${lowConf(s) ? ' <span class="tag late">信心較低</span>' : ""}${s.grade ? " " + gradeTag(s.grade) : ""}${s.poor_location ? ' <span class="tag to">位置不佳</span>' : ""}</td><td>${resultTag(s)}</td>
+      <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}${s.grade ? " " + gradeTag(s.grade) : ""} ${confTag(s)} ${paperTag(s)}${s.poor_location ? ' <span class="tag to">位置不佳</span>' : ""}</td><td>${resultTag(s)}</td>
       <td class="${cls(s.net_r)}">${s.net_r === null ? "" : uR(s.net_r)}</td></tr>`).join("")
       : '<tr><td colspan="6" class="mut">尚無訊號</td></tr>') + "</tbody>";
   t.querySelectorAll("tbody tr[data-id]").forEach((tr) => tr.onclick = () => openSignal(tr.dataset.id));
@@ -227,6 +283,8 @@ async function openSignal(id) {
       <div>持有</div><div>${s.bars_held} 根 K 線</div>
     </div>
     <p>${verdictTag(s.strategy)} <span class="hint">回測驗證結果（4 小時、全部市場合計）</span></p>
+    ${s.params && s.params.checks ? `<h3>信心檢查表（${s.params.score}/8，${esc(s.params.confidence)}）</h3><ul class="checks">${s.params.checks.map((c) => `<li class="${c.ok ? "ok" : "no"}"><i>${c.ok ? "✓" : "✗"}</i><b>${esc(c.name)}</b> ${esc(c.text)}</li>`).join("")}</ul>
+      <p class="hint">${s.params.paper ? "符合模擬單規則：已開模擬單，結果算進損益。" : esc(s.params.paper_reason || "觀察") + "：只追蹤結果，不算進損益。"}</p>` : ""}
     <h3>為什麼</h3><ul>${s.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
     <p class="hint">進場、止損、目標在發布時就鎖定，之後不會修改。成本假設：手續費 ${(s.costs.fee_rate * 100).toFixed(3)}%、滑價 ${(s.costs.slippage_rate * 100).toFixed(3)}%（單邊），資金費率每 8 小時 ${(s.costs.funding_rate_8h * 100).toFixed(3)}%。</p>
     <p class="warn">${esc(state.overview.disclaimer)}</p>`;
@@ -307,10 +365,10 @@ function renderFlows(rows) {
 function renderValidation(rep) {
   const hint = $("#bt-hint");
   if (!rep) {
-    hint.textContent = "回測尚未完成（啟動後幾分鐘內自動執行，之後每 24 小時更新）。";
+    hint.textContent = "還沒有完成的回測，所以沒有驗證結論。按「執行回測」開始。";
     $("#validation").innerHTML = ""; $("#validation-rows").innerHTML = ""; return;
   }
-  hint.textContent = `產生時間 ${tw(rep.generated_at, true)}${rep.demo ? "（示範資料，數字無意義）" : ""}。「通過」= 前後兩段扣成本後平均都賺錢，且後 30% 至少有足夠筆數（合計 30 筆、單一市場 ${rep.min_oos} 筆）；未通過的策略照樣顯示，但不發 Telegram 警報。`;
+  hint.textContent = `產生時間 ${tw(rep.generated_at, true)}${rep.demo ? "（示範資料，數字無意義）" : ""}。「通過」＝扣成本後：前 70% 平均賺錢、後 30% 平均賺錢且扣掉一個標準誤仍為正（排除運氣）、全期合計賺錢，且後 30% 筆數夠（合計 30 筆、單一市場 ${rep.min_oos} 筆）。只有通過的策略會開模擬單。`;
   const cell = (m) => m.closed ? `<span class="${cls(m.avg_r)}">${uR(m.avg_r)}</span><div class="sm">${m.closed} 筆・勝率 ${pct(m.win_rate)}</div>` : '<span class="mut">0 筆</span>';
   const vt = (v) => `<span class="tag ${v === "通過" ? "tp2" : v === "未通過" ? "sl" : "to"}">${esc(v)}</span>`;
   $("#validation").innerHTML = "<thead><tr><th>策略</th><th>週期</th><th>前 70%（每筆平均）</th><th>後 30%（每筆平均）</th><th>結論</th></tr></thead><tbody>" +
@@ -405,7 +463,7 @@ function renderFeed() {
   $("#feed-list").innerHTML = (hidden ? `<p class="sm" style="padding:6px 12px">已依通知設定隱藏 ${hidden} 則（資金異動請看「資金異動」區或小幣雷達）</p>` : "") + (shown.length ? shown.map((x) => {
     const dir = x.direction === "LONG" ? "pos" : "neg";
     const tags = x.type === "signal"
-      ? `${x.late ? '<span class="tag late">遲到</span>' : ""}${gradeTag(x.grade)}${x.poor_location ? '<span class="tag to">位置不佳</span>' : ""}${x.low_confidence ? '<span class="tag late">信心較低</span>' : '<span class="tag tp2">回測通過</span>'}`
+      ? `${x.late ? '<span class="tag late">遲到</span>' : ""}${gradeTag(x.grade)}${x.poor_location ? '<span class="tag to">位置不佳</span>' : ""}${confTag(x)}${paperTag(x)}`
       : (x.chased ? '<span class="tag to">已大幅移動</span>' : '<span class="tag open">資金異動</span>');
     const body = x.type === "signal" ? `${planText(x)}${x.status === "CLOSED" ? "・結果 " + money(x.net_r) : ""}` : esc(x.detail || "");
     return `<div class="fi ${x.ts > seen ? "new" : ""}" ${x.type === "signal" ? `data-id="${x.id}"` : ""}>
@@ -513,9 +571,6 @@ async function refresh() {
     if (state.market) q.set("market", state.market);
     if (state.strategy) q.set("strategy", state.strategy);
     let data = await getJSON("/api/summary?" + q);
-    if (state.autoMode && state.mode === "live" && data.summary.closed === 0 && data.summary.open === 0 && data.recent.length === 0) {
-      state.mode = "backtest"; state.autoMode = false; syncSeg(); return refresh();
-    }
     renderSummary(data);
   } catch (e) {
     $("#status-line").textContent = "無法連線到伺服器，稍後自動重試（" + e.message + "）";
@@ -524,8 +579,9 @@ async function refresh() {
 function syncSeg() {
   document.querySelectorAll("#mode-seg button").forEach((b) => b.classList.toggle("on", b.dataset.mode === state.mode));
 }
-document.querySelectorAll("#mode-seg button").forEach((b) => b.onclick = () => { state.mode = b.dataset.mode; state.autoMode = false; syncSeg(); refresh(); });
+document.querySelectorAll("#mode-seg button").forEach((b) => b.onclick = () => { state.mode = b.dataset.mode; syncSeg(); refresh(); });
 
+pollBt();
 refresh().then(() => { const m = location.hash.match(/^#signal-(\d+)$/); if (m) openSignal(m[1]); pollFeed(); });
 setInterval(refresh, 60000);
 setInterval(pollFeed, 60000);

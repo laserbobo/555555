@@ -177,7 +177,12 @@ class Engine:
                 if mode in ("live", "late"):
                     # 發布當下檢查「門 3 關鍵位」，位置不佳的訊號照發但降級標示（不冒充完整機會）
                     g = grade_signal(bars[: sig.bar_index + 1], sig.direction, strat)
-                    sig.params = {**sig.params, **g}
+                    paper, why = self._paper_rule(market, strat, g["grade"])
+                    checks = self._checks(market, strat, sig, bars, g, mode)
+                    score = sum(1 for c in checks if c["ok"])
+                    conf = "高" if score >= 7 else "中" if score >= 5 else "低"
+                    sig.params = {**sig.params, **g, "paper": paper, "paper_reason": why,
+                                  "checks": checks, "score": score, "confidence": conf}
                     sig.reasons = sig.reasons + [f"分級：{g['grade']} 級（{g['trend']}；{g['location']}）"]
                 row = self._row(market, source, sig, bar_close, now, mode, uid)
                 new_id = self.store.insert_signal(row)
@@ -192,6 +197,45 @@ class Engine:
             for e in self.store.signals(market=market.key, strategy=strat, status="OPEN"):
                 if e["source"] == source:
                     self._grade(e, bars, index, now, flags)
+
+    def _checks(self, market: Market, strat: str, sig: Signal, bars: list[Candle], g: dict,
+                mode: str) -> list[dict]:
+        """信心檢查表（8 項，發布當下鎖定）：通過幾項＝信心。≥7 高、5–6 中、≤4 低。"""
+        from app.backtest import strategy_verdicts
+        from app.state import daily_bias
+        upto = bars[: sig.bar_index + 1]
+        v = strategy_verdicts(self.store).get(strat, "尚未驗證")
+        bias = daily_bias(upto)
+        risk = abs(sig.entry - sig.stop)
+        last_tp = sig.tp3 or sig.tp2 or sig.tp1
+        rr = abs(last_tp - sig.entry) / risk if risk else 0.0
+        vols = [c.volume for c in upto[-21:-1]]
+        vol_ok = bool(vols) and upto[-1].volume >= sum(vols) / len(vols)
+        word = {"LONG": "多", "SHORT": "空", None: "不明"}
+        return [
+            {"name": "策略驗證通過", "ok": v == "通過", "text": f"最近一次完成的回測：{v}"},
+            {"name": "趨勢一致", "ok": g["trend_ok"], "text": g["trend"]},
+            {"name": "在關鍵位", "ok": g["location_ok"], "text": g["location"]},
+            {"name": "日線方向一致", "ok": bias == sig.direction, "text": f"日線偏{word[bias]}"},
+            {"name": "報酬風險比 ≥ 1.5", "ok": rr >= 1.5, "text": f"最遠目標 1 : {rr:.1f}"},
+            {"name": "量能確認", "ok": vol_ok, "text": "訊號 K 線成交量 ≥ 20 根均量" if vol_ok else "訊號 K 線成交量低於 20 根均量"},
+            {"name": "流動性合格", "ok": market.kind != "radar",
+             "text": "固定或自選標的" if market.kind != "radar" else "雷達自動加入的小幣，流動性與資料較不穩"},
+            {"name": "資料即時", "ok": mode == "live", "text": "收盤後 15 分鐘內偵測" if mode == "live" else "偵測晚於收盤 15 分鐘"},
+        ]
+
+    def _paper_rule(self, market: Market, strat: str, grade: str) -> tuple[bool, str]:
+        """開模擬單的規則：策略在已完成的驗證中「通過」、等級在 PAPER_GRADES、不是雷達自動加入的幣。
+        不符合的訊號照樣記錄與追蹤結果，但歸在「觀察」，不算進模擬單損益。"""
+        from app.backtest import strategy_verdicts
+        v = strategy_verdicts(self.store).get(strat, "尚未驗證")
+        if self.s.paper_require_validated and v != "通過":
+            return False, f"觀察：策略驗證{v}"
+        if grade not in self.s.paper_grades:
+            return False, f"觀察：{grade} 級不在模擬單等級（{'、'.join(self.s.paper_grades)}）"
+        if market.kind == "radar" and not self.s.paper_radar:
+            return False, "觀察：雷達自動加入的幣不開模擬單"
+        return True, "符合規則，開模擬單"
 
     @staticmethod
     def _blocked(existing: list[dict], bar_close: int) -> bool:

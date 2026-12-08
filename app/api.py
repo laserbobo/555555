@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from app import __version__
 from app.alerts import DISCLAIMER, TelegramNotifier
 from app.config import Settings, load_settings
-from app.backtest import run_backtest
+from app.backtest import CODE_VERSION, run_backtest
 from app.engine import Engine
 from app.flows import fetch_flow
 from app import radar
@@ -46,6 +46,24 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     set_watchlist(list(settings.watchlist), settings.max_watchlist)
     store = Store(settings.db_path)
     state: dict = {}
+    bt: dict = {"task": None, "status": "idle", "progress": "", "error": None, "started_at": None}
+
+    def _running() -> bool:
+        return bt["task"] is not None and not bt["task"].done()
+
+    async def backtest_job(trigger: str) -> None:
+        bt.update(status="running", progress="準備中", error=None, started_at=int(time.time()))
+
+        def prog(text: str) -> None:
+            bt["progress"] = text
+        try:
+            log.info("backtest start (%s)", trigger)
+            await run_backtest(settings, store, state["sources"], log=log.info, progress=prog, trigger=trigger)
+            bt.update(status="done", progress="")
+            log.info("backtest done")
+        except Exception as e:  # noqa: BLE001
+            log.exception("backtest failed")
+            bt.update(status="error", error=str(e)[:200])
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -73,15 +91,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                 return await src.fetch_klines(symbol, "4h", 800)
             return await radar.scan(client, settings, exclude, klines_fn=klines if src else None)
         task = None
-        bt: dict = {"task": None}
-
-        async def backtest_job() -> None:
-            try:
-                log.info("backtest start")
-                await run_backtest(settings, store, sources, log=log.info)
-                log.info("backtest done")
-            except Exception:  # noqa: BLE001
-                log.exception("backtest failed")
+        state["sources"] = sources
         if start_scheduler:
             async def loop() -> None:
                 while True:
@@ -98,10 +108,11 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                             log.exception("radar failed")
                         store.set_meta("radar_at", str(int(time.time())))
                     rep = store.backtest_report()
-                    due = rep is None or time.time() - rep["generated_at"] > settings.backtest_interval_sec
-                    if settings.backtest_enabled and due and (bt["task"] is None or bt["task"].done()):
-                        # 回測在背景跑（計算在執行緒內），不擋住每 5 分鐘的即時掃描
-                        bt["task"] = asyncio.create_task(backtest_job())
+                    due = (rep is None or rep.get("code_version") != CODE_VERSION
+                           or time.time() - rep["generated_at"] > settings.backtest_interval_sec)
+                    if settings.backtest_enabled and due and not _running():
+                        # 只有設定 BACKTEST_ENABLED=1 才自動跑；預設由使用者在網頁按「執行回測」
+                        bt["task"] = asyncio.create_task(backtest_job("自動排程"))
                     await asyncio.sleep(settings.scan_interval_sec)
             task = asyncio.create_task(loop())
         yield
@@ -112,6 +123,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         await client.aclose()
 
     app = FastAPI(title="Crypto AI Trading Intelligence", version=__version__, lifespan=lifespan)
+    store.meta_default("paper_since", str(int(time.time())))  # 新模擬單規則的起點，之前的即時訊號封存
     app.state.store = store
     app.state.settings = settings
 
@@ -137,6 +149,9 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             "alerts": bool(settings.alerts_enabled and settings.telegram_bot_token),
             "channels": _channels(settings),
             "account": {"usdt": settings.account_usdt, "risk_pct": settings.risk_pct},
+            "paper_rule": {"grades": list(settings.paper_grades), "require_validated": settings.paper_require_validated,
+                           "radar": settings.paper_radar},
+            "paper_since": int(store.get_meta("paper_since") or 0),
             "disclaimer": DISCLAIMER,
             "strategies": STRATEGY_NAMES,
             "live_strategies": list(STRATEGIES),
@@ -148,17 +163,36 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     @app.get("/api/summary")
     def summary(market: str | None = None, mode: str = Query("live", pattern="^(live|backtest)$"),
                 strategy: str | None = None) -> dict:
+        """績效只來自兩個地方：
+        live＝上線後、符合模擬單規則的即時訊號（paper_since 之後）；backtest＝最近一次「完成」的回測執行。"""
         if market and market not in MARKET_BY_KEY:
             raise HTTPException(404, "unknown market")
-        sigs = store.signals(market=market, strategy=strategy, mode=mode)
-        late = store.signals(market=market, strategy=strategy, mode="late") if mode == "live" else []
-        per_strategy = {k: summarise([s for s in sigs if s["strategy"] == k]) for k in STRATEGIES}
-        for v in per_strategy.values():
+        if mode == "backtest":
+            rep = store.backtest_report()
+            if not rep or rep.get("code_version") != CODE_VERSION or "trades" not in rep:
+                return {"mode": mode, "market": market, "available": False, "summary": summarise([]),
+                        "by_strategy": {}, "recent": [], "late_count": 0}
+            main_tf = {k: ("1h" if k == "adx_stochrsi" else "4h") for k in STRATEGY_NAMES}
+            trades = [dict(t, status="CLOSED") for t in rep["trades"]
+                      if t["tf"] == main_tf.get(t["strategy"]) and (not market or t["market"] == market)
+                      and (not strategy or t["strategy"] == strategy)]
+            per = {k: summarise([t for t in trades if t["strategy"] == k]) for k in STRATEGIES}
+            for v in per.values():
+                v.pop("equity"), v.pop("monthly")
+            return {"mode": mode, "market": market, "available": True, "run_id": rep.get("run_id"),
+                    "summary": summarise(trades), "by_strategy": per, "recent": [], "late_count": 0}
+        since = int(store.get_meta("paper_since") or 0)
+        sigs = store.signals(market=market, strategy=strategy, mode="live") + \
+            store.signals(market=market, strategy=strategy, mode="late")
+        paper = [x for x in sigs if x["detected_at"] >= since and (x.get("params") or {}).get("paper")]
+        watch = [x for x in sigs if x not in paper]
+        per = {k: summarise([x for x in paper if x["strategy"] == k]) for k in STRATEGIES}
+        for v in per.values():
             v.pop("equity"), v.pop("monthly")
-        recent = sorted(sigs + late, key=lambda s: (s["bar_ts"], s["id"]), reverse=True)[:30]
-        return {"mode": mode, "market": market, "summary": summarise(sigs),
-                "by_strategy": per_strategy, "late_count": len(late),
-                "recent": [_brief(s) for s in recent]}
+        recent = sorted(sigs, key=lambda x: (x["bar_ts"], x["id"]), reverse=True)[:30]
+        return {"mode": mode, "market": market, "available": bool(paper), "summary": summarise(paper),
+                "by_strategy": per, "late_count": 0, "watch_count": len(watch),
+                "recent": [dict(_brief(x), archived=x["detected_at"] < since) for x in recent]}
 
     @app.get("/api/flows")
     def flows(market: str | None = None) -> dict:
@@ -176,6 +210,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         for sg in store.signals(status="OPEN"):
             if sg["mode"] not in ("live", "late"):
                 continue
+            if not (sg.get("params") or {}).get("paper") or sg["detected_at"] < int(store.get_meta("paper_since") or 0):
+                continue  # 觀察訊號與舊規則的單不算模擬持倉
             price = ((st.get(sg["market"]) or {}).get("ticker") or {}).get("price")
             risk = abs(sg["entry"] - sg["stop"])
             sgn = 1 if sg["direction"] == "LONG" else -1
@@ -206,6 +242,9 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                           "verdict": v, "low_confidence": low, "late": sg["mode"] == "late",
                           "poor_location": (sg.get("params") or {}).get("location_ok") is False,
                           "grade": (sg.get("params") or {}).get("grade"),
+                          "paper": bool((sg.get("params") or {}).get("paper")),
+                          "confidence": (sg.get("params") or {}).get("confidence"),
+                          "score": (sg.get("params") or {}).get("score"),
                           "tp2": sg["tp2"], "tp3": sg["tp3"],
                           "location": (sg.get("params") or {}).get("location"),
                           "entry": sg["entry"], "stop": sg["stop"], "tp1": sg["tp1"],
@@ -226,9 +265,38 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                 "watchlist": [m.key for m in MARKETS if m.kind == "watch"],
                 "tracked": [{"key": m.key, "status": store.market_status().get(m.key)} for m in MARKETS if m.kind == "radar"]}
 
+    @app.post("/api/backtest/run")
+    async def backtest_run() -> dict:
+        if _running():
+            raise HTTPException(409, "回測正在執行中")
+        last = bt["started_at"] or 0
+        if time.time() - last < 600:
+            raise HTTPException(429, "10 分鐘內只能執行一次")
+        if "sources" not in state:
+            raise HTTPException(503, "服務尚未就緒")
+        bt["task"] = asyncio.create_task(backtest_job("網頁按鈕"))
+        return {"ok": True}
+
+    @app.get("/api/backtest/status")
+    def backtest_status() -> dict:
+        rep = store.backtest_report()
+        valid = bool(rep and rep.get("code_version") == CODE_VERSION)
+        info = None
+        if valid:
+            info = {k: rep.get(k) for k in ("run_id", "started_at", "finished_at", "trigger", "costs",
+                                             "markets", "data", "synthetic", "is_fraction")}
+        return {"status": "running" if _running() else bt["status"], "progress": bt["progress"],
+                "error": bt["error"], "last_run": info,
+                "stale_report": bool(rep and not valid)}
+
     @app.get("/api/backtest")
     def backtest() -> dict:
-        return {"report": store.backtest_report()}
+        rep = store.backtest_report()
+        if rep and rep.get("code_version") != CODE_VERSION:
+            rep = None  # 舊版報告，等新版驗證跑完
+        if rep:
+            rep = {k: v for k, v in rep.items() if k != "trades"}
+        return {"report": rep}
 
     @app.get("/api/signals/{signal_id}")
     def signal(signal_id: int) -> dict:
@@ -266,8 +334,8 @@ def _channels(settings: Settings) -> dict:
 
 def _validation(store: Store) -> dict:
     rep = store.backtest_report()
-    if not rep:
-        return {}
+    if not rep or rep.get("code_version") != CODE_VERSION:
+        return {}  # 舊版程式產生的報告不算數，等重跑
     return {s["strategy"]: s["verdict"] for s in rep.get("summary", []) if s["tf"] == "4h"}
 
 
@@ -276,5 +344,9 @@ def _brief(s: dict) -> dict:
             "tp1", "status", "tp1_hit", "best_tp", "exit_reason", "net_r", "ambiguous", "source")
     out = {k: s[k] for k in keys}
     out["poor_location"] = (s.get("params") or {}).get("location_ok") is False
-    out["grade"] = (s.get("params") or {}).get("grade")
+    p = s.get("params") or {}
+    out["grade"] = p.get("grade")
+    out["paper"] = bool(p.get("paper"))
+    out["confidence"] = p.get("confidence")
+    out["score"] = p.get("score")
     return out
