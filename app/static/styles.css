@@ -94,3 +94,5 @@ code{background:#1a2430;padding:0 4px;border-radius:4px}
 .badge.poor{background:#3a2a14;color:#ffcf8a}
 .feed-head{flex-wrap:wrap}
 .tbl td.sm{white-space:normal;min-width:180px}
+.acct{font-size:13px;color:var(--muted);margin:6px 0 10px}
+.acct input{width:80px;background:var(--chip);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:3px 6px}

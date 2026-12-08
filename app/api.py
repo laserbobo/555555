@@ -136,6 +136,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             "costs": settings.costs.snapshot(),
             "alerts": bool(settings.alerts_enabled and settings.telegram_bot_token),
             "channels": _channels(settings),
+            "account": {"usdt": settings.account_usdt, "risk_pct": settings.risk_pct},
             "disclaimer": DISCLAIMER,
             "strategies": STRATEGY_NAMES,
             "live_strategies": list(STRATEGIES),

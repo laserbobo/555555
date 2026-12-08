@@ -27,7 +27,7 @@ def _fmt(x: float | None) -> str:
     return f"{x:,.2f}" if abs(x) >= 100 else f"{x:,.4f}"
 
 
-def format_alert(sig: dict, market_name: str, public_url: str = "") -> str:
+def format_alert(sig: dict, market_name: str, public_url: str = "", risk_u: float = 10.0) -> str:
     word = "🟢 做多" if sig["direction"] == "LONG" else "🔴 做空"
     t = datetime.fromtimestamp(sig["bar_close_ts"], TAIPEI).strftime("%Y-%m-%d %H:%M")
     lines = [f"{word}｜{market_name}｜{STRATEGY_NAMES.get(sig['strategy'], sig['strategy'])}",
@@ -39,6 +39,12 @@ def format_alert(sig: dict, market_name: str, public_url: str = "") -> str:
         lines.append(f"TP2：{_fmt(sig['tp2'])}")
     if sig.get("tp3"):
         lines.append(f"TP3：{_fmt(sig['tp3'])}")
+    risk = abs(sig["entry"] - sig["stop"])
+    if risk:
+        qty = risk_u / risk
+        tps = [t for t in (sig.get("tp1"), sig.get("tp2"), sig.get("tp3")) if t]
+        lines.append(f"模擬部位：數量 {_fmt(qty)}、名目 {qty * sig['entry']:,.0f} U、止損虧 {risk_u:.2f} U")
+        lines.append("到價獲利：" + "、".join(f"TP{i + 1} +{abs(t - sig['entry']) / risk * risk_u:.2f} U" for i, t in enumerate(tps)))
     lines.append("為什麼：")
     lines += [f"・{r}" for r in sig["reasons"]]
     lines.append(f"資料來源：{sig['source']}")
@@ -84,13 +90,15 @@ class TelegramNotifier:
         if v == "未通過" and not self.s.alert_unvalidated:
             self.store.mark_notified(sig["id"], -2)  # 回測未通過的策略不推播（網頁通知中心仍會顯示）
             return
-        if sig.get("params", {}).get("location_ok") is False and not self.s.alert_poor_location:
-            self.store.mark_notified(sig["id"], -4)  # 位置不佳（未在關鍵位），不推播；網頁照樣顯示
+        grade = (sig.get("params") or {}).get("grade")
+        if grade and grade not in self.s.alert_grades:
+            self.store.mark_notified(sig["id"], -4)  # 等級不在 ALERT_GRADES，不推播；網頁照樣顯示
             return
         if not self._quota():
             self.store.mark_notified(sig["id"], -3)  # 超過每小時上限，避免洗版
             return
-        text = format_alert(sig, ctx["market"].name, self.s.public_url)
+        text = format_alert(sig, ctx["market"].name, self.s.public_url,
+                            self.s.account_usdt * self.s.risk_pct / 100)
         label = "回測通過" if v == "通過" else f"{v}（信心較低）"
         text = text.replace(DISCLAIMER, f"策略驗證：{label}\n{DISCLAIMER}")
         asyncio.get_event_loop().create_task(self._send(sig["id"], text))

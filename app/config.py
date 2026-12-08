@@ -52,9 +52,11 @@ class Settings:
     backtest_enabled: bool = True
     backtest_interval_sec: int = 86400
     alert_unvalidated: bool = False
-    alert_flows: bool = True
+    alert_flows: bool = False
     telegram_max_per_hour: int = 20
-    alert_poor_location: bool = False
+    account_usdt: float = 1000.0
+    risk_pct: float = 1.0
+    alert_grades: tuple[str, ...] = ("A", "B")
     radar_signals: bool = True
     radar_signal_max: int = 15
     radar_keep_hours: int = 72
@@ -98,9 +100,11 @@ def load_settings() -> Settings:
         backtest_enabled=_env_bool("BACKTEST_ENABLED", True),
         backtest_interval_sec=_env_int("BACKTEST_INTERVAL_SEC", 86400),
         alert_unvalidated=_env_bool("ALERT_UNVALIDATED", False),
-        alert_flows=_env_bool("ALERT_FLOWS", True),
+        alert_flows=_env_bool("ALERT_FLOWS", False),
         telegram_max_per_hour=_env_int("TELEGRAM_MAX_PER_HOUR", 20),
-        alert_poor_location=_env_bool("ALERT_POOR_LOCATION", False),
+        account_usdt=_env_float("ACCOUNT_USDT", 1000.0),
+        risk_pct=_env_float("RISK_PCT", 1.0),
+        alert_grades=tuple(g.strip().upper() for g in os.environ.get("ALERT_GRADES", "A,B").split(",") if g.strip()),
         radar_signals=_env_bool("RADAR_SIGNALS", True),
         radar_signal_max=_env_int("RADAR_SIGNAL_MAX", 15),
         radar_keep_hours=_env_int("RADAR_KEEP_HOURS", 72),

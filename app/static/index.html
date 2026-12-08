@@ -20,7 +20,11 @@
   <div class="feed-head"><b>通知</b>
     <label><input type="checkbox" id="opt-browser"> 瀏覽器通知</label>
     <label><input type="checkbox" id="opt-sound"> 提示音</label>
-    <label title="不在關鍵位的訊號也跳通知"><input type="checkbox" id="opt-poor"> 含位置不佳</label>
+    <span class="sm">通知等級：</span>
+    <label title="趨勢一致且在關鍵位（四道門全過）"><input type="checkbox" id="opt-ga"> A</label>
+    <label title="趨勢或位置其中一項不符，僅供觀察"><input type="checkbox" id="opt-gb"> B</label>
+    <label title="趨勢與位置都不符"><input type="checkbox" id="opt-gc"> C</label>
+    <label title="持倉量、資金費率異動（在資金異動與小幣雷達頁一定看得到）"><input type="checkbox" id="opt-flows"> 也通知資金異動</label>
     <button id="feed-close" class="close" aria-label="關閉">×</button>
   </div>
   <div id="feed-list"></div>
@@ -47,7 +51,7 @@
   </section>
 
   <section class="section">
-    <h2>模擬持倉 <small>（每個即時訊號自動開一筆模擬單：固定 1R 風險、照規則分批出場、結算時扣手續費、滑價與資金費率）</small></h2>
+    <h2>模擬持倉 <small>（每個即時訊號自動開一筆模擬單：每筆固定風險（本金 × 風險 %）、照規則分批出場、結算時扣手續費、滑價與資金費率）</small></h2>
     <div class="panel"><table class="tbl" id="open"></table></div>
   </section>
 
@@ -58,14 +62,16 @@
 
   <section class="section main-only">
     <div class="section-head">
-      <h2><span class="dot"></span><span id="perf-title">實盤績效</span></h2>
+      <h2><span class="dot"></span><span id="perf-title">即時模擬單績效</span></h2>
       <div class="seg" id="mode-seg">
-        <button data-mode="live" class="on">即時（上線後）</button>
-        <button data-mode="backtest">歷史回測</button>
+        <button data-mode="live" class="on">即時模擬單（上線後）</button>
+        <button data-mode="backtest">回測（模擬歷史）</button>
       </div>
     </div>
     <div class="seg small" id="strategy-seg"></div>
     <p class="hint" id="perf-hint"></p>
+    <div class="acct">模擬本金 <input id="acct-u" type="number" min="10" step="10"> U・每筆風險 <input id="risk-pct" type="number" min="0.1" max="10" step="0.1"> %
+      <span class="sm" id="risk-u"></span></div>
     <div class="grid" id="cards"></div>
     <p class="warn" id="sample-warn" hidden></p>
     <h3 class="h3">各策略／模型績效 <small class="mut">（目前分頁與模式）</small></h3>
@@ -73,7 +79,7 @@
   </section>
 
   <section class="section main-only">
-    <h2>累積 R 曲線 <small>（已扣手續費、滑價、資金費率）</small></h2>
+    <h2>累積損益曲線（USDT） <small>（已扣手續費、滑價、資金費率）</small></h2>
     <div class="panel"><svg id="equity" viewBox="0 0 360 180" preserveAspectRatio="none"></svg></div>
   </section>
 
