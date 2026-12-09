@@ -124,4 +124,4 @@ def test_wb_score_and_1h_confirm_on_aligned_data():
 
 def test_wb_gates_config():
     from app.strategies import WB_GATES
-    assert WB_GATES == {"supertrend": 90, "model_f": 85}
+    assert WB_GATES == {"supertrend": 90}

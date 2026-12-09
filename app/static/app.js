@@ -519,7 +519,7 @@ function renderPrelaunch(pl) {
 
 function renderScoreCompare(rows) {
   const t = $("#scorecmp");
-  $("#sc-hint").textContent = "全部市場合計、每筆倉位 " + posU() + " U、已扣成本。粗體＝目前實際上線的規則（超級趨勢：1H 確認＋分數≥90；F：1H 確認＋分數≥85；其他：全部訊號）。4H 分數：訊號收盤當下算（沒有 1H 確認，最高 89）；1H 確認版：下一根 1H 收盤要順向才進場，進場價改成那根 1H 收盤。回測沒有歷史資金費率、持倉量、多空比，這三項只在即時訊號計分，所以即時可能比回測更嚴。";
+  $("#sc-hint").textContent = "全部市場合計、每筆倉位 " + posU() + " U、已扣成本。粗體＝目前實際上線的規則（超級趨勢：1H 確認＋分數≥90；其他：全部訊號）。4H 分數：訊號收盤當下算（沒有 1H 確認，最高 89）；1H 確認版：下一根 1H 收盤要順向才進場，進場價改成那根 1H 收盤。回測沒有歷史資金費率、持倉量、多空比，這三項只在即時訊號計分，所以即時可能比回測更嚴。";
   if (!rows || !rows.length) { t.innerHTML = '<tbody><tr><td class="mut">這次回測沒有評分對照（請再按一次「執行回測」）。</td></tr></tbody>'; return; }
   t.innerHTML = "<thead><tr><th>策略・版本</th><th>筆數</th><th>勝率</th><th>平均每筆</th><th>合計</th></tr></thead><tbody>" +
     rows.map((r) => `<tr><td colspan="5" class="sm"><b>${esc(r.strategy_name)}</b></td></tr>` +
