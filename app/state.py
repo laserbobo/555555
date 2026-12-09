@@ -299,6 +299,10 @@ def trend_state(candles: list[Candle]) -> tuple[str | None, str]:
     st = structure_trend(highs, lows)
     vg = vegas_regime([c.close for c in candles[-1400:]])
     dirs = {d for d in (st, vg) if d}
+    if st and not vg and turning_early(candles, st):
+        # 結構已轉向、Vegas 還沒排好（沒方向）、日線同向、價格已站上／跌破 EMA144／169 → 轉折初期（最高 B2）
+        # v0.4.17 修正：原本只在「結構與 Vegas 相反」時檢查，條件互相矛盾，實際永遠 0 筆
+        return st, "轉折初期"
     if len(dirs) == 1:
         return next(iter(dirs)), "一致"
     te = turning_early(candles, st)

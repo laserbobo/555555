@@ -76,3 +76,20 @@ def test_prelaunch_suggests_merge_when_a_and_b_similar():
     assert pl["v1"]["A"]["n"] == 80 and pl["v2"]["B1"]["n"] == 80
     assert pl["v2"]["A"]["waves"] == 80
     assert pl["suggest_merge"] is True and pl["volume"]["v2_ab"]["n"] == 160
+
+
+def test_turning_early_triggers_when_vegas_not_aligned_yet():
+    from app.state import swings, structure_trend, trend_state, turning_early, vegas_regime
+    hits = 0
+    for i in range(1500, len(CS_FULL), 12):
+        c = CS_FULL[:i]
+        h, l = swings(c[-180:])
+        st = structure_trend(h, l)
+        vg = vegas_regime([x.close for x in c[-1400:]])
+        if st and not vg and turning_early(c, st):
+            assert trend_state(c) == (st, "轉折初期")
+            hits += 1
+    assert hits > 0
+
+
+CS_FULL = synthetic_series("BTC", "4h", 1_780_000_000)
