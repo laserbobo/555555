@@ -147,8 +147,12 @@ class Store:
                 q += f" AND {col}=?"
                 args.append(val)
         q += " ORDER BY bar_ts DESC, id DESC"
-        return [self._row(r) for r in self._all(q, args) if include_hidden or r["strategy"] not in self.hidden_strategies
+        rows = [self._row(r) for r in self._all(q, args) if include_hidden or r["strategy"] not in self.hidden_strategies
                 and not (r["entry"] and abs(r["entry"] - r["stop"]) / r["entry"] * 100 > MAX_STOP_PCT_HIDE)]
+        if include_hidden:
+            return rows
+        # 評分門檻策略：等待確認中或沒過門檻的訊號不算訊號，不顯示
+        return [x for x in rows if not ((x.get("params") or {}).get("wb_gate") and not (x.get("params") or {}).get("wb_pass"))]
 
     def deleted_uids(self) -> set:
         return set(json.loads(self.get_meta("deleted_uids") or "[]"))
@@ -164,6 +168,10 @@ class Store:
             self.conn.execute("INSERT INTO meta VALUES('deleted_uids',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                               (json.dumps(sorted(gone)),))
         return len(rows)
+
+    def update_entry(self, signal_id: int, entry: float) -> None:
+        with self.lock, self.conn:
+            self.conn.execute("UPDATE signals SET entry=? WHERE id=?", (entry, signal_id))
 
     def set_params(self, signal_id: int, params: dict) -> None:
         with self.lock, self.conn:

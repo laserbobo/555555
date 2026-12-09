@@ -519,11 +519,11 @@ function renderPrelaunch(pl) {
 
 function renderScoreCompare(rows) {
   const t = $("#scorecmp");
-  $("#sc-hint").textContent = "全部市場合計、每筆倉位 " + posU() + " U、已扣成本。分數組：只拿那個分數區間的訊號；1H 確認版：訊號收盤後下一根 1H 收盤要順向才進場（進場價改成那根 1H 收盤）。回測沒有歷史資金費率、持倉量、多空比，這三項只在即時訊號計分。比「現行」好才值得改。";
+  $("#sc-hint").textContent = "全部市場合計、每筆倉位 " + posU() + " U、已扣成本。粗體＝目前實際上線的規則（超級趨勢：1H 確認＋分數≥90；F：1H 確認＋分數≥85；其他：全部訊號）。4H 分數：訊號收盤當下算（沒有 1H 確認，最高 89）；1H 確認版：下一根 1H 收盤要順向才進場，進場價改成那根 1H 收盤。回測沒有歷史資金費率、持倉量、多空比，這三項只在即時訊號計分，所以即時可能比回測更嚴。";
   if (!rows || !rows.length) { t.innerHTML = '<tbody><tr><td class="mut">這次回測沒有評分對照（請再按一次「執行回測」）。</td></tr></tbody>'; return; }
   t.innerHTML = "<thead><tr><th>策略・版本</th><th>筆數</th><th>勝率</th><th>平均每筆</th><th>合計</th></tr></thead><tbody>" +
     rows.map((r) => `<tr><td colspan="5" class="sm"><b>${esc(r.strategy_name)}</b></td></tr>` +
-      Object.entries(r.groups).map(([k, v]) => `<tr${k.startsWith("現行") ? ' style="font-weight:600"' : ""}><td>${esc(k)}</td><td>${v.n}</td><td>${pct(v.win_rate)}</td><td class="${cls(v.avg)}">${uR(v.avg)}</td><td class="${cls(v.total)}">${v.n ? uR(v.total) : "—"}</td></tr>`).join("")).join("") + "</tbody>";
+      Object.entries(r.groups).map(([k, v]) => `<tr${k === (r.live_group || "現行（全部）") ? ' style="font-weight:600"' : ""}><td>${esc(k)}</td><td>${v.n}</td><td>${pct(v.win_rate)}</td><td class="${cls(v.avg)}">${uR(v.avg)}</td><td class="${cls(v.total)}">${v.n ? uR(v.total) : "—"}</td></tr>`).join("")).join("") + "</tbody>";
 }
 
 function usd(x) { return x === null || x === undefined ? "—" : x >= 1e9 ? "$" + (x / 1e9).toFixed(2) + "B" : "$" + (x / 1e6).toFixed(0) + "M"; }

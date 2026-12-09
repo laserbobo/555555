@@ -113,3 +113,15 @@ def test_wb_score_and_1h_confirm_on_aligned_data():
     tr = simulate("supertrend", c4, "4h", Settings(), market_key="ETH", btc_close={}, h1=h1)
     assert tr and all(t["score"] is not None for t in tr)
     assert any(t["confirm"] and t["confirm"].get("net_r") is not None for t in tr)
+    # 4H 分數不含 1H 確認（不偷看未來）→ 最高 89；確認後的分數另存
+    assert all(t["score"] <= 89 for t in tr)
+    assert any(t["confirm"] and t["confirm"].get("score") is not None for t in tr)
+    from app.backtest import score_compare
+    rows = score_compare({("supertrend", "4h"): tr})
+    st = [r for r in rows if r["strategy"] == "supertrend"][0]
+    assert st["live_group"] == "1H 確認＋分數≥90" and "1H 確認＋分數≥85" in st["groups"]
+
+
+def test_wb_gates_config():
+    from app.strategies import WB_GATES
+    assert WB_GATES == {"supertrend": 90, "model_f": 85}

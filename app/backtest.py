@@ -39,7 +39,7 @@ MIN_OOS = 15          # 單一市場
 # 報告對應的程式版本：策略、評分或驗證規則改了就升，主機會自動重跑驗證
 # 規則（策略、評分、驗證、模型版本）改了就手動升版；策略名單「新增」由 report_ok() 自動判斷（缺策略＝要重跑），
 # 「移除」策略不影響其他策略的結果，所以舊執行照樣有效。
-CODE_VERSION = "bt-2026-12-09k-score"
+CODE_VERSION = "bt-2026-12-09l-scoregate"
 
 
 USER_MIN_N = 30
@@ -180,9 +180,14 @@ def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
         sc, conf = None, None
         if h1 is not None and tf == "4h":
             k = bisect.bisect_left(h1_ts, bar_close)
-            after = h1[k: k + 1]
-            sc = score_signal(candles[: s.bar_index + 1], s.direction, market_key, btc_close, after, h1[max(0, k - 200): k])
+            before = h1[max(0, k - 200): k]
+            # 4H 收盤當下的分數（不含 1H 確認，避免偷看未來）
+            sc = score_signal(candles[: s.bar_index + 1], s.direction, market_key, btc_close, None, before)
             conf = confirm_1h_trade(s, h1, k, candles, idx_of, flags, settings)
+            if conf and not conf.get("skip"):
+                # 1H 收盤後的完整分數（含確認）→ 對應即時的「1H 確認＋分數門檻」，進場價＝1H 收盤
+                sc2 = score_signal(candles[: s.bar_index + 1], s.direction, market_key, btc_close, h1[k: k + 1], before)
+                conf["score"] = sc2.get("score") if sc2 else None
         trades.append({"bar_close_ts": bar_close, "direction": s.direction, "status": "CLOSED",
                        "score": sc.get("score") if sc else None, "confirm": conf,
                        "grade": g["grade"], "grade_v1": g["grade_v1"], "grade_v2": g["grade_v2"],
@@ -487,22 +492,28 @@ def _grp(ts: list[dict]) -> dict:
 
 
 def score_compare(pooled: dict) -> list[dict]:
-    """R010 評分與 1H 確認的回測對照（只回測）：現行（全部訊號）vs 分數 90+／85–89／<85 vs 1H 確認版。"""
+    """R010 評分與 1H 確認的回測對照：現行（全部訊號）vs 4H 收盤分數分組 vs 1H 確認版 vs 1H 確認＋分數門檻。
+    4H 分數不含 1H 確認（最高 89）；「1H 確認＋分數」用 1H 收盤後的分數、進場價＝1H 收盤（與即時門檻相同）。
+    資金費率、OI、多空比沒有歷史資料，回測分數不含這幾項（即時有）。"""
     out = []
     for strategy, tf in BACKTEST_PLAN:
         ts = [t for t in pooled.get((strategy, tf), []) if t.get("net_r") is not None]
         if not ts or tf != "4h":
             continue
-        conf = [{"net_r": t["confirm"]["net_r"], "risk_pct": t["confirm"]["risk_pct"]}
+        conf = [{"net_r": t["confirm"]["net_r"], "risk_pct": t["confirm"]["risk_pct"], "score": t["confirm"].get("score")}
                 for t in ts if t.get("confirm") and not t["confirm"].get("skip") and t["confirm"].get("net_r") is not None]
+        cs = [c for c in conf if c.get("score") is not None]
         sc = [t for t in ts if t.get("score") is not None]
-        out.append({"strategy": strategy, "strategy_name": STRATEGY_NAMES[strategy], "groups": {
+        from app.strategies import WB_GATES
+        gate = WB_GATES.get(strategy)
+        live = f"1H 確認＋分數≥{gate}" if gate else "現行（全部）"
+        out.append({"strategy": strategy, "strategy_name": STRATEGY_NAMES[strategy], "live_group": live, "groups": {
             "現行（全部）": _grp(ts),
-            "分數 90+": _grp([t for t in sc if t["score"] >= 90]),
-            "分數 85–89": _grp([t for t in sc if 85 <= t["score"] < 90]),
-            "分數 <85": _grp([t for t in sc if t["score"] < 85]),
-            "分數 ≥85": _grp([t for t in sc if t["score"] >= 85]),
+            "4H 分數 ≥85": _grp([t for t in sc if t["score"] >= 85]),
+            "4H 分數 <85": _grp([t for t in sc if t["score"] < 85]),
             "1H 確認版": _grp(conf),
+            "1H 確認＋分數≥85": _grp([c for c in cs if c["score"] >= 85]),
+            "1H 確認＋分數≥90": _grp([c for c in cs if c["score"] >= 90]),
         }})
     return out
 

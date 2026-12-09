@@ -14,7 +14,7 @@ from app.sources.base import TF_SECONDS, Source, SourceError
 from app.flows import COOLDOWN_SEC, detect_events
 from app.state import LIVE_GATES, MAX_STOP_PCT, grade_in, grade_signal, market_state
 from app.store import Store
-from app.strategies import EXIT_FLAGS, LIVE_1H, STRATEGIES, Signal
+from app.strategies import EXIT_FLAGS, LIVE_1H, STRATEGIES, WB_GATES, Signal
 
 log = logging.getLogger("engine")
 
@@ -101,6 +101,10 @@ class Engine:
             errors.append(f"{source} 報價：{e}")
         if len(bars) >= MIN_BARS:
             self._process(market, source, bars, now, live_since, allow_live=not stale)
+        try:
+            await self._wb_confirm(market, source, bars, now)
+        except Exception:  # noqa: BLE001
+            log.exception("wb confirm %s", market.key)
         # 1 小時策略（ADX＋隨機 RSI）：只跑固定與自選市場（雷達幣不跑，省流量與記憶體）
         if LIVE_1H and market.kind != "radar":
             try:
@@ -174,7 +178,7 @@ class Engine:
         index = {c.ts: i for i, c in enumerate(bars)}
         for strat, detect in (strategies or STRATEGIES).items():
             flags = EXIT_FLAGS[strat](bars) if strat in EXIT_FLAGS else None
-            existing = self.store.signals(market=market.key, strategy=strat)
+            existing = self.store.signals(market=market.key, strategy=strat, include_hidden=True)
             # 新加入的市場或策略：從第一次掃描起才算「即時」，之前的歷史一律當回測（不產生大量遲到訊號）
             since_key = f"since:{market.key}:{strat}"
             default = live_since if existing else now - LATE_GRACE_SEC
@@ -213,6 +217,12 @@ class Engine:
                     wb = self._wb_score(market, bars[: sig.bar_index + 1], sig.direction, tf)
                     sig.params = {**sig.params, **g, "wb": wb, "paper": paper, "paper_reason": why, "trial": trial, "radar_paper": radar_paper,
                                   "checks": checks, "score": score, "confidence": conf}
+                    gate = WB_GATES.get(strat)
+                    if gate is not None:
+                        # 使用者 2026-12-09：這個策略要等下一根 1H 收盤、評分 ≥ gate 才通知與開模擬單；在那之前不顯示
+                        sig.params.update({"wb_gate": gate, "wb_pending": True, "wb_pass": False,
+                                           "paper_if_pass": paper, "paper": False,
+                                           "paper_reason": f"等下一根 1H 收盤確認、評分 ≥ {gate}"})
                     sig.reasons = sig.reasons + [f"分級：{g['grade']} 級（{g['trend']}；{g['location']}）"]
                 row = self._row(market, source, sig, bar_close, now, mode, uid, tf)
                 new_id = self.store.insert_signal(row)
@@ -222,9 +232,9 @@ class Engine:
                 existing.append(stored)  # type: ignore[arg-type]
                 self._grade(stored, bars, index, now, flags, tf_sec)  # type: ignore[arg-type]
                 existing[-1] = self.store.signal(new_id)  # type: ignore[assignment]
-                if mode == "live" and self.notifier is not None:
+                if mode == "live" and self.notifier is not None and not (sig.params or {}).get("wb_gate"):
                     self.notifier(self.store.signal(new_id), {"market": market})  # type: ignore[arg-type]
-            for e in self.store.signals(market=market.key, strategy=strat, status="OPEN"):
+            for e in self.store.signals(market=market.key, strategy=strat, status="OPEN", include_hidden=True):
                 if e["source"] == source and e["tf"] == tf:
                     self._grade(e, bars, index, now, flags, tf_sec)
 
@@ -244,6 +254,55 @@ class Engine:
         except Exception:  # noqa: BLE001
             log.exception("wb score %s", market.key)
             return None
+
+    async def _wb_confirm(self, market: Market, source: str, bars: list[Candle], now: int) -> None:
+        """等待中的評分門檻訊號：訊號收盤後第一根 1H 收完，就用那根算 1H 確認與完整評分（含資金費率、持倉量、多空比）。
+        通過 → 進場價改為那根 1H 收盤（之後才知道結果，避免偷看）、通知並依規則開模擬單；沒過 → 不顯示、不開單。"""
+        pend = [x for x in self.store.signals(market=market.key, include_hidden=True)
+                if (x.get("params") or {}).get("wb_pending") and now >= x["bar_close_ts"] + 3600 + 30]
+        if not pend:
+            return
+        s1, c1, _ = await self._fetch(market, "1h", 400)
+        if not s1:
+            return
+        h1 = closed_only(c1, 3600, now)
+        idx = {c.ts: i for i, c in enumerate(bars)}
+        for x in pend:
+            p = dict(x.get("params") or {})
+            k = next((i for i, c in enumerate(h1) if c.ts == x["bar_close_ts"]), None)
+            if k is None:
+                if now - x["bar_close_ts"] > 3 * 3600:   # 拿不到那根 1H → 放棄
+                    p.update({"wb_pending": False, "wb_pass": False, "paper_reason": "觀察：抓不到確認用的 1H K 線"})
+                    self.store.set_params(x["id"], p)
+                continue
+            bi = idx.get(x["bar_ts"])
+            if bi is None:
+                continue
+            from app.score import score_signal
+            btc = {c.ts: c.close for c in self.store.load_candles(self._src_of("BTC"), "BTC", "4h", 600)} \
+                if market.key != "BTC" else {c.ts: c.close for c in bars[-600:]}
+            fl = (self.store.market_status().get(market.key) or {}).get("flow") or {}
+            upto = bars[: bi + 1]
+            flow = {"funding_rate": fl.get("funding_last"), "oi_change_24h_pct": fl.get("oi_24h"),
+                    "price_change_24h_pct": (upto[-1].close / upto[-7].close - 1) if len(upto) > 7 else None,
+                    "ls_ratio": fl.get("retail_ls")}
+            wb = score_signal(upto, x["direction"], market.key, btc, h1[k: k + 1], h1[max(0, k - 200): k], flow)
+            ok = wb.get("score") is not None and wb["score"] >= p.get("wb_gate", 90) and wb.get("confirm_1h") is True
+            p.update({"wb": wb, "wb_pending": False, "wb_pass": ok})
+            if ok:
+                entry = h1[k].close
+                sgn = 1 if x["direction"] == "LONG" else -1
+                if (x["stop"] - entry) * sgn >= 0 or (x["tp1"] - entry) * sgn <= 0:
+                    p.update({"wb_pass": False, "paper_reason": "觀察：1H 確認時價格已越過止損或 TP1"})
+                else:
+                    self.store.update_entry(x["id"], entry)
+                    p.update({"paper": bool(p.get("paper_if_pass")),
+                              "paper_reason": f"評分 {wb['score']} ≥ {p.get('wb_gate')}，1H 收盤確認；進場價改為 1H 收盤"})
+            else:
+                p["paper_reason"] = f"觀察：評分 {wb.get('score')}（未達 {p.get('wb_gate')} 或 1H 未確認）"
+            self.store.set_params(x["id"], p)
+            if ok and self.notifier is not None and p.get("wb_pass"):
+                self.notifier(self.store.signal(x["id"]), {"market": market})  # type: ignore[arg-type]
 
     def _src_of(self, key: str) -> str:
         st = self.store.market_status().get(key) or {}

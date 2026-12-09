@@ -417,3 +417,5 @@ BACKTEST_PLAN[:] = [(k, tf) for k, tf in BACKTEST_PLAN if k not in RETIRED and (
 ACTIVE_NAMES = {k: v for k, v in STRATEGY_NAMES.items() if k not in RETIRED}
 # 使用者 2026-12-09：這四個策略都開模擬單（不論回測是否通過；驗證結果仍照實標示）
 PAPER_STRATEGIES = {"vegas_vol", "supertrend", "model_f", "macd_div"}
+# 使用者 2026-12-09：評分門檻（R010 加密版）。這些策略要等 1H 收盤確認、分數 ≥ 門檻才通知與開模擬單
+WB_GATES = {"supertrend": 90, "model_f": 85}  # 90 分本身就要 1H 確認；F 另外明確要求 1H 確認
