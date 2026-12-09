@@ -85,13 +85,13 @@ function renderSummary(data) {
   const ov = state.overview;
   const pr = ov.paper_rule || {};
   $("#perf-title").textContent = "即時模擬單績效（上線後自動開的模擬單，非真實下單）";
-  $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：${pr.require_validated ? "策略在已完成的回測中「通過」、" : ""}${pr.any_grade ? "不限四道門等級" : "等級 " + (pr.grades || []).join("、")}、止損 ≤ 10%${pr.radar ? "（雷達小幣的模擬單另計，見下方）" : "、不是雷達自動加入的幣"}。不符合的標「不開模擬單」（目前 ${data.watch_count || 0} 筆），不算進損益。回測結果在下方「回測與驗證」。`;
+  $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：${(ov.paper_strategies || []).length ? "策略為使用者採用的 " + ov.paper_strategies.map((k) => ov.strategies[k] || k).join("、") + "、" : ""}${pr.any_grade ? "不限四道門等級" : "等級 " + (pr.grades || []).join("、")}、止損 ≤ 10%${pr.radar ? "（雷達小幣的模擬單另計，見下方）" : "、不是雷達自動加入的幣"}。不符合的標「不開模擬單」（目前 ${data.watch_count || 0} 筆），不算進損益。回測結果在下方「回測與驗證」。`;
   renderTrial(data.trial || {}, data.radar_paper);
   const show = data.available && (s.closed > 0 || s.open > 0);
   $("#perf-body").hidden = !show;
   $("#perf-empty").hidden = show;
   if (!show) {
-    $("#perf-empty").textContent = "還沒有符合規則的模擬單，所以沒有績效數字。通過回測的策略出現新訊號（止損 ≤ 10%）後才會開單。";
+    $("#perf-empty").textContent = "還沒有符合規則的模擬單，所以沒有績效數字。採用的策略出現新訊號（止損 ≤ 10%）後就會開單。";
     renderRecent(data.recent);
     return;
   }
@@ -214,8 +214,11 @@ function planText(x) {
   return `進場 ${num(x.entry)}・SL ${num(x.stop)}（${pctFrom(x.entry, x.stop)}）・` +
     targets(x).map(([k, v]) => `${k} ${num(v)}（${pctFrom(x.entry, v)}）`).join("・");
 }
-function evidenceTag(v) {
-  return v === "通過" ? '<span class="tag tp2">驗證通過</span>' : '<span class="tag to">可觀察</span>';
+function adopted(k) { return ((state.overview && state.overview.paper_strategies) || []).includes(k); }
+function evidenceTag(v, k) {
+  if (v === "通過") return '<span class="tag tp2">驗證通過</span>';
+  if (adopted(k)) return '<span class="tag tp2" title="嚴格滾動檢驗未通過，但全期合計獲利，使用者採用">採用</span>';
+  return '<span class="tag to">可觀察</span>';
 }
 const GRADE_WORD = { A: "A", B: "B", B1: "B1・順勢未到位", B2: "B2・到位逆勢", C: "C", "空間不足": "空間不足" };
 function gradeTag(g, x) {
@@ -460,7 +463,7 @@ function renderValidation(rep, all, curve) {
       const open = (state.btOpen || new Set()).has(x.strategy);
       const exp = (state.overview.experimental || []).includes(x.strategy) ? ' <span class="tag to">實驗・只回測</span>' : "";
       return `<tr data-row="${i}" data-k="${x.strategy}"><td>${open ? "▾" : "▸"} ${esc(x.strategy_name)}${exp} <span class="sm mut">${x.tf.toUpperCase()}</span></td><td>${v.closed ?? 0}</td><td>${pct(v.win_rate)}</td>
-        <td class="${cls(v.avg_r)}">${uR(v.avg_r)}</td><td class="${cls(v.total_r)}"><b>${uR(v.total_r)}</b></td><td>${vt(x.verdict)}</td></tr>
+        <td class="${cls(v.avg_r)}">${uR(v.avg_r)}</td><td class="${cls(v.total_r)}"><b>${uR(v.total_r)}</b></td><td>${vt(x.verdict)}${x.verdict !== "通過" && adopted(x.strategy) ? ' <span class="tag tp2" title="合計獲利，使用者採用：照樣通知與開模擬單">採用</span>' : ""}</td></tr>
         <tr class="sub" data-detail="${i}" ${open ? "" : "hidden"}><td colspan="6" class="sm">${why(x.detail)}${g}${sl}${mk}</td></tr>`;
     }).join("") + "</tbody>";
   $("#validation").querySelectorAll("tr[data-row]").forEach((tr) => tr.onclick = () => {
@@ -603,7 +606,7 @@ function renderFeed() {
   $("#feed-list").innerHTML = (hidden ? `<p class="sm" style="padding:6px 12px">已依通知設定隱藏 ${hidden} 則（資金異動請看「資金異動」區或小幣雷達）</p>` : "") + (shown.length ? shown.map((x) => {
     const dir = x.direction === "LONG" ? "pos" : "neg";
     const tags = x.type === "signal"
-      ? `${evidenceTag(x.verdict)}<span class="tag">${esc((x.tf || "").toUpperCase())}</span>${x.late ? '<span class="tag late">遲到</span>' : ""}${gradeTag(x.grade, x)}${confTag(x)}${paperTag(x)}`
+      ? `${evidenceTag(x.verdict, x.strategy)}<span class="tag">${esc((x.tf || "").toUpperCase())}</span>${x.late ? '<span class="tag late">遲到</span>' : ""}${gradeTag(x.grade, x)}${confTag(x)}${paperTag(x)}`
       : (x.chased ? '<span class="tag to">已大幅移動</span>' : '<span class="tag open">資金異動</span>');
     const body = x.type === "signal" ? `${planText(x)}${x.status === "CLOSED" ? "・結果 " + money(x.net_r) : ""}` : esc(x.detail || "");
     return `<div class="fi ${x.ts > seen ? "new" : ""}" ${x.type === "signal" ? `data-id="${x.id}"` : ""}>

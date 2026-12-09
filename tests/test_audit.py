@@ -81,12 +81,12 @@ def test_known_strategy_on_trending_series():
 
 def test_retired_strategies_removed_everywhere():
     from app.strategies import BACKTEST_PLAN, EXPERIMENTAL, RETIRED, STRATEGIES, ACTIVE_NAMES
-    assert RETIRED == {"vegas", "model_e", "model_a", "model_b", "model_c"}
+    assert RETIRED == {"vegas", "model_e", "model_a", "model_b", "model_c", "adx_stochrsi", "model_d"}
     assert not RETIRED & set(STRATEGIES) and not RETIRED & {k for k, _ in BACKTEST_PLAN} and not RETIRED & set(ACTIVE_NAMES)
     from app.strategies import LIVE_1H
     assert not EXPERIMENTAL
-    assert set(STRATEGIES) == {"vegas_vol", "supertrend", "model_d", "model_f", "macd_div"}
-    assert set(LIVE_1H) == {"adx_stochrsi"}
+    assert set(STRATEGIES) == {"vegas_vol", "supertrend", "model_f", "macd_div"}
+    assert not LIVE_1H
 
 
 def test_verdict_detail_names_failed_criterion():
@@ -150,10 +150,10 @@ def test_no_trial_group_d_follows_normal_rule(tmp_path):
     st.set_meta("backtest_report", _j.dumps(rep))
     e = Engine(Settings(data_dir=str(tmp_path)), st, {})
     btc = MARKET_BY_KEY["BTC"]
-    assert e._paper_rule(btc, "model_d", "A")[0] is False        # 樣本不足 → 觀察（沒有試驗組了）
+    assert e._paper_rule(btc, "model_x", "A")[0] is False        # 名單外、未驗證 → 觀察
     assert e._paper_rule(btc, "model_f", "C") == (True, "符合規則，開模擬單")   # 不看等級
     assert e._paper_rule(btc, "model_f", "A", SimpleNamespace(entry=100.0, stop=116.0))[0] is False  # 止損 > 10%
-    assert e._paper_rule(btc, "vegas_vol", "A")[0] is False      # 未通過不開
+    assert e._paper_rule(btc, "vegas_vol", "A")[0] is True       # 使用者指定的四個策略：未通過也開
 
 
 def test_delete_signals_blocks_reinsert(tmp_path):
@@ -181,7 +181,7 @@ def test_report_ok_requires_all_plan_strategies():
     assert not report_ok({**full, "code_version": "old"})
 
 
-def test_engine_1h_strategy_runs_live(tmp_path):
+def test_engine_runs_4h_only_after_adx_removed(tmp_path):
     import asyncio
     from app.config import Settings
     from app.engine import Engine
@@ -191,5 +191,4 @@ def test_engine_1h_strategy_runs_live(tmp_path):
     e = Engine(Settings(data_dir=str(tmp_path), sources=("demo",), demo_mode=True), st, {"demo": DemoSource()})
     asyncio.run(e.scan_all())
     tfs = {(s["strategy"], s["tf"]) for s in st.signals()}
-    assert ("adx_stochrsi", "1h") in tfs
-    assert all(tf == "4h" for k, tf in tfs if k != "adx_stochrsi")
+    assert tfs and all(tf == "4h" for k, tf in tfs)

@@ -267,7 +267,9 @@ class Engine:
         from app.backtest import strategy_verdicts
         v = strategy_verdicts(self.store).get(strat, "尚未驗證")
         trial = strat in self.s.paper_trial and v == "樣本不足"
-        if self.s.paper_require_validated and v != "通過" and not trial:
+        from app.strategies import PAPER_STRATEGIES
+        forced = strat in PAPER_STRATEGIES
+        if self.s.paper_require_validated and v != "通過" and not trial and not forced:
             return False, f"觀察：策略驗證{v}"
         if sig is not None and sig.entry and abs(sig.entry - sig.stop) / sig.entry * 100 > MAX_STOP_PCT:
             # 使用者 2026-12-09：不管什麼幣，止損超過 10% 一律不通知、不開模擬單（不硬縮止損）
@@ -280,9 +282,11 @@ class Engine:
             if trial:
                 return False, "觀察：試驗組策略不在雷達小幣開單"
             # 使用者 2026-12-09：雷達小幣策略通過也開，但損益另計（不混進主績效）
-            return True, "雷達小幣：策略通過，開模擬單（損益另計）"
+            return True, f"雷達小幣：開模擬單（損益另計；策略驗證：{v}）"
         if trial:
             return True, "試驗組・樣本不足：使用者指定開模擬單，損益另計、不通知"
+        if v != "通過":
+            return True, f"使用者指定開模擬單（策略驗證：{v}）"
         return True, "符合規則，開模擬單"
 
     @staticmethod

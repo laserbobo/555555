@@ -405,12 +405,15 @@ BACKTEST_PLAN += [(k, "4h") for k in MODELS]
 # 程式碼保留在原處；結果與原因記在 docs/knowledge/references/
 #   vegas（2026-12-09 滾動檢驗未通過，且是 Vegas＋量能出場的子集）、model_e（10 筆、虧損）
 #   model_a／b／c（2026-12-09 長歷史滾動檢驗再次未通過，永久淘汰）
-RETIRED = {"vegas", "model_e", "model_a", "model_b", "model_c"}
+#   adx_stochrsi、model_d（2026-12-09 使用者只留 Vegas＋量能、超級趨勢、F、MACD 四個）
+RETIRED = {"vegas", "model_e", "model_a", "model_b", "model_c", "adx_stochrsi", "model_d"}
 # 實驗（只回測）：目前沒有
 EXPERIMENTAL: set = set()
 for _k in RETIRED | EXPERIMENTAL:
     STRATEGIES.pop(_k, None)
 # 1 小時即時策略（使用者 2026-12-09 要求所有剩下的策略都即時通知）
-LIVE_1H = {"adx_stochrsi": detect_adx_stochrsi}
+LIVE_1H: dict = {}   # ADX＋隨機 RSI（1H）已於 2026-12-09 移除
 BACKTEST_PLAN[:] = [(k, tf) for k, tf in BACKTEST_PLAN if k not in RETIRED and (k, tf) != ("macd_div", "1d")]
 ACTIVE_NAMES = {k: v for k, v in STRATEGY_NAMES.items() if k not in RETIRED}
+# 使用者 2026-12-09：這四個策略都開模擬單（不論回測是否通過；驗證結果仍照實標示）
+PAPER_STRATEGIES = {"vegas_vol", "supertrend", "model_f", "macd_div"}

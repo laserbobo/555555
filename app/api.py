@@ -30,7 +30,7 @@ from app.sources.bybit import BybitSource
 from app.sources.demo import DemoSource
 from app.sources.okx import OkxSource
 from app.store import Store
-from app.strategies import ACTIVE_NAMES, EXPERIMENTAL, LIVE_1H, RETIRED, STRATEGIES, STRATEGY_NAMES
+from app.strategies import ACTIVE_NAMES, EXPERIMENTAL, LIVE_1H, PAPER_STRATEGIES, RETIRED, STRATEGIES, STRATEGY_NAMES
 
 log = logging.getLogger("api")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
@@ -231,6 +231,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             "experimental": sorted(EXPERIMENTAL),
             "gates_live": LIVE_GATES,
             "live_strategies": list(STRATEGIES) + list(LIVE_1H),
+            "paper_strategies": sorted(PAPER_STRATEGIES),
             "validation": _validation(store),
             "markets": [{"key": m.key, "name": m.name, "group": m.group, "note": m.note, "kind": m.kind,
                          "status": status.get(m.key)} for m in MARKETS],
