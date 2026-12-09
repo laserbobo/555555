@@ -429,6 +429,17 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                     if t["oos"]:
                         mk.setdefault(t["market"], []).append(t["net_r"])
                 x["oos_markets"] = {k: {"n": len(v), "avg": sum(v) / len(v)} for k, v in sorted(mk.items())}
+                # 止損幅度（進場到 SL 的 %）：這次回測實際訊號的中位數，整體與各市場
+                def _med(v):
+                    v = sorted(v)
+                    return round(v[len(v) // 2], 2) if v else None
+                rp = [t["risk_pct"] for t in ts if t.get("risk_pct")]
+                bym: dict = {}
+                for t in ts:
+                    if t.get("risk_pct"):
+                        bym.setdefault(t["market"], []).append(t["risk_pct"])
+                x["sl_pct"] = {"median": _med(rp), "p90": round(sorted(rp)[int(len(rp) * 0.9)], 2) if rp else None,
+                               "markets": {k: _med(v) for k, v in sorted(bym.items())}}
                 out["summary"].append(x)
             out["rows"] = []
             for r in rep["rows"]:

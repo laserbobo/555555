@@ -445,11 +445,13 @@ function renderValidation(rep, all, curve) {
       const v = by[x.strategy] || {};
       const g = x.grades ? `<div class="sm">四道門：${Object.keys(x.grades).map((k) => { const y = x.grades[k]; return `${esc(k)} ${y.all.closed} 筆・平均 <span class="${cls(y.all.avg_r)}">${uR(y.all.avg_r)}</span>`; }).join("　")}</div>` : "";
       const mk = x.oos_markets && Object.keys(x.oos_markets).length ? `<div class="sm mut">最近 30% 各市場（參考）：${Object.entries(x.oos_markets).map(([k, m]) => `${esc(k)} <span class="${cls(m.avg)}">${uR(m.avg)}</span>（${m.n}）`).join("・")}</div>` : "";
+      const sp = x.sl_pct;
+      const sl = sp && sp.median !== null ? `<div class="sm">止損幅度（進場到 SL）中位數 ${sp.median}%，九成在 ${sp.p90}% 以內；各市場：${Object.entries(sp.markets).map(([k, v]) => `${esc(k)} ${v}%`).join("・")}</div>` : "";
       const open = (state.btOpen || new Set()).has(x.strategy);
       const exp = (state.overview.experimental || []).includes(x.strategy) ? ' <span class="tag to">實驗・只回測</span>' : "";
       return `<tr data-row="${i}" data-k="${x.strategy}"><td>${open ? "▾" : "▸"} ${esc(x.strategy_name)}${exp} <span class="sm mut">${x.tf.toUpperCase()}</span></td><td>${v.closed ?? 0}</td><td>${pct(v.win_rate)}</td>
         <td class="${cls(v.avg_r)}">${uR(v.avg_r)}</td><td class="${cls(v.total_r)}"><b>${uR(v.total_r)}</b></td><td>${vt(x.verdict)}</td></tr>
-        <tr class="sub" data-detail="${i}" ${open ? "" : "hidden"}><td colspan="6" class="sm">${why(x.detail)}${g}${mk}</td></tr>`;
+        <tr class="sub" data-detail="${i}" ${open ? "" : "hidden"}><td colspan="6" class="sm">${why(x.detail)}${g}${sl}${mk}</td></tr>`;
     }).join("") + "</tbody>";
   $("#validation").querySelectorAll("tr[data-row]").forEach((tr) => tr.onclick = () => {
     const d = $(`#validation tr[data-detail="${tr.dataset.row}"]`); d.hidden = !d.hidden;
