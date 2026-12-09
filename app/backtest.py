@@ -24,7 +24,7 @@ from app.grading import grade
 from app.indicators import Candle, atr
 from app.markets import MARKETS, set_watchlist
 from app.state import grade_signal
-from app.metrics import TAIPEI, summarise
+from app.metrics import TAIPEI, as_ret, summarise
 from app.sources.base import TF_SECONDS, SourceError
 from app.store import Store
 from app.strategies import ALL_DETECTORS, BACKTEST_PLAN, EXIT_FLAGS, STRATEGY_NAMES
@@ -37,7 +37,7 @@ MIN_OOS = 15          # 單一市場
 # 報告對應的程式版本：策略、評分或驗證規則改了就升，主機會自動重跑驗證
 # 規則（策略、評分、驗證、模型版本）改了就手動升版；策略名單「新增」由 report_ok() 自動判斷（缺策略＝要重跑），
 # 「移除」策略不影響其他策略的結果，所以舊執行照樣有效。
-CODE_VERSION = "bt-2026-12-09i-tightstop"
+CODE_VERSION = "bt-2026-12-09j-fixedpos"
 
 
 USER_MIN_N = 30
@@ -450,7 +450,7 @@ def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
         mrows = [r for r in rows if r["strategy"] == strategy and r["tf"] == tf and "from" in r]
         wf = wf_detail(trades, min((r["from"] for r in mrows), default=0),
                        max((r["to"] for r in mrows), default=1), WF_MIN_TOTAL)
-        verdict = user_verdict(len(trades), sum(t.get("net_r") or 0 for t in trades))
+        verdict = user_verdict(len(trades), sum(as_ret(t).get("net_r") or 0 for t in trades))
         old = verdict_detail(ins, oos, MIN_OOS_POOLED)  # 舊的 70／30 檢驗，留作參考
         grades = {}
         from app.state import notify_level
@@ -605,6 +605,8 @@ def _append_history(store: Store, rep: dict) -> None:
         "markets": rep.get("markets", []), "costs": rep.get("costs"),
         "summary": [{"strategy": x["strategy"], "strategy_name": x["strategy_name"], "tf": x["tf"],
                      "verdict": x["verdict"], "n": x["in_sample"]["closed"] + x["out_of_sample"]["closed"],
+                     "total_ret": round(sum(as_ret(t).get("net_r") or 0 for t in rep.get("trades") or []
+                                            if t["strategy"] == x["strategy"] and t["tf"] == x["tf"]), 6),
                      "total_r": round((x["in_sample"]["total_r"] or 0) + (x["out_of_sample"]["total_r"] or 0), 3)}
                     for x in rep.get("summary", [])],
     })
@@ -694,4 +696,10 @@ def strategy_verdicts(store: Store) -> dict[str, str]:
     if not report_ok(rep):
         return {}
     main_tf = {k: ("1h" if k == "adx_stochrsi" else "4h") for k in STRATEGY_NAMES}
-    return {x["strategy"]: _sum_verdict(x) for x in rep.get("summary", []) if x["tf"] == main_tf.get(x["strategy"])}
+    out = {}
+    for x in rep.get("summary", []):
+        if x["tf"] != main_tf.get(x["strategy"]):
+            continue
+        ts = [as_ret(t) for t in rep.get("trades") or [] if t["strategy"] == x["strategy"] and t["tf"] == x["tf"]]
+        out[x["strategy"]] = user_verdict(len(ts), sum(t.get("net_r") or 0 for t in ts)) if ts else _sum_verdict(x)
+    return out

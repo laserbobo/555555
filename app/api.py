@@ -19,12 +19,12 @@ from app import __version__
 from app.alerts import DISCLAIMER, TelegramNotifier
 from app.config import Settings, load_settings
 from app.state import LIVE_GATES
-from app.backtest import _sum_verdict, user_verdict, CODE_VERSION, report_ok, MIN_OOS, MIN_OOS_POOLED, WF_MIN_TOTAL, diagnose, record_aborted, verdict_detail
+from app.backtest import user_verdict, wf_detail, CODE_VERSION, report_ok, MIN_OOS, MIN_OOS_POOLED, WF_MIN_TOTAL, diagnose, record_aborted, verdict_detail
 from app.engine import Engine
 from app.flows import fetch_flow
 from app import radar
 from app.markets import MARKET_BY_KEY, MARKETS, set_watchlist
-from app.metrics import summarise
+from app.metrics import as_ret, ret_factor, summarise
 from app.sources.binance import BinanceSource
 from app.sources.bybit import BybitSource
 from app.sources.demo import DemoSource
@@ -221,7 +221,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             "costs": settings.costs.snapshot(),
             "alerts": bool(settings.alerts_enabled and settings.telegram_bot_token),
             "channels": _channels(settings),
-            "account": {"usdt": settings.account_usdt, "risk_pct": settings.risk_pct},
+            "account": {"position_u": settings.position_u},
             "paper_rule": {"grades": [] if settings.paper_any_grade else list(settings.paper_grades), "any_grade": settings.paper_any_grade, "require_validated": settings.paper_require_validated,
                            "radar": settings.paper_radar, "trial": list(settings.paper_trial)},
             "paper_since": int(store.get_meta("paper_since") or 0),
@@ -250,7 +250,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                 return {"mode": mode, "market": market, "available": False, "summary": summarise([]),
                         "by_strategy": {}, "recent": [], "late_count": 0}
             main_tf = {k: ("1h" if k == "adx_stochrsi" else "4h") for k in STRATEGY_NAMES}
-            trades = [dict(t, status="CLOSED") for t in rep["trades"] if t["strategy"] not in RETIRED
+            trades = [as_ret(dict(t, status="CLOSED")) for t in rep["trades"] if t["strategy"] not in RETIRED
                       and t["tf"] == main_tf.get(t["strategy"]) and (not market or t["market"] == market)
                       and (not strategy or t["strategy"] == strategy)]
             keys = [x["strategy"] for x in rep["summary"] if x["strategy"] not in RETIRED]
@@ -260,8 +260,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             return {"mode": mode, "market": market, "available": True, "run_id": rep.get("run_id"),
                     "summary": summarise(trades), "by_strategy": per, "recent": [], "late_count": 0}
         since = int(store.get_meta("paper_since") or 0)
-        sigs = store.signals(market=market, strategy=strategy, mode="live") + \
-            store.signals(market=market, strategy=strategy, mode="late")
+        sigs = [as_ret(x) for x in store.signals(market=market, strategy=strategy, mode="live") +
+                store.signals(market=market, strategy=strategy, mode="late")]
         opened = [x for x in sigs if x["detected_at"] >= since and (x.get("params") or {}).get("paper")]
         paper = [x for x in opened if not (x.get("params") or {}).get("trial") and not (x.get("params") or {}).get("radar_paper")]
         radar_sigs = [x for x in opened if (x.get("params") or {}).get("radar_paper")]
@@ -319,10 +319,12 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             if fr is not None and sg["tp1_hit"] and sg["exit_plan"] != "full_at_tp1":
                 tp1_r = sgn * (sg["tp1"] - sg["entry"]) / risk
                 fr = 0.5 * tp1_r + 0.5 * fr  # 已在 TP1 出一半
+            if fr is not None:
+                fr = fr * ret_factor(sg)   # R → 占倉位的報酬率
             m = MARKET_BY_KEY.get(sg["market"])
-            out.append({**_brief(sg), "market_name": m.name if m else sg["market"],
+            out.append({**_brief(as_ret(sg)), "market_name": m.name if m else sg["market"],
                         "strategy_name": STRATEGY_NAMES.get(sg["strategy"], sg["strategy"]),
-                        "price": price, "float_r": round(fr, 2) if fr is not None else None,
+                        "price": price, "float_r": round(fr, 6) if fr is not None else None,
                         "tp2": sg["tp2"], "tp3": sg["tp3"], "detected_at": sg["detected_at"]})
         out.sort(key=lambda x: x["detected_at"], reverse=True)
         return {"positions": out}
@@ -355,7 +357,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                           "tp2": sg["tp2"], "tp3": sg["tp3"],
                           "location": (sg.get("params") or {}).get("location"),
                           "entry": sg["entry"], "stop": sg["stop"], "tp1": sg["tp1"],
-                          "status": sg["status"], "net_r": sg["net_r"]})
+                          "status": sg["status"], "net_r": as_ret(sg)["net_r"]})
         for f in store.flows(limit=limit):
             items.append({"type": "flow", "id": f["id"], "ts": f["ts"], "market": f["market"],
                           "market_name": (f["market"][len(radar.PREFIX):] + "（雷達）") if f["market"].startswith(radar.PREFIX)
@@ -407,7 +409,10 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     def backtest_runs() -> dict:
         runs = json.loads(store.get_meta("backtest_runs") or "[]")
         for r in runs:
-            r["summary"] = [dict(x, verdict=user_verdict(x.get("n", 0), x.get("total_r"))) for x in r.get("summary", []) if x["strategy"] not in RETIRED]
+            # 固定倉位後只認 total_ret（占倉位報酬率合計）；舊紀錄沒有就不顯示金額
+            r["summary"] = [dict(x, total_r=x.get("total_ret"),
+                                 verdict=user_verdict(x.get("n", 0), x.get("total_ret")) if "total_ret" in x else x.get("verdict"))
+                            for x in r.get("summary", []) if x["strategy"] not in RETIRED]
             r["current"] = r["code_version"] == CODE_VERSION and r.get("status", "完成") == "完成"
         return {"runs": list(reversed(runs))}
 
@@ -436,9 +441,12 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             for x in rep["summary"]:
                 if x["strategy"] in RETIRED:
                     continue
-                ts = [t for t in trades if t["strategy"] == x["strategy"] and t["tf"] == x["tf"]]
-                x = dict(x, verdict=_sum_verdict(x), strict_verdict=x.get("strict_verdict") or (x.get("wf") or {}).get("verdict"),
-                         detail=x.get("wf") or verdict_detail([t for t in ts if not t["oos"]], [t for t in ts if t["oos"]], MIN_OOS_POOLED))
+                ts = [as_ret(t) for t in trades if t["strategy"] == x["strategy"] and t["tf"] == x["tf"]]
+                wf = wf_detail(ts, min((t["bar_close_ts"] for t in ts), default=0),
+                               max((t["bar_close_ts"] for t in ts), default=1), WF_MIN_TOTAL)
+                x = dict(x, verdict=user_verdict(len(ts), sum(t.get("net_r") or 0 for t in ts)),
+                         strict_verdict=wf["verdict"], detail=wf)
+                x.pop("grades", None)
                 # 各市場一致性：每個市場後 30% 的平均是賺是賠（參考用，不在通過標準內）
                 mk = {}
                 for t in ts:
@@ -461,9 +469,9 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             for r in rep["rows"]:
                 if r["strategy"] in RETIRED:
                     continue
-                ts = [t for t in trades if t["strategy"] == r["strategy"] and t["tf"] == r["tf"] and t["market"] == r["market"]]
+                ts = [as_ret(t) for t in trades if t["strategy"] == r["strategy"] and t["tf"] == r["tf"] and t["market"] == r["market"]]
                 if "in_sample" in r:
-                    r = dict(r, detail=r.get("wf") or verdict_detail([t for t in ts if not t["oos"]], [t for t in ts if t["oos"]], MIN_OOS))
+                    r = dict(r, detail=verdict_detail([t for t in ts if not t["oos"]], [t for t in ts if t["oos"]], MIN_OOS))
                 out["rows"].append(r)
             rep = out
         return {"report": rep}
@@ -479,7 +487,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         if idx is not None:
             end = idx + 1 + max(s["bars_held"], 0) + 5
             window = [c.__dict__ for c in bars[max(0, idx - 40): end]]
-        return {**s, "strategy_name": STRATEGY_NAMES.get(s["strategy"], s["strategy"]),
+        return {**as_ret(s), "strategy_name": STRATEGY_NAMES.get(s["strategy"], s["strategy"]),
                 "market_name": MARKET_BY_KEY[s["market"]].name if s["market"] in MARKET_BY_KEY else s["market"],
                 "market_kind": MARKET_BY_KEY[s["market"]].kind if s["market"] in MARKET_BY_KEY else "radar", "candles": window}
 
@@ -529,17 +537,15 @@ def _bt_stats(store: Store) -> dict:
     if not rep or not rep.get("summary"):
         return {}
     out = {}
-    for x in rep.get("summary", []):
-        if x["strategy"] in RETIRED:
-            continue
-        i, o = x.get("in_sample") or {}, x.get("out_of_sample") or {}
-        n = (i.get("closed") or 0) + (o.get("closed") or 0)
-        if not n:
-            continue
-        wins = (i.get("win_rate") or 0) * (i.get("closed") or 0) + (o.get("win_rate") or 0) * (o.get("closed") or 0)
-        tot = (i.get("total_r") or 0) + (o.get("total_r") or 0)
-        out[x["strategy"]] = {"n": n, "win_rate": round(wins / n, 4), "avg_r": round(tot / n, 4),
-                              "run_id": rep.get("run_id"), "finished_at": rep.get("finished_at")}
+    by: dict = {}
+    for t in rep.get("trades") or []:
+        if t["strategy"] not in RETIRED and t.get("net_r") is not None:
+            by.setdefault(t["strategy"], []).append(as_ret(t))
+    for k, ts in by.items():
+        n = len(ts)
+        out[k] = {"n": n, "win_rate": round(sum(1 for t in ts if t["net_r"] > 0) / n, 4),
+                  "avg_r": sum(t["net_r"] for t in ts) / n,
+                  "run_id": rep.get("run_id"), "finished_at": rep.get("finished_at")}
     return out
 
 

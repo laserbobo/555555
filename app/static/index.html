@@ -57,7 +57,7 @@
   </section>
 
   <section class="section">
-    <h2>模擬持倉 <small>（符合規則的即時訊號自動開模擬單（使用者採用的四個策略、止損 ≤ 10%；不限四道門等級；雷達小幣的模擬單另計）：每筆固定風險（本金 × 風險 %）、照規則分批出場、結算時扣手續費、滑價與資金費率）</small></h2>
+    <h2>模擬持倉 <small>（符合規則的即時訊號自動開模擬單（使用者採用的四個策略、止損 ≤ 10%；不限四道門等級；雷達小幣的模擬單另計）：每筆固定倉位（預設 15000 U）、照規則分批出場、結算時扣手續費、滑價與資金費率）</small></h2>
     <div class="panel"><table class="tbl" id="open"></table></div>
   </section>
 
@@ -72,7 +72,7 @@
     </div>
     <div class="seg small" id="strategy-seg"></div>
     <p class="hint" id="perf-hint"></p>
-    <div class="acct">模擬本金 <input id="acct-u" type="number" min="10" step="10"> U・每筆風險 <input id="risk-pct" type="number" min="0.1" max="10" step="0.1"> %
+    <div class="acct">每筆倉位 <input id="pos-u" type="number" min="10" step="100"> U
       <span class="sm" id="risk-u"></span></div>
     <div class="empty" id="perf-empty" hidden></div>
     <div class="trial" id="trial"></div>

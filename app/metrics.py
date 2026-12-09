@@ -47,3 +47,26 @@ def summarise(signals: list[dict]) -> dict:
         "equity": equity,
         "monthly": list(reversed(months.values())),
     }
+
+
+# ---- 固定倉位（使用者 2026-12-09：每筆交易本金固定 15000 U）----
+# 系統內部仍以 R（止損距離的倍數）計算；顯示金額時換成「占倉位的報酬率」：
+#   報酬率 = R × 止損距離 ÷ 進場價。網頁再乘上每筆倉位（U）。
+R_FIELDS = ("net_r", "gross_r", "cost_r", "float_r", "avg_r", "total_r")
+
+
+def ret_factor(row: dict) -> float:
+    if row.get("risk_pct"):
+        return row["risk_pct"] / 100
+    e, s = row.get("entry"), row.get("stop")
+    return abs(e - s) / e if e and s is not None else 0.0
+
+
+def as_ret(row: dict) -> dict:
+    """一筆訊號／交易的 R 欄位 → 占倉位的報酬率（小數）。"""
+    f = ret_factor(row)
+    out = dict(row)
+    for k in ("net_r", "gross_r", "cost_r", "float_r"):
+        if out.get(k) is not None:
+            out[k] = out[k] * f
+    return out

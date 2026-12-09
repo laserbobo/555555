@@ -56,7 +56,8 @@ class Settings:
     alert_unvalidated: bool = False
     alert_flows: bool = False
     telegram_max_per_hour: int = 20
-    account_usdt: float = 15000.0   # 使用者 2026-12-09：模擬本金 15000 U
+    account_usdt: float = 15000.0   # （舊）以風險 % 算倉位時的本金；固定倉位後不再用於金額
+    position_u: float = 15000.0     # 使用者 2026-12-09：每筆交易固定倉位 15000 U（名目，不加槓桿）
     paper_grades: tuple[str, ...] = ("A", "B1", "B2")
     paper_require_validated: bool = True
     paper_any_grade: bool = True   # 使用者 2026-12-09：策略通過回測就開模擬單，不看四道門等級（回測驗證本來就涵蓋所有等級）
@@ -112,6 +113,7 @@ def load_settings() -> Settings:
         alert_flows=_env_bool("ALERT_FLOWS", False),
         telegram_max_per_hour=_env_int("TELEGRAM_MAX_PER_HOUR", 20),
         account_usdt=_env_float("SIM_CAPITAL_U", 15000.0),
+        position_u=_env_float("SIM_POSITION_U", 15000.0),
         paper_grades=tuple(g.strip().upper() for g in os.environ.get("PAPER_GRADES", "A,B1,B2").split(",") if g.strip()),
         paper_require_validated=_env_bool("PAPER_REQUIRE_VALIDATED", True),
         paper_any_grade=_env_bool("PAPER_ANY_GRADE", True),

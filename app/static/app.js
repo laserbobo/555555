@@ -17,14 +17,11 @@ function num(x, d = 2) {
   return x.toLocaleString("en-US", { maximumFractionDigits: dig, minimumFractionDigits: Math.min(dig, 2) });
 }
 function r(x) { return x === null || x === undefined ? "—" : (x > 0 ? "+" : "") + x.toFixed(2) + "R"; }
-// 金額（USDT）：每筆固定風險 riskU = 本金 × 風險 %；1R = riskU
-// 使用者 2026-12-09：預設本金改 15000 U；瀏覽器裡還留著舊預設 1000 的就清掉，改用主機預設
-if (localStorage.getItem("acctU") === "1000") localStorage.removeItem("acctU");
-if (localStorage.getItem("riskPct") === "1") localStorage.removeItem("riskPct");
-function acct() { return +(localStorage.getItem("acctU") || state.overview?.account?.usdt || 1000); }
-function riskPct() { return +(localStorage.getItem("riskPct") || state.overview?.account?.risk_pct || 1); }
-function riskU() { return acct() * riskPct() / 100; }
-function money(x) { return x === null || x === undefined ? "—" : (x > 0 ? "+" : "") + (x * riskU()).toLocaleString("en-US", { maximumFractionDigits: 2, minimumFractionDigits: 2 }) + " U"; }
+// 金額（USDT）：使用者 2026-12-09 → 每筆交易固定倉位（預設 15000 U，名目、不加槓桿）。
+// 主機傳來的金額欄位是「占倉位的報酬率」（R × 止損距離 ÷ 進場價），這裡乘上每筆倉位。
+["acctU", "riskPct"].forEach((k) => localStorage.removeItem(k));   // 舊的風險 % 設定不再使用
+function posU() { return +(localStorage.getItem("posU") || state.overview?.account?.position_u || 15000); }
+function money(x) { return x === null || x === undefined ? "—" : (x > 0 ? "+" : "") + (x * posU()).toLocaleString("en-US", { maximumFractionDigits: 2, minimumFractionDigits: 2 }) + " U"; }
 function uR(x) { return money(x); }
 function rr(v) { return v ? "1 : " + v.toFixed(1) : "—"; }
 function pct(x) { return x === null || x === undefined ? "—" : (x * 100).toFixed(1) + "%"; }
@@ -104,7 +101,7 @@ function renderSummary(data) {
     card("勝率（最終出場）", pct(s.win_rate), "扣成本後最終仍賺錢的比例"),
     card("TP2／TP3", `${s.tp2} / ${s.tp3}`, "碰到第二、第三目標的筆數"),
     card("平均每筆", uR(s.avg_r), `未扣成本 ${money(s.avg_gross_r)}`, cls(s.avg_r)),
-    card("合計損益", uR(s.total_r), `本金 ${acct()} U・每筆風險 ${riskU().toFixed(2)} U・已扣成本`, cls(s.total_r)),
+    card("合計損益", uR(s.total_r), `每筆倉位 ${posU()} U・已扣成本`, cls(s.total_r)),
     card("最大回撤", uR(s.max_drawdown_r), "從高點最多回落", s.max_drawdown_r < 0 ? "neg" : "mut"),
     card("同 K 線先後不明", s.ambiguous, "同一根同時碰到止損與目標、1 小時 K 線也分不出先後，算止損"),
   ].join("");
@@ -205,8 +202,8 @@ function tpList(x) {
 function sizeText(x) {
   const risk = Math.abs(x.entry - x.stop);
   if (!risk) return "—";
-  const qty = riskU() / risk;
-  return `數量 ${num(qty)}・名目 ${(qty * x.entry).toLocaleString("en-US", { maximumFractionDigits: 0 })} U・風險 ${riskU().toFixed(2)} U`;
+  const qty = posU() / x.entry;
+  return `數量 ${num(qty)}・名目 ${posU().toLocaleString("en-US")} U・打到止損約虧 ${(posU() * risk / x.entry).toFixed(2)} U`;
 }
 function pctFrom(entry, p) { const v = (p / entry - 1) * 100; return (v > 0 ? "+" : "") + v.toFixed(Math.abs(v) < 10 ? 2 : 1) + "%"; }
 function targets(x) {  // 第二目標：模型放在 tp3、其他策略放在 tp2
@@ -288,8 +285,8 @@ function renderEquity(pts, sel = "#equity") {
   svg.innerHTML = `
     <line x1="${P}" x2="${W - P}" y1="${Y(0)}" y2="${Y(0)}" stroke="#2a3644" stroke-dasharray="3 3"/>
     <text x="2" y="${Y(0) + 4}" fill="#8b98a5" font-size="9">0U</text>
-    <text x="2" y="${Y(y1) + 8}" fill="#8b98a5" font-size="9">${(y1 * riskU()).toFixed(0)}U</text>
-    <text x="2" y="${Y(y0) - 2}" fill="#8b98a5" font-size="9">${(y0 * riskU()).toFixed(0)}U</text>
+    <text x="2" y="${Y(y1) + 8}" fill="#8b98a5" font-size="9">${(y1 * posU()).toFixed(0)}U</text>
+    <text x="2" y="${Y(y0) - 2}" fill="#8b98a5" font-size="9">${(y0 * posU()).toFixed(0)}U</text>
     <path d="${d}" fill="none" stroke="#e6edf3" stroke-width="1.6" vector-effect="non-scaling-stroke"/>
     <circle cx="${X(xs[xs.length - 1])}" cy="${Y(last)}" r="3" fill="${last >= 0 ? "#2ecc8f" : "#ff6b6b"}"/>
     <text x="${W - P}" y="${Math.max(12, Y(last) - 6)}" fill="${last >= 0 ? "#2ecc8f" : "#ff6b6b"}" font-size="11" text-anchor="end">${money(last)}</text>
@@ -444,7 +441,7 @@ function renderValidation(rep, all, curve) {
   $("#bt-body").hidden = !rep;
   if (!rep) { hint.textContent = "最近一次完成的回測是用舊規則版本跑的（或還沒跑過），所以這裡不顯示數字，「四道門新舊對照」也要用新版跑完才會出現。請按「執行回測」。"; return; }
   const mname = state.market ? marketName(state.market) : "全部市場";
-  hint.textContent = `下表：${mname}、整段期間（已扣手續費、滑價、資金費率；每筆風險 ${riskU().toFixed(2)} U）。「結論」依你的規則：全部市場合計、扣成本後全期賺錢（至少 30 筆）就算通過。點一列看嚴格滾動檢驗的參考明細。`;
+  hint.textContent = `下表：${mname}、整段期間（已扣手續費、滑價、資金費率；每筆倉位 ${posU()} U）。「結論」依你的規則：全部市場合計、扣成本後全期賺錢（至少 30 筆）就算通過。點一列看嚴格滾動檢驗的參考明細。`;
   const vt = (v) => `<span class="tag ${v === "通過" ? "tp2" : v === "未通過" ? "sl" : "to"}">${esc(v)}</span>`;
   const why = (d) => !d ? "" : d.checks.map((c) => {
     let val = "";
@@ -660,11 +657,10 @@ function renderChannels() {
 }
 
 function syncAcct() {
-  $("#acct-u").value = acct(); $("#risk-pct").value = riskPct();
-  $("#risk-u").textContent = `＝每筆最多虧 ${riskU().toFixed(2)} U（只存在你的瀏覽器）`;
+  $("#pos-u").value = posU();
+  $("#risk-u").textContent = "（固定名目、不加槓桿；虧損多少看止損距離，止損上限 10%＝每筆最多虧約 " + (posU() * 0.1).toLocaleString("en-US") + " U）";
 }
-$("#acct-u").onchange = (e) => { if (+e.target.value > 0) localStorage.setItem("acctU", e.target.value); refresh(); };
-$("#risk-pct").onchange = (e) => { if (+e.target.value > 0) localStorage.setItem("riskPct", e.target.value); refresh(); };
+$("#pos-u").onchange = (e) => { if (+e.target.value > 0) localStorage.setItem("posU", e.target.value); refresh(); };
 
 function renderStatic() {
   const ov = state.overview;
