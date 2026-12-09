@@ -18,6 +18,8 @@ function num(x, d = 2) {
 }
 function r(x) { return x === null || x === undefined ? "—" : (x > 0 ? "+" : "") + x.toFixed(2) + "R"; }
 // 金額（USDT）：每筆固定風險 riskU = 本金 × 風險 %；1R = riskU
+// 使用者 2026-12-09：預設本金改 15000 U；瀏覽器裡還留著舊預設 1000 的就清掉，改用主機預設
+if (localStorage.getItem("acctU") === "1000") localStorage.removeItem("acctU");
 function acct() { return +(localStorage.getItem("acctU") || state.overview?.account?.usdt || 1000); }
 function riskPct() { return +(localStorage.getItem("riskPct") || state.overview?.account?.risk_pct || 1); }
 function riskU() { return acct() * riskPct() / 100; }
