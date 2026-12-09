@@ -358,8 +358,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         if _running():
             raise HTTPException(409, "回測正在執行中")
         last = bt["started_at"] or 0
-        if bt["status"] == "done" and time.time() - last < 600:
-            raise HTTPException(429, "10 分鐘內只能執行一次")
+        if bt["status"] == "done" and time.time() - last < 180:
+            raise HTTPException(429, f"剛跑完，{int(180 - (time.time() - last))} 秒後才能再執行")
         if "sources" not in state:
             raise HTTPException(503, "服務尚未就緒")
         bt["task"] = asyncio.create_task(backtest_job("網頁按鈕"))

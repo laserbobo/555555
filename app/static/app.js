@@ -155,7 +155,11 @@ function renderRunBox() {
     if (btn) btn.onclick = async () => {
       btn.disabled = true;
       const res = await fetch("/api/backtest/run", { method: "POST" });
-      if (!res.ok) { const j = await res.json().catch(() => ({})); alertBox(j.detail || ("無法執行：" + res.status)); }
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        el.insertAdjacentHTML("beforeend", `<div class="neg sm">沒有開始：${esc(j.detail || ("錯誤 " + res.status))}</div>`);
+        btn.disabled = false; return;
+      }
       pollBt();
     };
   });

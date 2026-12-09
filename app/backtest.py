@@ -35,7 +35,10 @@ WARMUP = {"1h": 900, "4h": 700, "1d": 100}
 IS_FRACTION = 0.7
 MIN_OOS = 15          # 單一市場
 # 報告對應的程式版本：策略、評分或驗證規則改了就升，主機會自動重跑驗證
-CODE_VERSION = "bt-2026-12-09d"
+# 策略名單或模型規則一變，版本字串自動跟著變（舊執行自動作廢，只留在歷次回測）
+from app.models import VERSION as _MODELS_VERSION  # noqa: E402
+_PLAN_SIG = __import__("hashlib").sha1(repr((sorted(BACKTEST_PLAN), _MODELS_VERSION)).encode()).hexdigest()[:6]
+CODE_VERSION = f"bt-2026-12-09d-{_PLAN_SIG}"
 MIN_OOS_POOLED = 30   # 策略合計（上線判定用）
 # 滾動檢驗（使用者 2026-12-09 選定）：整段期間按時間切 WF_SEGMENTS 段
 WF_SEGMENTS = 5
