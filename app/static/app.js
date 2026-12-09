@@ -85,13 +85,13 @@ function renderSummary(data) {
   const ov = state.overview;
   const pr = ov.paper_rule || {};
   $("#perf-title").textContent = "即時模擬單績效（上線後自動開的模擬單，非真實下單）";
-  $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：${pr.require_validated ? "策略在已完成的回測中「通過」、" : ""}${pr.any_grade ? "不限四道門等級" : "等級 " + (pr.grades || []).join("、")}、止損 ≤ 10%${pr.radar ? "" : "、不是雷達自動加入的幣"}。不符合的標「不開模擬單」（目前 ${data.watch_count || 0} 筆），不算進損益。回測結果在下方「回測與驗證」。`;
-  renderTrial(data.trial || {});
+  $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：${pr.require_validated ? "策略在已完成的回測中「通過」、" : ""}${pr.any_grade ? "不限四道門等級" : "等級 " + (pr.grades || []).join("、")}、止損 ≤ 10%${pr.radar ? "（雷達小幣的模擬單另計，見下方）" : "、不是雷達自動加入的幣"}。不符合的標「不開模擬單」（目前 ${data.watch_count || 0} 筆），不算進損益。回測結果在下方「回測與驗證」。`;
+  renderTrial(data.trial || {}, data.radar_paper);
   const show = data.available && (s.closed > 0 || s.open > 0);
   $("#perf-body").hidden = !show;
   $("#perf-empty").hidden = show;
   if (!show) {
-    $("#perf-empty").textContent = "還沒有符合規則的模擬單，所以沒有績效數字。通過回測的策略出現新訊號（止損 ≤ 10%、非雷達幣）後才會開單。";
+    $("#perf-empty").textContent = "還沒有符合規則的模擬單，所以沒有績效數字。通過回測的策略出現新訊號（止損 ≤ 10%）後才會開單。";
     renderRecent(data.recent);
     return;
   }
@@ -244,6 +244,7 @@ function paperTag(x) {
   if (x.archived) return '<span class="tag late">舊規則・封存</span>';
   if (x.paper === undefined || x.confidence === undefined) return "";
   if (x.trial) return '<span class="tag to">試驗組模擬單</span>';
+  if (x.radar_paper && x.paper) return '<span class="tag open">雷達模擬單</span>';
   return x.paper ? '<span class="tag open">模擬單</span>' : `<span class="tag be" title="${esc((x.paper_reason || "").replace(/^觀察：/, ""))}">不開模擬單</span>`;
 }
 
@@ -255,12 +256,17 @@ function renderByStrategy(by) {
       : '<tr><td colspan="6" class="mut">尚無資料</td></tr>') + "</tbody>";
 }
 
-function renderTrial(tr) {
+function renderTrial(tr, rp) {
   const rows = Object.values(tr);
-  $("#trial").innerHTML = !rows.length ? "" : `<h3 class="h3">試驗組・樣本不足 <small class="mut">（你指定照開模擬單；損益另計，不算進上面的績效，也不跳通知）</small></h3>
+  const rr = rp ? Object.values(rp.by_strategy || {}) : [];
+  const radar = !rp ? "" : `<h3 class="h3">雷達小幣模擬單 <small class="mut">（策略通過、止損 ≤ 10% 的雷達小幣也開；損益另計，不算進上面的績效）</small></h3>
+    <div class="panel"><table class="tbl"><thead><tr><th>策略</th><th>模擬單</th><th>勝率</th><th>合計損益</th></tr></thead><tbody>` +
+    (rr.length ? rr.map((t) => { const s = t.summary; return `<tr><td>${esc(t.name)}</td><td>${s.closed} 筆${s.open ? `（進行中 ${s.open}）` : ""}</td><td>${pct(s.win_rate)}</td><td class="${cls(s.total_r)}">${s.closed ? uR(s.total_r) : "—"}</td></tr>`; }).join("")
+      : '<tr><td colspan="4" class="mut">還沒有雷達小幣模擬單</td></tr>') + "</tbody></table></div>";
+  $("#trial").innerHTML = radar + (!rows.length ? "" : `<h3 class="h3">試驗組・樣本不足 <small class="mut">（你指定照開模擬單；損益另計，不算進上面的績效，也不跳通知）</small></h3>
     <div class="panel"><table class="tbl"><thead><tr><th>策略</th><th>模擬單</th><th>勝率</th><th>合計損益</th><th>回測樣本</th></tr></thead><tbody>` +
     rows.map((t) => { const s = t.summary; return `<tr><td>${esc(t.name)}<div class="sm">驗證：${esc(t.verdict)}</div></td><td>${s.closed} 筆${s.open ? `（進行中 ${s.open}）` : ""}</td><td>${pct(s.win_rate)}</td>
-      <td class="${cls(s.total_r)}">${s.closed ? uR(s.total_r) : "—"}</td><td>${t.backtest_n ?? "—"}／${t.need} 筆${t.backtest_n !== null && t.backtest_n !== undefined ? `（還差 ${Math.max(0, t.need - t.backtest_n)} 筆）` : ""}</td></tr>`; }).join("") + "</tbody></table></div>";
+      <td class="${cls(s.total_r)}">${s.closed ? uR(s.total_r) : "—"}</td><td>${t.backtest_n ?? "—"}／${t.need} 筆${t.backtest_n !== null && t.backtest_n !== undefined ? `（還差 ${Math.max(0, t.need - t.backtest_n)} 筆）` : ""}</td></tr>`; }).join("") + "</tbody></table></div>");
 }
 
 function renderEquity(pts, sel = "#equity") {

@@ -261,7 +261,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         sigs = store.signals(market=market, strategy=strategy, mode="live") + \
             store.signals(market=market, strategy=strategy, mode="late")
         opened = [x for x in sigs if x["detected_at"] >= since and (x.get("params") or {}).get("paper")]
-        paper = [x for x in opened if not (x.get("params") or {}).get("trial")]
+        paper = [x for x in opened if not (x.get("params") or {}).get("trial") and not (x.get("params") or {}).get("radar_paper")]
+        radar_sigs = [x for x in opened if (x.get("params") or {}).get("radar_paper")]
         trial_sigs = [x for x in opened if (x.get("params") or {}).get("trial")]
         watch = [x for x in sigs if x not in opened]
         # 試驗組（樣本不足但使用者指定開模擬單）：損益另計，附回測樣本數與門檻
@@ -275,12 +276,20 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             sm.pop("equity"), sm.pop("monthly")
             trial[k] = {"name": STRATEGY_NAMES.get(k, k), "summary": sm, "backtest_n": bt_n.get(k),
                         "need": WF_MIN_TOTAL, "verdict": _validation(store).get(k, "尚未驗證")}
+        rsum = summarise(radar_sigs)
+        rsum.pop("equity"), rsum.pop("monthly")
+        rper = {}
+        for k in sorted({x["strategy"] for x in radar_sigs}):
+            sm = summarise([x for x in radar_sigs if x["strategy"] == k])
+            sm.pop("equity"), sm.pop("monthly")
+            rper[k] = {"name": STRATEGY_NAMES.get(k, k), "summary": sm}
         per = {k: summarise([x for x in paper if x["strategy"] == k]) for k in STRATEGIES}
         for v in per.values():
             v.pop("equity"), v.pop("monthly")
         recent = sorted(sigs, key=lambda x: (x["bar_ts"], x["id"]), reverse=True)[:30]
         return {"mode": mode, "market": market, "available": bool(paper), "summary": summarise(paper),
                 "by_strategy": per, "late_count": 0, "watch_count": len(watch), "trial": trial,
+                "radar_paper": {"summary": rsum, "by_strategy": rper},
                 "recent": [dict(_brief(x), archived=x["detected_at"] < since) for x in recent]}
 
     @app.get("/api/flows")
@@ -338,6 +347,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                           "confidence": (sg.get("params") or {}).get("confidence"),
                           "checks_n": len((sg.get("params") or {}).get("checks") or []) or None,
                           "paper_reason": (sg.get("params") or {}).get("paper_reason"),
+                          "radar_paper": bool((sg.get("params") or {}).get("radar_paper")),
                           "score": (sg.get("params") or {}).get("score"),
                           "tp2": sg["tp2"], "tp3": sg["tp3"],
                           "location": (sg.get("params") or {}).get("location"),
@@ -518,6 +528,7 @@ def _brief(s: dict) -> dict:
     out["paper"] = bool(p.get("paper"))
     out["checks_n"] = len(p.get("checks") or []) or None
     out["paper_reason"] = p.get("paper_reason")
+    out["radar_paper"] = bool(p.get("radar_paper"))
     out["trial"] = bool(p.get("trial"))
     out["confidence"] = p.get("confidence")
     out["score"] = p.get("score")

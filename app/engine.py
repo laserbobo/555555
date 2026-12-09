@@ -200,13 +200,14 @@ class Engine:
                                      (sig.params or {}).get("break_level"), sig=sig)
                     paper, why = self._paper_rule(market, strat, g["grade"], sig)
                     trial = paper and why.startswith("試驗組")
+                    radar_paper = paper and market.kind == "radar"
                     checks = self._checks(market, strat, sig, bars, g, mode)
                     score = sum(1 for c in checks if c["ok"])
                     if LIVE_GATES == "v2":
                         conf = "高" if score >= 5 else "中" if score >= 3 else "低"
                     else:
                         conf = "高" if score >= 7 else "中" if score >= 5 else "低"
-                    sig.params = {**sig.params, **g, "paper": paper, "paper_reason": why, "trial": trial,
+                    sig.params = {**sig.params, **g, "paper": paper, "paper_reason": why, "trial": trial, "radar_paper": radar_paper,
                                   "checks": checks, "score": score, "confidence": conf}
                     sig.reasons = sig.reasons + [f"分級：{g['grade']} 級（{g['trend']}；{g['location']}）"]
                 row = self._row(market, source, sig, bar_close, now, mode, uid, tf)
@@ -272,8 +273,13 @@ class Engine:
             return False, f"觀察：止損 {abs(sig.entry - sig.stop) / sig.entry * 100:.1f}% 超過 {MAX_STOP_PCT:g}%"
         if not self.s.paper_any_grade and not grade_in(grade, self.s.paper_grades):
             return False, f"觀察：{grade} 級不在模擬單等級（{'、'.join(self.s.paper_grades)}）"
-        if market.kind == "radar" and not self.s.paper_radar:
-            return False, "觀察：雷達自動加入的幣不開模擬單"
+        if market.kind == "radar":
+            if not self.s.paper_radar:
+                return False, "觀察：雷達自動加入的幣不開模擬單"
+            if trial:
+                return False, "觀察：試驗組策略不在雷達小幣開單"
+            # 使用者 2026-12-09：雷達小幣策略通過也開，但損益另計（不混進主績效）
+            return True, "雷達小幣：策略通過，開模擬單（損益另計）"
         if trial:
             return True, "試驗組・樣本不足：使用者指定開模擬單，損益另計、不通知"
         return True, "符合規則，開模擬單"
