@@ -217,8 +217,8 @@ function planText(x) {
 function evidenceTag(v) {
   return v === "通過" ? '<span class="tag tp2">驗證通過</span>' : '<span class="tag to">可觀察</span>';
 }
-const GRADE_WORD = { B: "B 級・觀察", B1: "B1・順勢未到位", B2: "B2・到位逆勢", "空間不足": "空間不足" };
-function gradeTag(g) { return g ? `<span class="tag ${g === "A" ? "tp2" : g.startsWith("B") ? "to" : "sl"}">${GRADE_WORD[g] || g + " 級"}</span>` : ""; }
+const GRADE_WORD = { A: "A", B: "B", B1: "B1・順勢未到位", B2: "B2・到位逆勢", C: "C", "空間不足": "空間不足" };
+function gradeTag(g) { return g ? `<span class="tag ${gradeOn(g) ? "tp2" : "sl"}">${gradeOn(g) ? "通知" : "不通知"}・${GRADE_WORD[g] || g}</span>` : ""; }
 
 function renderOpen(rows) {
   const list = rows.filter((x) => !state.market || state.market === "RADAR" ? true : x.market === state.market);
@@ -443,7 +443,7 @@ function renderValidation(rep, all, curve) {
   $("#validation").innerHTML = "<thead><tr><th>策略／模型</th><th>筆數</th><th>勝率</th><th>平均每筆</th><th>合計損益</th><th>結論</th></tr></thead><tbody>" +
     rep.summary.map((x, i) => {
       const v = by[x.strategy] || {};
-      const g = x.grades ? `<div class="sm">分級：${["A", "B", "C"].map((k) => { const y = x.grades[k]; return `${k} 級 ${y.all.closed} 筆・平均 <span class="${cls(y.all.avg_r)}">${uR(y.all.avg_r)}</span>`; }).join("　")}</div>` : "";
+      const g = x.grades ? `<div class="sm">四道門：${Object.keys(x.grades).map((k) => { const y = x.grades[k]; return `${esc(k)} ${y.all.closed} 筆・平均 <span class="${cls(y.all.avg_r)}">${uR(y.all.avg_r)}</span>`; }).join("　")}</div>` : "";
       const mk = x.oos_markets && Object.keys(x.oos_markets).length ? `<div class="sm mut">最近 30% 各市場（參考）：${Object.entries(x.oos_markets).map(([k, m]) => `${esc(k)} <span class="${cls(m.avg)}">${uR(m.avg)}</span>（${m.n}）`).join("・")}</div>` : "";
       const open = (state.btOpen || new Set()).has(x.strategy);
       const exp = (state.overview.experimental || []).includes(x.strategy) ? ' <span class="tag to">實驗・只回測</span>' : "";
@@ -522,8 +522,9 @@ function renderRadar(d) {
 }
 
 const FEED_SEEN = "feedSeen", OPT_B = "optBrowser", OPT_S = "optSound";
-const GRADE_DEFAULT = { A: "1", B: "1", C: "0" };
-function gradeOn(g) { g = g === "B1" || g === "B2" ? "B" : g === "空間不足" ? "C" : g; return (localStorage.getItem("optGrade" + g) ?? GRADE_DEFAULT[g]) === "1"; }
+// 使用者 2026-12-09：只分「通知／不通知」兩級。A、B1、B2（舊訊號的 A、B）通知；C、空間不足不通知
+const NOTIFY_GRADES = new Set(["A", "B1", "B2", "B"]);
+function gradeOn(g) { return NOTIFY_GRADES.has(g); }
 function flowsOn() { return localStorage.getItem("optFlows") === "1"; }
 // 只有回測「通過」的策略會跳通知、算未讀；其他（樣本不足的觀察策略）只列在通知中心
 function stratOn(k) { return localStorage.getItem("optStrat:" + k) !== "0"; }
@@ -583,7 +584,7 @@ function renderFeed() {
     return `<div class="fi ${x.ts > seen ? "new" : ""}" ${x.type === "signal" ? `data-id="${x.id}"` : ""}>
       <div><span class="${dir}">${x.type === "signal" ? (x.direction === "LONG" ? "做多" : "做空") : "●"}</span> <b>${esc(x.market_name)}</b> ${esc(x.title)} ${tags}</div>
       <div class="sm">${tw(x.ts)}・${body}</div></div>`;
-  }).join("") : '<p class="mut" style="padding:12px">目前沒有通知。新的 A／B／C 級訊號會出現在這裡。</p>');
+  }).join("") : '<p class="mut" style="padding:12px">目前沒有通知。四道門「通知」級（A／B1／B2）的新訊號會出現在這裡。</p>');
   $("#feed-list").querySelectorAll(".fi[data-id]").forEach((d) => d.onclick = () => { $("#feed").hidden = true; openSignal(d.dataset.id); });
 }
 $("#bell").onclick = () => {
@@ -601,11 +602,6 @@ function renderStratOpts() {
   $("#opt-strats").innerHTML = keys.map((k) => `<label><input type="checkbox" data-k="${k}" ${stratOn(k) ? "checked" : ""}> ${esc(ov.strategies[k] || k)}</label>`).join(" ");
   $("#opt-strats").querySelectorAll("input").forEach((el) => el.onchange = (e) => { localStorage.setItem("optStrat:" + el.dataset.k, e.target.checked ? "1" : "0"); renderFeed(); pollFeed(); });
 }
-["A", "B", "C"].forEach((g) => {
-  const el = $("#opt-g" + g.toLowerCase());
-  el.checked = gradeOn(g);
-  el.onchange = (e) => { localStorage.setItem("optGrade" + g, e.target.checked ? "1" : "0"); renderFeed(); pollFeed(); renderChannels(); };
-});
 $("#opt-browser").onchange = async (e) => {
   if (e.target.checked && "Notification" in window && Notification.permission !== "granted") {
     const p = await Notification.requestPermission();
@@ -617,7 +613,7 @@ $("#opt-sound").onchange = (e) => { localStorage.setItem(OPT_S, e.target.checked
 function renderChannels() {
   const ch = state.overview?.channels; if (!ch) return;
   const b = localStorage.getItem(OPT_B) === "1" ? "開" : "關", snd = localStorage.getItem(OPT_S) === "1" ? "開" : "關";
-  const gs = ["A", "B", "C"].filter(gradeOn).join("、") || "無";
+  const gs = "A／B1／B2（C、空間不足不通知）";
   $("#channels").textContent = `通知管道：網頁通知中心 ${ch.web}・瀏覽器通知 ${b}・提示音 ${snd}・Telegram ${ch.telegram}・通知等級 ${gs}・資金異動通知 ${flowsOn() ? "開" : "關"}`;
 }
 

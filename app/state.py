@@ -158,9 +158,10 @@ def nearest_levels(candles: list[Candle], a: float) -> dict:
     return {"zones": zs, "support": ns, "resistance": nr}
 
 
-# 即時引擎採用哪一版分級。gates-v2 須先通過「上線前驗證」（回測裡改前／改後對照）才切換；
-# 在那之前 v2 只做影子計算（存進訊號參數與回測報告，不影響通知、模擬單、標題）。
-LIVE_GATES = os.environ.get("GATES_LIVE", "v1").strip().lower()
+# 即時引擎採用哪一版分級。v0.4.15–17 v2 只做影子試算；v0.4.18 使用者看過上線前驗證後切到 v2（兩級：通知／不通知）。
+# 設 GATES_LIVE=v1 可退回舊規則。另一版仍會試算並存進訊號參數，方便對照。
+LIVE_GATES = os.environ.get("GATES_LIVE", "v2").strip().lower()   # 2026-12-09 使用者看過新舊對照後切到 v2
+NOTIFY_GRADES = ("A", "B1", "B2")   # 只分兩級：這三級「通知」並可開模擬單；C、空間不足「不通知」
 
 # 門 3 到位距離（從區的邊緣量起）依區的來源分級：含日線擺動點的區 1 ATR，其他 0.5 ATR（gates-v2）
 ZONE_TOL_4H = 0.5
@@ -410,6 +411,11 @@ def grade_in(grade: str | None, allowed) -> bool:
     if grade is None:
         return False
     return grade in allowed or (grade in ("B1", "B2") and "B" in allowed)
+
+
+def notify_level(grade: str | None) -> str:
+    """兩級：A／B1／B2（與舊規則的 A／B）＝通知；C、空間不足＝不通知。"""
+    return "通知" if grade in NOTIFY_GRADES or grade in ("B",) else "不通知"
 
 
 def market_state(candles: list[Candle], recent_signals: list[dict], tf_sec: int = 14400) -> dict:

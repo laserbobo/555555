@@ -14,17 +14,18 @@ def _sig(entry, stop, tp1, tp2=None, tp3=None, plan="tp1_tp2"):
     return SimpleNamespace(entry=entry, stop=stop, tp1=tp1, tp2=tp2, tp3=tp3, exit_plan=plan)
 
 
-def test_live_default_is_v1_until_validated():
-    assert LIVE_GATES == "v1"
+def test_live_default_is_v2_two_levels():
+    from app.state import notify_level
+    assert LIVE_GATES == "v2"
     g = grade_signal(CS, "LONG", "vegas_vol")
-    assert g["gates_version"] == "gates-v1" and g["grade"] in ("A", "B", "C")
-    assert g["grade_v2"] in ("A", "B1", "B2", "C", "空間不足")
-    assert g["shadow"]["gates_version"] == "gates-v2"
-    assert grade_signal(CS, "LONG", "vegas_vol", gates="v2")["gates_version"] == "gates-v2"
+    assert g["gates_version"] == "gates-v2" and g["grade"] in ("A", "B1", "B2", "C", "空間不足")
+    assert g["grade_v1"] in ("A", "B", "C") and g["shadow"]["gates_version"] == "gates-v1"
+    assert grade_signal(CS, "LONG", "vegas_vol", gates="v1")["gates_version"] == "gates-v1"
+    assert [notify_level(x) for x in ("A", "B1", "B2", "C", "空間不足")] == ["通知"] * 3 + ["不通知"] * 2
 
 
 def test_zone_tol_only_widens_under_v2():
-    z = {"sources": ["日線擺動點"]}
+    z = {"sources": ["日線擺動低點"]}
     assert zone_tol(z, "v1") == 0.5 and zone_tol(z, "v2") == 1.0
     assert zone_tol({"sources": ["4H 擺動點"]}, "v2") == 0.5
 

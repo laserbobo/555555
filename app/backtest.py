@@ -37,7 +37,7 @@ MIN_OOS = 15          # 單一市場
 # 報告對應的程式版本：策略、評分或驗證規則改了就升，主機會自動重跑驗證
 # 規則（策略、評分、驗證、模型版本）改了就手動升版；策略名單「新增」由 report_ok() 自動判斷（缺策略＝要重跑），
 # 「移除」策略不影響其他策略的結果，所以舊執行照樣有效。
-CODE_VERSION = "bt-2026-12-09f-gates2b"
+CODE_VERSION = "bt-2026-12-09g-gates2live"
 
 
 def report_ok(rep: dict | None) -> bool:
@@ -350,8 +350,9 @@ def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
         verdict = wf["verdict"]
         old = verdict_detail(ins, oos, MIN_OOS_POOLED)  # 舊的 70／30 檢驗，留作參考
         grades = {}
-        for gk in ("A", "B", "C"):
-            gt = [t for t in trades if t.get("grade") == gk]
+        from app.state import notify_level
+        for gk in ("通知", "不通知"):
+            gt = [t for t in trades if notify_level(t.get("grade")) == gk]
             gm = summarise(gt)
             months = _months(trades)
             grades[gk] = {"all": _brief(gm), "oos": _brief(summarise([t for t in gt if t["oos"]])),
