@@ -86,6 +86,7 @@ function renderSummary(data) {
   const pr = ov.paper_rule || {};
   $("#perf-title").textContent = "即時模擬單績效（上線後自動開的模擬單，非真實下單）";
   $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：${pr.require_validated ? "策略在已完成的回測中「通過」、" : ""}等級 ${(pr.grades || []).join("、")}${pr.radar ? "" : "、不是雷達自動加入的幣"}。不符合的只當「觀察」（目前 ${data.watch_count || 0} 筆），不算進損益。回測結果在下方「回測與驗證」。`;
+  renderTrial(data.trial || {});
   const show = data.available && (s.closed > 0 || s.open > 0);
   $("#perf-body").hidden = !show;
   $("#perf-empty").hidden = show;
@@ -220,7 +221,7 @@ function renderOpen(rows) {
   const list = rows.filter((x) => !state.market || state.market === "RADAR" ? true : x.market === state.market);
   $("#open").innerHTML = "<thead><tr><th>開單</th><th>標的／策略</th><th>計畫（進場・止損・目標）</th><th>現價</th><th>浮動損益</th></tr></thead><tbody>" +
     (list.length ? list.map((x) => `<tr data-id="${x.id}"><td>${tw(x.detected_at)}</td>
-      <td><span class="${x.direction === "LONG" ? "pos" : "neg"}">${x.direction === "LONG" ? "多" : "空"}</span> ${esc(x.market_name)}<div class="sm">${esc(x.strategy_name)} ${gradeTag(x.grade)}${x.tp1_hit ? ' <span class="tag tp1">TP1 已出一半</span>' : ""}</div></td>
+      <td><span class="${x.direction === "LONG" ? "pos" : "neg"}">${x.direction === "LONG" ? "多" : "空"}</span> ${esc(x.market_name)}<div class="sm">${esc(x.strategy_name)} ${gradeTag(x.grade)}${x.trial ? ' <span class="tag to">試驗組</span>' : ""}${x.tp1_hit ? ' <span class="tag tp1">TP1 已出一半</span>' : ""}</div></td>
       <td class="sm">${planText(x)}</td><td>${num(x.price)}</td><td class="${cls(x.float_r)}">${x.float_r === null ? "—" : uR(x.float_r)}</td></tr>`).join("")
       : '<tr><td colspan="5" class="mut">目前沒有持倉中的模擬單（符合模擬單規則的即時訊號才會自動開單）</td></tr>') + "</tbody>";
   $("#open").querySelectorAll("tr[data-id]").forEach((tr) => { tr.style.cursor = "pointer"; tr.onclick = () => openSignal(tr.dataset.id); });
@@ -234,6 +235,7 @@ function confTag(x) {
 function paperTag(x) {
   if (x.archived) return '<span class="tag late">舊規則・封存</span>';
   if (x.paper === undefined || x.confidence === undefined) return "";
+  if (x.trial) return '<span class="tag to">試驗組模擬單</span>';
   return x.paper ? '<span class="tag open">模擬單</span>' : '<span class="tag be">觀察</span>';
 }
 
@@ -243,6 +245,14 @@ function renderByStrategy(by) {
     (rows.length ? rows.map(([k, v]) => `<tr><td>${esc(state.overview.strategies[k] || k)}</td><td>${v.closed}${v.open ? ` <span class="mut">+${v.open}</span>` : ""}</td>
       <td>${pct(v.win_rate)}</td><td class="${cls(v.avg_r)}">${uR(v.avg_r)}</td><td class="${cls(v.total_r)}">${uR(v.total_r)}</td><td>${verdictTag(k)}</td></tr>`).join("")
       : '<tr><td colspan="6" class="mut">尚無資料</td></tr>') + "</tbody>";
+}
+
+function renderTrial(tr) {
+  const rows = Object.values(tr);
+  $("#trial").innerHTML = !rows.length ? "" : `<h3 class="h3">試驗組・樣本不足 <small class="mut">（你指定照開模擬單；損益另計，不算進上面的績效，也不跳通知）</small></h3>
+    <div class="panel"><table class="tbl"><thead><tr><th>策略</th><th>模擬單</th><th>勝率</th><th>合計損益</th><th>回測樣本</th></tr></thead><tbody>` +
+    rows.map((t) => { const s = t.summary; return `<tr><td>${esc(t.name)}<div class="sm">驗證：${esc(t.verdict)}</div></td><td>${s.closed} 筆${s.open ? `（進行中 ${s.open}）` : ""}</td><td>${pct(s.win_rate)}</td>
+      <td class="${cls(s.total_r)}">${s.closed ? uR(s.total_r) : "—"}</td><td>${t.backtest_n ?? "—"}／${t.need} 筆${t.backtest_n !== null && t.backtest_n !== undefined ? `（還差 ${Math.max(0, t.need - t.backtest_n)} 筆）` : ""}</td></tr>`; }).join("") + "</tbody></table></div>";
 }
 
 function renderEquity(pts, sel = "#equity") {
@@ -438,7 +448,8 @@ function renderValidation(rep, all, curve) {
       const g = x.grades ? `<div class="sm">分級：${["A", "B", "C"].map((k) => { const y = x.grades[k]; return `${k} 級 ${y.all.closed} 筆・平均 <span class="${cls(y.all.avg_r)}">${uR(y.all.avg_r)}</span>`; }).join("　")}</div>` : "";
       const mk = x.oos_markets && Object.keys(x.oos_markets).length ? `<div class="sm mut">最近 30% 各市場（參考）：${Object.entries(x.oos_markets).map(([k, m]) => `${esc(k)} <span class="${cls(m.avg)}">${uR(m.avg)}</span>（${m.n}）`).join("・")}</div>` : "";
       const open = (state.btOpen || new Set()).has(x.strategy);
-      return `<tr data-row="${i}" data-k="${x.strategy}"><td>${open ? "▾" : "▸"} ${esc(x.strategy_name)} <span class="sm mut">${x.tf.toUpperCase()}</span></td><td>${v.closed ?? 0}</td><td>${pct(v.win_rate)}</td>
+      const exp = (state.overview.experimental || []).includes(x.strategy) ? ' <span class="tag to">實驗・只回測</span>' : "";
+      return `<tr data-row="${i}" data-k="${x.strategy}"><td>${open ? "▾" : "▸"} ${esc(x.strategy_name)}${exp} <span class="sm mut">${x.tf.toUpperCase()}</span></td><td>${v.closed ?? 0}</td><td>${pct(v.win_rate)}</td>
         <td class="${cls(v.avg_r)}">${uR(v.avg_r)}</td><td class="${cls(v.total_r)}"><b>${uR(v.total_r)}</b></td><td>${vt(x.verdict)}</td></tr>
         <tr class="sub" data-detail="${i}" ${open ? "" : "hidden"}><td colspan="6" class="sm">${why(x.detail)}${g}${mk}</td></tr>`;
     }).join("") + "</tbody>";
@@ -499,7 +510,8 @@ const FEED_SEEN = "feedSeen", OPT_B = "optBrowser", OPT_S = "optSound";
 const GRADE_DEFAULT = { A: "1", B: "1", C: "0" };
 function gradeOn(g) { return (localStorage.getItem("optGrade" + g) ?? GRADE_DEFAULT[g]) === "1"; }
 function flowsOn() { return localStorage.getItem("optFlows") === "1"; }
-function feedVisible(x) { return x.type === "signal" ? (!x.grade || gradeOn(x.grade)) : flowsOn(); }
+// 只有回測「通過」的策略會跳通知、算未讀；其他（樣本不足的觀察策略）只列在通知中心
+function feedVisible(x) { return x.type === "signal" ? (x.verdict === "通過" && (!x.grade || gradeOn(x.grade))) : flowsOn(); }
 function notifiedOnce(x) {  // 同一則訊號只跳一次通知（重新整理、多個分頁也一樣）
   const key = "n:" + x.type + x.id, set = JSON.parse(localStorage.getItem("notified") || "[]");
   if (set.includes(key)) return false;

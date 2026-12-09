@@ -88,8 +88,8 @@ class TelegramNotifier:
         if not self.active or sig.get("notified"):
             return
         v = self.verdict(sig["strategy"])
-        if v == "未通過" and not self.s.alert_unvalidated:
-            self.store.mark_notified(sig["id"], -2)  # 回測未通過的策略不推播（網頁通知中心仍會顯示）
+        if v != "通過" and not self.s.alert_unvalidated:
+            self.store.mark_notified(sig["id"], -2)  # 只推播回測「通過」的策略（未通過、樣本不足都不推；網頁通知中心仍會顯示）
             return
         grade = (sig.get("params") or {}).get("grade")
         if grade and grade not in self.s.alert_grades:

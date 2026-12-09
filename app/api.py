@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from app import __version__
 from app.alerts import DISCLAIMER, TelegramNotifier
 from app.config import Settings, load_settings
-from app.backtest import CODE_VERSION, MIN_OOS, MIN_OOS_POOLED, diagnose, record_aborted, verdict_detail
+from app.backtest import CODE_VERSION, MIN_OOS, MIN_OOS_POOLED, WF_MIN_TOTAL, diagnose, record_aborted, verdict_detail
 from app.engine import Engine
 from app.flows import fetch_flow
 from app import radar
@@ -29,7 +29,7 @@ from app.sources.bybit import BybitSource
 from app.sources.demo import DemoSource
 from app.sources.okx import OkxSource
 from app.store import Store
-from app.strategies import ACTIVE_NAMES, RETIRED, STRATEGIES, STRATEGY_NAMES
+from app.strategies import ACTIVE_NAMES, EXPERIMENTAL, RETIRED, STRATEGIES, STRATEGY_NAMES
 
 log = logging.getLogger("api")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
@@ -62,7 +62,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     settings = settings or load_settings()
     set_watchlist(list(settings.watchlist), settings.max_watchlist)
     store = Store(settings.db_path)
-    store.hidden_strategies = set(RETIRED)  # 已淘汰策略的舊訊號不再出現在任何列表、績效、通知
+    store.hidden_strategies = set(RETIRED | EXPERIMENTAL)  # 淘汰／實驗策略的舊即時訊號不出現在列表、績效、通知
     state: dict = {}
     bt: dict = {"task": None, "proc": None, "status": "idle", "progress": "", "error": None,
                 "started_at": None, "cancel": False}
@@ -221,11 +221,12 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             "channels": _channels(settings),
             "account": {"usdt": settings.account_usdt, "risk_pct": settings.risk_pct},
             "paper_rule": {"grades": list(settings.paper_grades), "require_validated": settings.paper_require_validated,
-                           "radar": settings.paper_radar},
+                           "radar": settings.paper_radar, "trial": list(settings.paper_trial)},
             "paper_since": int(store.get_meta("paper_since") or 0),
             "disclaimer": DISCLAIMER,
             "strategies": ACTIVE_NAMES,
             "retired": sorted(RETIRED),
+            "experimental": sorted(EXPERIMENTAL),
             "live_strategies": list(STRATEGIES),
             "validation": _validation(store),
             "markets": [{"key": m.key, "name": m.name, "group": m.group, "note": m.note, "kind": m.kind,
@@ -257,14 +258,27 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         since = int(store.get_meta("paper_since") or 0)
         sigs = store.signals(market=market, strategy=strategy, mode="live") + \
             store.signals(market=market, strategy=strategy, mode="late")
-        paper = [x for x in sigs if x["detected_at"] >= since and (x.get("params") or {}).get("paper")]
-        watch = [x for x in sigs if x not in paper]
+        opened = [x for x in sigs if x["detected_at"] >= since and (x.get("params") or {}).get("paper")]
+        paper = [x for x in opened if not (x.get("params") or {}).get("trial")]
+        trial_sigs = [x for x in opened if (x.get("params") or {}).get("trial")]
+        watch = [x for x in sigs if x not in opened]
+        # 試驗組（樣本不足但使用者指定開模擬單）：損益另計，附回測樣本數與門檻
+        rep = store.backtest_report()
+        bt_n = {}
+        if rep and rep.get("code_version") == CODE_VERSION:
+            bt_n = {x["strategy"]: ((x.get("wf") or {}).get("checks") or [{}])[-1].get("value") for x in rep["summary"]}
+        trial = {}
+        for k in settings.paper_trial:
+            sm = summarise([x for x in trial_sigs if x["strategy"] == k])
+            sm.pop("equity"), sm.pop("monthly")
+            trial[k] = {"name": STRATEGY_NAMES.get(k, k), "summary": sm, "backtest_n": bt_n.get(k),
+                        "need": WF_MIN_TOTAL, "verdict": _validation(store).get(k, "尚未驗證")}
         per = {k: summarise([x for x in paper if x["strategy"] == k]) for k in STRATEGIES}
         for v in per.values():
             v.pop("equity"), v.pop("monthly")
         recent = sorted(sigs, key=lambda x: (x["bar_ts"], x["id"]), reverse=True)[:30]
         return {"mode": mode, "market": market, "available": bool(paper), "summary": summarise(paper),
-                "by_strategy": per, "late_count": 0, "watch_count": len(watch),
+                "by_strategy": per, "late_count": 0, "watch_count": len(watch), "trial": trial,
                 "recent": [dict(_brief(x), archived=x["detected_at"] < since) for x in recent]}
 
     @app.get("/api/flows")
@@ -316,6 +330,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                           "poor_location": (sg.get("params") or {}).get("location_ok") is False,
                           "grade": (sg.get("params") or {}).get("grade"),
                           "paper": bool((sg.get("params") or {}).get("paper")),
+                          "trial": bool((sg.get("params") or {}).get("trial")),
                           "confidence": (sg.get("params") or {}).get("confidence"),
                           "score": (sg.get("params") or {}).get("score"),
                           "tp2": sg["tp2"], "tp3": sg["tp3"],
@@ -471,6 +486,7 @@ def _brief(s: dict) -> dict:
     p = s.get("params") or {}
     out["grade"] = p.get("grade")
     out["paper"] = bool(p.get("paper"))
+    out["trial"] = bool(p.get("trial"))
     out["confidence"] = p.get("confidence")
     out["score"] = p.get("score")
     return out

@@ -80,10 +80,12 @@ def test_known_strategy_on_trending_series():
 
 
 def test_retired_strategies_removed_everywhere():
-    from app.strategies import BACKTEST_PLAN, RETIRED, STRATEGIES, ACTIVE_NAMES
-    assert RETIRED == {"model_a", "model_b", "model_c", "macd_div"}
+    from app.strategies import BACKTEST_PLAN, EXPERIMENTAL, RETIRED, STRATEGIES, ACTIVE_NAMES
+    assert RETIRED == {"vegas", "model_e"}
     assert not RETIRED & set(STRATEGIES) and not RETIRED & {k for k, _ in BACKTEST_PLAN} and not RETIRED & set(ACTIVE_NAMES)
-    assert {"model_d", "model_e", "model_f", "vegas", "vegas_vol", "supertrend"} <= set(STRATEGIES)
+    # 實驗：只回測，不即時偵測
+    assert EXPERIMENTAL <= {k for k, _ in BACKTEST_PLAN} and not EXPERIMENTAL & set(STRATEGIES)
+    assert set(STRATEGIES) == {"vegas_vol", "supertrend", "model_d", "model_f"}
 
 
 def test_verdict_detail_names_failed_criterion():
@@ -129,3 +131,25 @@ def test_walk_forward_verdict():
     tr = [mk(i, -0.1) for i in range(120)] + [mk(120 + i, 5.0 if i % 2 else -1) for i in range(30)]
     d = wf_detail(tr, 0, 150 * day, 100)
     assert d["verdict"] == "未通過" and "segments" in d["failed"]
+
+
+def test_trial_paper_rule_for_d(tmp_path):
+    import json as _j
+    from app.backtest import CODE_VERSION
+    from app.config import Settings
+    from app.engine import Engine
+    from app.markets import MARKET_BY_KEY
+    from app.store import Store
+    st = Store(str(tmp_path / "x.db"))
+    rep = {"code_version": CODE_VERSION, "summary": [
+        {"strategy": "model_d", "tf": "4h", "verdict": "樣本不足"},
+        {"strategy": "model_f", "tf": "4h", "verdict": "通過"},
+        {"strategy": "vegas_vol", "tf": "4h", "verdict": "未通過"}]}
+    st.set_meta("backtest_report", _j.dumps(rep))
+    e = Engine(Settings(data_dir=str(tmp_path)), st, {})
+    btc = MARKET_BY_KEY["BTC"]
+    ok, why = e._paper_rule(btc, "model_d", "A")
+    assert ok and why.startswith("試驗組")
+    assert e._paper_rule(btc, "model_d", "C")[0] is False      # 等級規則照樣適用
+    assert e._paper_rule(btc, "model_f", "A") == (True, "符合規則，開模擬單")
+    assert e._paper_rule(btc, "vegas_vol", "A")[0] is False    # 未通過不開

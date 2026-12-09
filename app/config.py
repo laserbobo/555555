@@ -60,6 +60,7 @@ class Settings:
     paper_grades: tuple[str, ...] = ("A", "B")
     paper_require_validated: bool = True
     paper_radar: bool = False
+    paper_trial: tuple[str, ...] = ("model_d",)  # 樣本不足但使用者指定開模擬單的策略（損益另計、不通知）
     risk_pct: float = 1.0
     alert_grades: tuple[str, ...] = ("A", "B")
     radar_signals: bool = True
@@ -113,6 +114,7 @@ def load_settings() -> Settings:
         paper_grades=tuple(g.strip().upper() for g in os.environ.get("PAPER_GRADES", "A,B").split(",") if g.strip()),
         paper_require_validated=_env_bool("PAPER_REQUIRE_VALIDATED", True),
         paper_radar=_env_bool("PAPER_RADAR", False),
+        paper_trial=tuple(k.strip() for k in os.environ.get("PAPER_TRIAL", "model_d").split(",") if k.strip()),
         risk_pct=_env_float("RISK_PCT", 1.0),
         alert_grades=tuple(g.strip().upper() for g in os.environ.get("ALERT_GRADES", "A,B").split(",") if g.strip()),
         radar_signals=_env_bool("RADAR_SIGNALS", True),

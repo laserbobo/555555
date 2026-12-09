@@ -178,10 +178,11 @@ class Engine:
                     # 發布當下檢查「門 3 關鍵位」，位置不佳的訊號照發但降級標示（不冒充完整機會）
                     g = grade_signal(bars[: sig.bar_index + 1], sig.direction, strat)
                     paper, why = self._paper_rule(market, strat, g["grade"])
+                    trial = paper and why.startswith("試驗組")
                     checks = self._checks(market, strat, sig, bars, g, mode)
                     score = sum(1 for c in checks if c["ok"])
                     conf = "高" if score >= 7 else "中" if score >= 5 else "低"
-                    sig.params = {**sig.params, **g, "paper": paper, "paper_reason": why,
+                    sig.params = {**sig.params, **g, "paper": paper, "paper_reason": why, "trial": trial,
                                   "checks": checks, "score": score, "confidence": conf}
                     sig.reasons = sig.reasons + [f"分級：{g['grade']} 級（{g['trend']}；{g['location']}）"]
                 row = self._row(market, source, sig, bar_close, now, mode, uid)
@@ -229,12 +230,15 @@ class Engine:
         不符合的訊號照樣記錄與追蹤結果，但歸在「觀察」，不算進模擬單損益。"""
         from app.backtest import strategy_verdicts
         v = strategy_verdicts(self.store).get(strat, "尚未驗證")
-        if self.s.paper_require_validated and v != "通過":
+        trial = strat in self.s.paper_trial and v == "樣本不足"
+        if self.s.paper_require_validated and v != "通過" and not trial:
             return False, f"觀察：策略驗證{v}"
         if grade not in self.s.paper_grades:
             return False, f"觀察：{grade} 級不在模擬單等級（{'、'.join(self.s.paper_grades)}）"
         if market.kind == "radar" and not self.s.paper_radar:
             return False, "觀察：雷達自動加入的幣不開模擬單"
+        if trial:
+            return True, "試驗組・樣本不足：使用者指定開模擬單，損益另計、不通知"
         return True, "符合規則，開模擬單"
 
     @staticmethod
