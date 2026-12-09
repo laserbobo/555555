@@ -14,11 +14,12 @@ from app.sources.base import TF_SECONDS, Source, SourceError
 from app.flows import COOLDOWN_SEC, detect_events
 from app.state import grade_signal, market_state
 from app.store import Store
-from app.strategies import EXIT_FLAGS, STRATEGIES, Signal
+from app.strategies import EXIT_FLAGS, LIVE_1H, STRATEGIES, Signal
 
 log = logging.getLogger("engine")
 
 MIN_BARS = 700          # EMA676 需要足夠暖機
+HISTORY_1H = 1500       # 1 小時策略保留的 K 線數
 LATE_GRACE_SEC = 900    # 收盤後 15 分鐘內偵測到才算「即時」
 
 
@@ -47,8 +48,11 @@ class Engine:
         self.tf_sec = TF_SECONDS[self.tf]
 
     # ------------------------------------------------------------ data
-    async def _fetch(self, market: Market) -> tuple[str | None, list[Candle], list[str]]:
+    async def _fetch(self, market: Market, tf: str | None = None,
+                     history: int | None = None) -> tuple[str | None, list[Candle], list[str]]:
         """依設定順序嘗試來源；優先沿用上次成功的來源，避免混用不同交易所的序列。"""
+        tf = tf or self.tf
+        history = history or self.s.history_bars
         errors: list[str] = []
         status = self.store.market_status().get(market.key, {})
         order = [s for s in self.s.sources if s in self.sources and s in market.symbols]
@@ -58,19 +62,18 @@ class Engine:
         for name in order:
             src = self.sources[name]
             symbol = market.symbols[name]
-            have = self.store.count_candles(name, market.key, self.tf)
-            limit = 50 if have >= MIN_BARS else self.s.history_bars
+            have = self.store.count_candles(name, market.key, tf)
+            limit = 50 if have >= MIN_BARS else history
             try:
-                fresh = await src.fetch_klines(symbol, self.tf, limit)
+                fresh = await src.fetch_klines(symbol, tf, limit)
             except SourceError as e:
                 errors.append(f"{name}：{e}")
                 continue
             if not fresh:
                 errors.append(f"{name}：沒有資料")
                 continue
-            self.store.upsert_candles(name, market.key, self.tf, fresh)
-            return name, self.store.load_candles(name, market.key, self.tf,
-                                                 self.s.history_bars), errors
+            self.store.upsert_candles(name, market.key, tf, fresh)
+            return name, self.store.load_candles(name, market.key, tf, history), errors
         return None, [], errors
 
     # ------------------------------------------------------------ scan
@@ -98,6 +101,20 @@ class Engine:
             errors.append(f"{source} 報價：{e}")
         if len(bars) >= MIN_BARS:
             self._process(market, source, bars, now, live_since, allow_live=not stale)
+        # 1 小時策略（ADX＋隨機 RSI）：只跑固定與自選市場（雷達幣不跑，省流量與記憶體）
+        if LIVE_1H and market.kind != "radar":
+            try:
+                s1, c1, e1 = await self._fetch(market, "1h", HISTORY_1H)
+                if s1:
+                    b1 = closed_only(c1, TF_SECONDS["1h"], now)
+                    stale1 = not b1 or now - (b1[-1].ts + 3600) > 7200
+                    if len(b1) >= MIN_BARS:
+                        self._process(market, s1, b1, now, live_since, allow_live=not stale1,
+                                      tf="1h", strategies=LIVE_1H)
+                else:
+                    errors.extend(e1)
+            except Exception:  # noqa: BLE001
+                log.exception("1h scan %s", market.key)
         recent = [s for s in self.store.signals(market=market.key)
                   if s["source"] == source and s["bar_ts"] >= (bars[-1].ts - self.tf_sec if bars else 0)]
         try:
@@ -150,9 +167,12 @@ class Engine:
                 self.store.update_flow_outcome(ev["id"], data)
 
     def _process(self, market: Market, source: str, bars: list[Candle], now: int,
-                 live_since: int, allow_live: bool) -> None:
+                 live_since: int, allow_live: bool, tf: str | None = None,
+                 strategies: dict | None = None) -> None:
+        tf = tf or self.tf
+        tf_sec = TF_SECONDS[tf]
         index = {c.ts: i for i, c in enumerate(bars)}
-        for strat, detect in STRATEGIES.items():
+        for strat, detect in (strategies or STRATEGIES).items():
             flags = EXIT_FLAGS[strat](bars) if strat in EXIT_FLAGS else None
             existing = self.store.signals(market=market.key, strategy=strat)
             # 新加入的市場或策略：從第一次掃描起才算「即時」，之前的歷史一律當回測（不產生大量遲到訊號）
@@ -162,7 +182,7 @@ class Engine:
             for sig in detect(bars):
                 if sig.bar_index < MIN_BARS - 1:
                     continue
-                bar_close = sig.bar_ts + self.tf_sec
+                bar_close = sig.bar_ts + tf_sec
                 uid = f"{market.key}:{strat}:{sig.strategy_version}:{sig.direction}:{sig.bar_ts}"
                 if any(e["uid"] == uid for e in existing):
                     continue
@@ -185,19 +205,19 @@ class Engine:
                     sig.params = {**sig.params, **g, "paper": paper, "paper_reason": why, "trial": trial,
                                   "checks": checks, "score": score, "confidence": conf}
                     sig.reasons = sig.reasons + [f"分級：{g['grade']} 級（{g['trend']}；{g['location']}）"]
-                row = self._row(market, source, sig, bar_close, now, mode, uid)
+                row = self._row(market, source, sig, bar_close, now, mode, uid, tf)
                 new_id = self.store.insert_signal(row)
                 if new_id is None:
                     continue
                 stored = self.store.signal(new_id)
                 existing.append(stored)  # type: ignore[arg-type]
-                self._grade(stored, bars, index, now, flags)  # type: ignore[arg-type]
+                self._grade(stored, bars, index, now, flags, tf_sec)  # type: ignore[arg-type]
                 existing[-1] = self.store.signal(new_id)  # type: ignore[assignment]
                 if mode == "live" and self.notifier is not None:
                     self.notifier(self.store.signal(new_id), {"market": market})  # type: ignore[arg-type]
             for e in self.store.signals(market=market.key, strategy=strat, status="OPEN"):
-                if e["source"] == source:
-                    self._grade(e, bars, index, now, flags)
+                if e["source"] == source and e["tf"] == tf:
+                    self._grade(e, bars, index, now, flags, tf_sec)
 
     def _checks(self, market: Market, strat: str, sig: Signal, bars: list[Candle], g: dict,
                 mode: str) -> list[dict]:
@@ -249,17 +269,17 @@ class Engine:
         return False
 
     def _row(self, market: Market, source: str, sig: Signal, bar_close: int, now: int,
-             mode: str, uid: str) -> dict:
+             mode: str, uid: str, tf: str | None = None) -> dict:
         return {"uid": uid, "market": market.key, "strategy": sig.strategy,
                 "strategy_version": sig.strategy_version, "direction": sig.direction,
-                "tf": self.tf, "source": source, "bar_ts": sig.bar_ts,
+                "tf": tf or self.tf, "source": source, "bar_ts": sig.bar_ts,
                 "bar_close_ts": bar_close, "detected_at": now, "mode": mode,
                 "entry": sig.entry, "stop": sig.stop, "tp1": sig.tp1, "tp2": sig.tp2,
                 "tp3": sig.tp3, "exit_plan": sig.exit_plan, "max_hold_bars": sig.max_hold_bars,
                 "reasons": sig.reasons, "params": sig.params, "costs": self.s.costs.snapshot()}
 
     def _grade(self, sig: dict, bars: list[Candle], index: dict[int, int], now: int,
-               flags: tuple[list[bool], list[bool]] | None = None) -> None:
+               flags: tuple[list[bool], list[bool]] | None = None, tf_sec: int | None = None) -> None:
         i = index.get(sig["bar_ts"])
         if i is None:
             return
@@ -268,7 +288,7 @@ class Engine:
             ef = (flags[0] if sig["direction"] == "LONG" else flags[1])[i + 1:]
         o = grade(sig["direction"], sig["entry"], sig["stop"], sig["tp1"], sig["tp2"],
                   sig["tp3"], sig["exit_plan"], sig["max_hold_bars"], bars[i + 1:],
-                  self.tf_sec, self.s.costs, exit_flags=ef)
+                  tf_sec or self.tf_sec, self.s.costs, exit_flags=ef)
         self.store.update_outcome(sig["id"], {
             "status": o.status, "tp1_hit": int(o.tp1_hit), "best_tp": o.best_tp,
             "exit_ts": o.exit_ts, "exit_reason": o.exit_reason, "gross_r": o.gross_r,

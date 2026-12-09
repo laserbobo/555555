@@ -74,9 +74,9 @@ class TelegramNotifier:
         return True
 
     def verdict(self, strategy: str) -> str:
-        from app.backtest import CODE_VERSION
+        from app.backtest import report_ok
         rep = self.store.backtest_report()
-        if not rep or rep.get("code_version") != CODE_VERSION:
+        if not report_ok(rep):
             return "尚未驗證"
         tf = "4h"
         for s in rep.get("summary", []):

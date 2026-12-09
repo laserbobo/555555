@@ -81,11 +81,12 @@ def test_known_strategy_on_trending_series():
 
 def test_retired_strategies_removed_everywhere():
     from app.strategies import BACKTEST_PLAN, EXPERIMENTAL, RETIRED, STRATEGIES, ACTIVE_NAMES
-    assert RETIRED == {"vegas", "model_e"}
+    assert RETIRED == {"vegas", "model_e", "model_a", "model_b", "model_c"}
     assert not RETIRED & set(STRATEGIES) and not RETIRED & {k for k, _ in BACKTEST_PLAN} and not RETIRED & set(ACTIVE_NAMES)
-    # 實驗：只回測，不即時偵測
-    assert EXPERIMENTAL <= {k for k, _ in BACKTEST_PLAN} and not EXPERIMENTAL & set(STRATEGIES)
-    assert set(STRATEGIES) == {"vegas_vol", "supertrend", "model_d", "model_f"}
+    from app.strategies import LIVE_1H
+    assert not EXPERIMENTAL
+    assert set(STRATEGIES) == {"vegas_vol", "supertrend", "model_d", "model_f", "macd_div"}
+    assert set(LIVE_1H) == {"adx_stochrsi"}
 
 
 def test_verdict_detail_names_failed_criterion():
@@ -141,10 +142,10 @@ def test_trial_paper_rule_for_d(tmp_path):
     from app.markets import MARKET_BY_KEY
     from app.store import Store
     st = Store(str(tmp_path / "x.db"))
+    from app.strategies import BACKTEST_PLAN
+    v = {"model_d": "樣本不足", "model_f": "通過", "vegas_vol": "未通過"}
     rep = {"code_version": CODE_VERSION, "summary": [
-        {"strategy": "model_d", "tf": "4h", "verdict": "樣本不足"},
-        {"strategy": "model_f", "tf": "4h", "verdict": "通過"},
-        {"strategy": "vegas_vol", "tf": "4h", "verdict": "未通過"}]}
+        {"strategy": k, "tf": tf, "verdict": v.get(k, "未通過")} for k, tf in BACKTEST_PLAN]}
     st.set_meta("backtest_report", _j.dumps(rep))
     e = Engine(Settings(data_dir=str(tmp_path)), st, {})
     btc = MARKET_BY_KEY["BTC"]
@@ -153,3 +154,29 @@ def test_trial_paper_rule_for_d(tmp_path):
     assert e._paper_rule(btc, "model_d", "C")[0] is False      # 等級規則照樣適用
     assert e._paper_rule(btc, "model_f", "A") == (True, "符合規則，開模擬單")
     assert e._paper_rule(btc, "vegas_vol", "A")[0] is False    # 未通過不開
+
+
+def test_report_ok_requires_all_plan_strategies():
+    from app.backtest import CODE_VERSION, report_ok
+    from app.strategies import BACKTEST_PLAN
+    full = {"code_version": CODE_VERSION, "summary": [{"strategy": k, "tf": tf} for k, tf in BACKTEST_PLAN]}
+    assert report_ok(full)
+    # 多出已移除的策略不影響
+    assert report_ok({**full, "summary": full["summary"] + [{"strategy": "model_a", "tf": "4h"}]})
+    # 少了目前名單上的策略 → 要重跑
+    assert not report_ok({**full, "summary": full["summary"][1:]})
+    assert not report_ok({**full, "code_version": "old"})
+
+
+def test_engine_1h_strategy_runs_live(tmp_path):
+    import asyncio
+    from app.config import Settings
+    from app.engine import Engine
+    from app.sources.demo import DemoSource
+    from app.store import Store
+    st = Store(str(tmp_path / "x.db"))
+    e = Engine(Settings(data_dir=str(tmp_path), sources=("demo",), demo_mode=True), st, {"demo": DemoSource()})
+    asyncio.run(e.scan_all())
+    tfs = {(s["strategy"], s["tf"]) for s in st.signals()}
+    assert ("adx_stochrsi", "1h") in tfs
+    assert all(tf == "4h" for k, tf in tfs if k != "adx_stochrsi")

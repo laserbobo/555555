@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from app import __version__
 from app.alerts import DISCLAIMER, TelegramNotifier
 from app.config import Settings, load_settings
-from app.backtest import CODE_VERSION, MIN_OOS, MIN_OOS_POOLED, WF_MIN_TOTAL, diagnose, record_aborted, verdict_detail
+from app.backtest import CODE_VERSION, report_ok, MIN_OOS, MIN_OOS_POOLED, WF_MIN_TOTAL, diagnose, record_aborted, verdict_detail
 from app.engine import Engine
 from app.flows import fetch_flow
 from app import radar
@@ -29,7 +29,7 @@ from app.sources.bybit import BybitSource
 from app.sources.demo import DemoSource
 from app.sources.okx import OkxSource
 from app.store import Store
-from app.strategies import ACTIVE_NAMES, EXPERIMENTAL, RETIRED, STRATEGIES, STRATEGY_NAMES
+from app.strategies import ACTIVE_NAMES, EXPERIMENTAL, LIVE_1H, RETIRED, STRATEGIES, STRATEGY_NAMES
 
 log = logging.getLogger("api")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
@@ -227,7 +227,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             "strategies": ACTIVE_NAMES,
             "retired": sorted(RETIRED),
             "experimental": sorted(EXPERIMENTAL),
-            "live_strategies": list(STRATEGIES),
+            "live_strategies": list(STRATEGIES) + list(LIVE_1H),
             "validation": _validation(store),
             "markets": [{"key": m.key, "name": m.name, "group": m.group, "note": m.note, "kind": m.kind,
                          "status": status.get(m.key)} for m in MARKETS],
@@ -242,7 +242,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             raise HTTPException(404, "unknown market")
         if mode == "backtest":
             rep = store.backtest_report()
-            if not rep or rep.get("code_version") != CODE_VERSION or "trades" not in rep:
+            if not report_ok(rep) or "trades" not in rep:
                 return {"mode": mode, "market": market, "available": False, "summary": summarise([]),
                         "by_strategy": {}, "recent": [], "late_count": 0}
             main_tf = {k: ("1h" if k == "adx_stochrsi" else "4h") for k in STRATEGY_NAMES}
@@ -265,7 +265,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         # 試驗組（樣本不足但使用者指定開模擬單）：損益另計，附回測樣本數與門檻
         rep = store.backtest_report()
         bt_n = {}
-        if rep and rep.get("code_version") == CODE_VERSION:
+        if report_ok(rep):
             bt_n = {x["strategy"]: ((x.get("wf") or {}).get("checks") or [{}])[-1].get("value") for x in rep["summary"]}
         trial = {}
         for k in settings.paper_trial:
@@ -326,6 +326,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             items.append({"type": "signal", "id": sg["id"], "ts": sg["detected_at"], "market": sg["market"],
                           "market_name": m.name if m else sg["market"], "direction": sg["direction"],
                           "title": STRATEGY_NAMES.get(sg["strategy"], sg["strategy"]),
+                          "strategy": sg["strategy"], "tf": sg["tf"],
                           "verdict": v, "low_confidence": low, "late": sg["mode"] == "late",
                           "poor_location": (sg.get("params") or {}).get("location_ok") is False,
                           "grade": (sg.get("params") or {}).get("grade"),
@@ -381,7 +382,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         if not rep or not rep.get("trades"):
             return {"run": None, "items": []}
         return {"run": {k: rep.get(k) for k in ("run_id", "finished_at", "code_version", "synthetic", "markets")},
-                "current": rep.get("code_version") == CODE_VERSION,
+                "current": report_ok(rep),
                 "items": [x for x in diagnose(rep) if x["strategy"] not in RETIRED]}
 
     @app.get("/api/backtest/runs")
@@ -395,7 +396,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     @app.get("/api/backtest/status")
     def backtest_status() -> dict:
         rep = store.backtest_report()
-        valid = bool(rep and rep.get("code_version") == CODE_VERSION)
+        valid = report_ok(rep)
         info = None
         if valid:
             info = {k: rep.get(k) for k in ("run_id", "started_at", "finished_at", "trigger", "costs", "code_version",
@@ -408,7 +409,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     @app.get("/api/backtest")
     def backtest() -> dict:
         rep = store.backtest_report()
-        if rep and rep.get("code_version") != CODE_VERSION:
+        if rep and not report_ok(rep):
             rep = None  # 舊版報告，等新版驗證跑完
         if rep:
             trades = rep.get("trades") or []
@@ -473,14 +474,14 @@ def _channels(settings: Settings) -> dict:
 
 def _validation(store: Store) -> dict:
     rep = store.backtest_report()
-    if not rep or rep.get("code_version") != CODE_VERSION:
+    if not report_ok(rep):
         return {}  # 舊版程式產生的報告不算數，等重跑
     return {s["strategy"]: s["verdict"] for s in rep.get("summary", []) if s["tf"] == "4h"}
 
 
 def _brief(s: dict) -> dict:
     keys = ("id", "market", "strategy", "direction", "mode", "bar_close_ts", "entry", "stop",
-            "tp1", "status", "tp1_hit", "best_tp", "exit_reason", "net_r", "ambiguous", "source")
+            "tp1", "tp2", "tp3", "tf", "status", "tp1_hit", "best_tp", "exit_reason", "net_r", "ambiguous", "source")
     out = {k: s[k] for k in keys}
     out["poor_location"] = (s.get("params") or {}).get("location_ok") is False
     p = s.get("params") or {}

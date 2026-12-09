@@ -35,10 +35,17 @@ WARMUP = {"1h": 900, "4h": 700, "1d": 100}
 IS_FRACTION = 0.7
 MIN_OOS = 15          # 單一市場
 # 報告對應的程式版本：策略、評分或驗證規則改了就升，主機會自動重跑驗證
-# 策略名單或模型規則一變，版本字串自動跟著變（舊執行自動作廢，只留在歷次回測）
-from app.models import VERSION as _MODELS_VERSION  # noqa: E402
-_PLAN_SIG = __import__("hashlib").sha1(repr((sorted(BACKTEST_PLAN), _MODELS_VERSION)).encode()).hexdigest()[:6]
-CODE_VERSION = f"bt-2026-12-09d-{_PLAN_SIG}"
+# 規則（策略、評分、驗證、模型版本）改了就手動升版；策略名單「新增」由 report_ok() 自動判斷（缺策略＝要重跑），
+# 「移除」策略不影響其他策略的結果，所以舊執行照樣有效。
+CODE_VERSION = "bt-2026-12-09d-49baed"
+
+
+def report_ok(rep: dict | None) -> bool:
+    """這份回測報告能不能當作「目前」的驗證：同規則版本，且包含目前名單上的每一個策略。"""
+    if not rep or rep.get("code_version") != CODE_VERSION:
+        return False
+    have = {(x["strategy"], x["tf"]) for x in rep.get("summary", [])}
+    return all(k in have for k in BACKTEST_PLAN)
 MIN_OOS_POOLED = 30   # 策略合計（上線判定用）
 # 滾動檢驗（使用者 2026-12-09 選定）：整段期間按時間切 WF_SEGMENTS 段
 WF_SEGMENTS = 5
@@ -487,7 +494,7 @@ if __name__ == "__main__":
 def strategy_verdicts(store: Store) -> dict[str, str]:
     """目前有效（同版本程式、已跑完）的驗證報告中，各策略在主要週期的合計結論。"""
     rep = store.backtest_report()
-    if not rep or rep.get("code_version") != CODE_VERSION:
+    if not report_ok(rep):
         return {}
     main_tf = {k: ("1h" if k == "adx_stochrsi" else "4h") for k in STRATEGY_NAMES}
     return {x["strategy"]: x["verdict"] for x in rep.get("summary", []) if x["tf"] == main_tf.get(x["strategy"])}

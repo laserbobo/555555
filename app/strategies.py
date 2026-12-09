@@ -384,11 +384,13 @@ BACKTEST_PLAN += [(k, "4h") for k in MODELS]
 # 已淘汰（使用者依真實回測決定移除）：不偵測、不開模擬單、不回測、不通知、不顯示。
 # 程式碼保留在原處；結果與原因記在 docs/knowledge/references/
 #   vegas（2026-12-09 滾動檢驗未通過，且是 Vegas＋量能出場的子集）、model_e（10 筆、虧損）
-RETIRED = {"vegas", "model_e"}
-# 實驗（2026-12-09 使用者要求用長歷史＋滾動檢驗再測一次，規則固定 r009-v2、不調參數）：
-# 只進回測，不即時偵測、不開模擬單、不通知。這次再沒通過就永久淘汰。
-EXPERIMENTAL = {"model_a", "model_b", "model_c", "macd_div"}
+#   model_a／b／c（2026-12-09 長歷史滾動檢驗再次未通過，永久淘汰）
+RETIRED = {"vegas", "model_e", "model_a", "model_b", "model_c"}
+# 實驗（只回測）：目前沒有
+EXPERIMENTAL: set = set()
 for _k in RETIRED | EXPERIMENTAL:
     STRATEGIES.pop(_k, None)
+# 1 小時即時策略（使用者 2026-12-09 要求所有剩下的策略都即時通知）
+LIVE_1H = {"adx_stochrsi": detect_adx_stochrsi}
 BACKTEST_PLAN[:] = [(k, tf) for k, tf in BACKTEST_PLAN if k not in RETIRED and (k, tf) != ("macd_div", "1d")]
 ACTIVE_NAMES = {k: v for k, v in STRATEGY_NAMES.items() if k not in RETIRED}

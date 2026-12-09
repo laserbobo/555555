@@ -200,10 +200,17 @@ function sizeText(x) {
   const qty = riskU() / risk;
   return `數量 ${num(qty)}・名目 ${(qty * x.entry).toLocaleString("en-US", { maximumFractionDigits: 0 })} U・風險 ${riskU().toFixed(2)} U`;
 }
+function pctFrom(entry, p) { const v = (p / entry - 1) * 100; return (v > 0 ? "+" : "") + v.toFixed(Math.abs(v) < 10 ? 2 : 1) + "%"; }
+function targets(x) {  // 第二目標：模型放在 tp3、其他策略放在 tp2
+  const t2 = x.tp2 || x.tp3;
+  return [["TP1", x.tp1], ["TP2", t2]].filter(([, v]) => v);
+}
 function planText(x) {
-  return `進場 ${num(x.entry)}・止損 ${num(x.stop)}（−${riskU().toFixed(2)} U）・` +
-    tpList(x).map((t) => `${t.label} ${num(t.price)}（+${t.rr ? (t.rr * riskU()).toFixed(2) : "—"} U）`).join("・") +
-    `・${sizeText(x)}`;
+  return `進場 ${num(x.entry)}・SL ${num(x.stop)}（${pctFrom(x.entry, x.stop)}）・` +
+    targets(x).map(([k, v]) => `${k} ${num(v)}（${pctFrom(x.entry, v)}）`).join("・");
+}
+function evidenceTag(v) {
+  return v === "通過" ? '<span class="tag tp2">驗證通過</span>' : '<span class="tag to">可觀察</span>';
 }
 function gradeTag(g) { return g ? `<span class="tag ${g === "A" ? "tp2" : g === "B" ? "to" : "sl"}">${g === "B" ? "B 級・觀察" : g + " 級"}</span>` : ""; }
 
@@ -271,12 +278,12 @@ function renderEquity(pts, sel = "#equity") {
 
 function renderRecent(rows) {
   const t = $("#recent");
-  t.innerHTML = "<thead><tr><th>時間</th><th>標的</th><th>方向</th><th>策略</th><th>結果</th><th>損益</th></tr></thead><tbody>" +
+  t.innerHTML = "<thead><tr><th>時間</th><th>標的</th><th>方向</th><th>策略</th><th>SL／TP</th><th>結果</th><th>損益</th></tr></thead><tbody>" +
     (rows.length ? rows.map((s) => `<tr data-id="${s.id}"><td>${tw(s.bar_close_ts)}</td><td>${esc(marketName(s.market))}</td>
       <td class="${s.direction === "LONG" ? "pos" : "neg"}">${s.direction === "LONG" ? "多" : "空"}</td>
-      <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}${s.grade ? " " + gradeTag(s.grade) : ""} ${confTag(s)} ${paperTag(s)}${s.poor_location ? ' <span class="tag to">位置不佳</span>' : ""}</td><td>${resultTag(s)}</td>
+      <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}${s.grade ? " " + gradeTag(s.grade) : ""} ${confTag(s)} ${paperTag(s)}${s.poor_location ? ' <span class="tag to">位置不佳</span>' : ""}</td><td class="sm">進場 ${num(s.entry)}<br><span class="neg">SL ${pctFrom(s.entry, s.stop)}</span>・${targets(s).map(([k, v]) => `<span class="pos">${k} ${pctFrom(s.entry, v)}</span>`).join("・")}</td><td>${resultTag(s)}</td>
       <td class="${cls(s.net_r)}">${s.net_r === null ? "" : uR(s.net_r)}</td></tr>`).join("")
-      : '<tr><td colspan="6" class="mut">尚無訊號</td></tr>') + "</tbody>";
+      : '<tr><td colspan="7" class="mut">尚無訊號</td></tr>') + "</tbody>";
   t.querySelectorAll("tbody tr[data-id]").forEach((tr) => tr.onclick = () => openSignal(tr.dataset.id));
 }
 
@@ -312,11 +319,10 @@ async function openSignal(id) {
       <div>訊號時間</div><div>${tw(s.bar_close_ts, true)}（K 線收盤）</div>
       <div>發布時間</div><div>${s.mode === "backtest" ? "回測（未即時發布）" : tw(s.detected_at, true)}</div>
       <div>進場參考</div><div>${num(s.entry)}</div>
-      <div>止損</div><div class="neg">${num(s.stop)}</div>
-      ${tpList(s).map((t) => `<div>${t.label}</div><div class="pos">${num(t.price)}（到價獲利 +${t.rr ? (t.rr * riskU()).toFixed(2) : "—"} U，報酬風險比 ${rr(t.rr)}）</div>`).join("")}
+      <div>SL 止損</div><div class="neg">${num(s.stop)}（${pctFrom(s.entry, s.stop)}）</div>
+      ${targets(s).map(([k, v]) => `<div>${k}</div><div class="pos">${num(v)}（${pctFrom(s.entry, v)}，報酬風險比 ${rr(Math.abs(v - s.entry) / Math.abs(s.entry - s.stop))}）</div>`).join("")}
       ${s.params && s.params.grade ? `<div>分級</div><div>${gradeTag(s.params.grade)} ${esc(s.params.trend || "")}；${esc(s.params.location || "")}</div>` : ""}
       <div>結果</div><div>${resultTag(s)} ${exitText}${s.exit_ts ? "・" + tw(s.exit_ts) : ""}${s.ambiguous ? "・同 K 線先後不明（算止損）" : ""}</div>
-      <div>模擬部位</div><div>${sizeText(s)}</div>
       <div>損益（扣成本）</div><div class="${cls(s.net_r)}">${uR(s.net_r)}（未扣成本 ${money(s.gross_r)}，成本 ${s.cost_r === null ? "—" : money(-s.cost_r)}）</div>
       <div>持有</div><div>${s.bars_held} 根 K 線</div>
     </div>
@@ -492,7 +498,9 @@ const GRADE_DEFAULT = { A: "1", B: "1", C: "0" };
 function gradeOn(g) { return (localStorage.getItem("optGrade" + g) ?? GRADE_DEFAULT[g]) === "1"; }
 function flowsOn() { return localStorage.getItem("optFlows") === "1"; }
 // 只有回測「通過」的策略會跳通知、算未讀；其他（樣本不足的觀察策略）只列在通知中心
-function feedVisible(x) { return x.type === "signal" ? (x.verdict === "通過" && (!x.grade || gradeOn(x.grade))) : flowsOn(); }
+function stratOn(k) { return localStorage.getItem("optStrat:" + k) !== "0"; }
+// 所有策略發訊號都通知（標示驗證等級）；可依等級與策略關掉
+function feedVisible(x) { return x.type === "signal" ? (stratOn(x.strategy) && (!x.grade || gradeOn(x.grade))) : flowsOn(); }
 function notifiedOnce(x) {  // 同一則訊號只跳一次通知（重新整理、多個分頁也一樣）
   const key = "n:" + x.type + x.id, set = JSON.parse(localStorage.getItem("notified") || "[]");
   if (set.includes(key)) return false;
@@ -502,7 +510,8 @@ function notifiedOnce(x) {  // 同一則訊號只跳一次通知（重新整理�
 let feedItems = [], feedPrimed = false;
 function feedText(x) {
   const dir = x.direction === "LONG" ? "多" : "空";
-  return x.type === "signal" ? `${x.market_name}｜${x.title}｜做${dir}` : `${x.market_name}｜資金異動｜${x.title}`;
+  const ev = x.verdict === "通過" ? "驗證通過" : "可觀察";
+  return x.type === "signal" ? `做${dir}｜${x.market_name}｜${(x.tf || "").toUpperCase()}｜${x.title}（${ev}）\n${planText(x)}` : `${x.market_name}｜資金異動｜${x.title}`;
 }
 function beep() {
   try {
@@ -539,7 +548,7 @@ function renderFeed() {
   $("#feed-list").innerHTML = (hidden ? `<p class="sm" style="padding:6px 12px">已依通知設定隱藏 ${hidden} 則（資金異動請看「資金異動」區或小幣雷達）</p>` : "") + (shown.length ? shown.map((x) => {
     const dir = x.direction === "LONG" ? "pos" : "neg";
     const tags = x.type === "signal"
-      ? `${x.late ? '<span class="tag late">遲到</span>' : ""}${gradeTag(x.grade)}${x.poor_location ? '<span class="tag to">位置不佳</span>' : ""}${confTag(x)}${paperTag(x)}`
+      ? `${evidenceTag(x.verdict)}<span class="tag">${esc((x.tf || "").toUpperCase())}</span>${x.late ? '<span class="tag late">遲到</span>' : ""}${gradeTag(x.grade)}${x.poor_location ? '<span class="tag to">位置不佳</span>' : ""}${confTag(x)}${paperTag(x)}`
       : (x.chased ? '<span class="tag to">已大幅移動</span>' : '<span class="tag open">資金異動</span>');
     const body = x.type === "signal" ? `${planText(x)}${x.status === "CLOSED" ? "・結果 " + money(x.net_r) : ""}` : esc(x.detail || "");
     return `<div class="fi ${x.ts > seen ? "new" : ""}" ${x.type === "signal" ? `data-id="${x.id}"` : ""}>
@@ -557,6 +566,12 @@ $("#opt-browser").checked = localStorage.getItem(OPT_B) === "1";
 $("#opt-sound").checked = localStorage.getItem(OPT_S) === "1";
 $("#opt-flows").checked = flowsOn();
 $("#opt-flows").onchange = (e) => { localStorage.setItem("optFlows", e.target.checked ? "1" : "0"); renderFeed(); pollFeed(); renderChannels(); };
+function renderStratOpts() {
+  const ov = state.overview; if (!ov) return;
+  const keys = (ov.live_strategies || []);
+  $("#opt-strats").innerHTML = keys.map((k) => `<label><input type="checkbox" data-k="${k}" ${stratOn(k) ? "checked" : ""}> ${esc(ov.strategies[k] || k)}</label>`).join(" ");
+  $("#opt-strats").querySelectorAll("input").forEach((el) => el.onchange = (e) => { localStorage.setItem("optStrat:" + el.dataset.k, e.target.checked ? "1" : "0"); renderFeed(); pollFeed(); });
+}
 ["A", "B", "C"].forEach((g) => {
   const el = $("#opt-g" + g.toLowerCase());
   el.checked = gradeOn(g);
@@ -636,7 +651,7 @@ function renderStatic() {
 async function refresh() {
   try {
     state.overview = await getJSON("/api/overview");
-    renderStatic(); renderTabs();
+    renderStatic(); renderTabs(); renderStratOpts();
     const radarMode = state.market === "RADAR";
     document.body.classList.toggle("radar-mode", radarMode);
     getJSON("/api/flows" + (state.market ? "?market=" + state.market : "")).then((d) => renderFlows(d.flows)).catch(() => {});
