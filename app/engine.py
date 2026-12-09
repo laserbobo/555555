@@ -270,7 +270,7 @@ class Engine:
         if sig is not None and sig.entry and abs(sig.entry - sig.stop) / sig.entry * 100 > MAX_STOP_PCT:
             # 使用者 2026-12-09：不管什麼幣，止損超過 10% 一律不通知、不開模擬單（不硬縮止損）
             return False, f"觀察：止損 {abs(sig.entry - sig.stop) / sig.entry * 100:.1f}% 超過 {MAX_STOP_PCT:g}%"
-        if not grade_in(grade, self.s.paper_grades):
+        if not self.s.paper_any_grade and not grade_in(grade, self.s.paper_grades):
             return False, f"觀察：{grade} 級不在模擬單等級（{'、'.join(self.s.paper_grades)}）"
         if market.kind == "radar" and not self.s.paper_radar:
             return False, "觀察：雷達自動加入的幣不開模擬單"

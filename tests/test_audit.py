@@ -151,7 +151,10 @@ def test_trial_paper_rule_for_d(tmp_path):
     btc = MARKET_BY_KEY["BTC"]
     ok, why = e._paper_rule(btc, "model_d", "A")
     assert ok and why.startswith("試驗組")
-    assert e._paper_rule(btc, "model_d", "C")[0] is False      # 等級規則照樣適用
+    assert e._paper_rule(btc, "model_d", "C")[0] is True       # 2026-12-09：不看四道門等級
+    from types import SimpleNamespace
+    big = SimpleNamespace(entry=100.0, stop=116.0)
+    assert e._paper_rule(btc, "model_f", "A", big)[0] is False  # 止損 > 10% 不開
     assert e._paper_rule(btc, "model_f", "A") == (True, "符合規則，開模擬單")
     assert e._paper_rule(btc, "vegas_vol", "A")[0] is False    # 未通過不開
 

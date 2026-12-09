@@ -96,7 +96,7 @@ class TelegramNotifier:
         if sig.get("entry") and abs(sig["entry"] - sig["stop"]) / sig["entry"] * 100 > MAX_STOP_PCT:
             self.store.mark_notified(sig["id"], -4)  # 止損超過 10%，不推播
             return
-        if grade and not grade_in(grade, self.s.alert_grades):
+        if not self.s.paper_any_grade and grade and not grade_in(grade, self.s.alert_grades):
             self.store.mark_notified(sig["id"], -4)  # 等級不在 ALERT_GRADES，不推播；網頁照樣顯示
             return
         if not self._quota():

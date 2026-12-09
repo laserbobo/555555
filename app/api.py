@@ -221,7 +221,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             "alerts": bool(settings.alerts_enabled and settings.telegram_bot_token),
             "channels": _channels(settings),
             "account": {"usdt": settings.account_usdt, "risk_pct": settings.risk_pct},
-            "paper_rule": {"grades": list(settings.paper_grades), "require_validated": settings.paper_require_validated,
+            "paper_rule": {"grades": [] if settings.paper_any_grade else list(settings.paper_grades), "any_grade": settings.paper_any_grade, "require_validated": settings.paper_require_validated,
                            "radar": settings.paper_radar, "trial": list(settings.paper_trial)},
             "paper_since": int(store.get_meta("paper_since") or 0),
             "disclaimer": DISCLAIMER,

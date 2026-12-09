@@ -85,13 +85,13 @@ function renderSummary(data) {
   const ov = state.overview;
   const pr = ov.paper_rule || {};
   $("#perf-title").textContent = "即時模擬單績效（上線後自動開的模擬單，非真實下單）";
-  $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：${pr.require_validated ? "策略在已完成的回測中「通過」、" : ""}等級 ${(pr.grades || []).join("、")}${pr.radar ? "" : "、不是雷達自動加入的幣"}。不符合的標「不開模擬單」（目前 ${data.watch_count || 0} 筆），不算進損益。回測結果在下方「回測與驗證」。`;
+  $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：${pr.require_validated ? "策略在已完成的回測中「通過」、" : ""}${pr.any_grade ? "不限四道門等級" : "等級 " + (pr.grades || []).join("、")}、止損 ≤ 10%${pr.radar ? "" : "、不是雷達自動加入的幣"}。不符合的標「不開模擬單」（目前 ${data.watch_count || 0} 筆），不算進損益。回測結果在下方「回測與驗證」。`;
   renderTrial(data.trial || {});
   const show = data.available && (s.closed > 0 || s.open > 0);
   $("#perf-body").hidden = !show;
   $("#perf-empty").hidden = show;
   if (!show) {
-    $("#perf-empty").textContent = "還沒有符合規則的模擬單，所以沒有績效數字。新的 A／B 級、且策略已通過回測的訊號出現後才會開單。";
+    $("#perf-empty").textContent = "還沒有符合規則的模擬單，所以沒有績效數字。通過回測的策略出現新訊號（止損 ≤ 10%、非雷達幣）後才會開單。";
     renderRecent(data.recent);
     return;
   }
@@ -222,7 +222,7 @@ function gradeTag(g, x) {
   if (!g) return "";
   if (g === "B" || (g === "A" && x && x.checks_n === 8)) return `<span class="tag late" title="切換新規則前產生的訊號">舊規則・${g}</span>`;
   if (x && stopPct(x) > MAX_STOP_PCT) return `<span class="tag sl" title="止損距離超過 ${MAX_STOP_PCT}%，不通知、不開模擬單">不通知・止損 ${stopPct(x).toFixed(1)}%</span>`;
-  return `<span class="tag ${gradeOn(g) ? "tp2" : "sl"}">${gradeOn(g) ? "通知" : "不通知"}・${GRADE_WORD[g] || g}</span>`;
+  return `<span class="tag ${NOTIFY_GRADES.has(g) ? "tp2" : "be"}" title="四道門等級（只當參考標籤）">四道門 ${GRADE_WORD[g] || g}</span>`;
 }
 
 function renderOpen(rows) {
@@ -544,7 +544,8 @@ const FEED_SEEN = "feedSeen", OPT_B = "optBrowser", OPT_S = "optSound";
 const NOTIFY_GRADES = new Set(["A", "B1", "B2"]);
 const MAX_STOP_PCT = 10;
 function stopPct(x) { return x && x.entry && x.stop ? Math.abs(x.stop / x.entry - 1) * 100 : 0; }
-function gradeOn(g, x) { return NOTIFY_GRADES.has(g) && !(x && stopPct(x) > MAX_STOP_PCT); }
+// 使用者 2026-12-09（後）：符合策略就通知，不看四道門等級（等級只當標籤）；止損 > 10% 仍不通知
+function gradeOn(g, x) { return !(x && stopPct(x) > MAX_STOP_PCT); }
 function flowsOn() { return localStorage.getItem("optFlows") === "1"; }
 // 只有回測「通過」的策略會跳通知、算未讀；其他（樣本不足的觀察策略）只列在通知中心
 function stratOn(k) { return localStorage.getItem("optStrat:" + k) !== "0"; }
@@ -604,7 +605,7 @@ function renderFeed() {
     return `<div class="fi ${x.ts > seen ? "new" : ""}" ${x.type === "signal" ? `data-id="${x.id}"` : ""}>
       <div><span class="${dir}">${x.type === "signal" ? (x.direction === "LONG" ? "做多" : "做空") : "●"}</span> <b>${esc(x.market_name)}</b> ${esc(x.title)} ${tags}</div>
       <div class="sm">${tw(x.ts)}・${body}</div></div>`;
-  }).join("") : '<p class="mut" style="padding:12px">目前沒有通知。四道門「通知」級（A／B1／B2）的新訊號會出現在這裡。</p>');
+  }).join("") : '<p class="mut" style="padding:12px">目前沒有通知。符合策略的新訊號（止損 ≤ 10%）會出現在這裡。</p>');
   $("#feed-list").querySelectorAll(".fi[data-id]").forEach((d) => d.onclick = () => { $("#inbox").hidden = true; openSignal(d.dataset.id); });
 }
 // ✉️ 通知訊息（已發出的通知清單）；🔔 只放設定
@@ -636,7 +637,7 @@ $("#opt-sound").onchange = (e) => { localStorage.setItem(OPT_S, e.target.checked
 function renderChannels() {
   const ch = state.overview?.channels; if (!ch) return;
   const b = localStorage.getItem(OPT_B) === "1" ? "開" : "關", snd = localStorage.getItem(OPT_S) === "1" ? "開" : "關";
-  const gs = "A／B1／B2（C、空間不足不通知）";
+  const gs = "符合策略就通知（不限四道門等級；止損 > 10% 不通知）";
   $("#channels").textContent = `通知管道：網頁通知中心 ${ch.web}・瀏覽器通知 ${b}・提示音 ${snd}・Telegram ${ch.telegram}・通知等級 ${gs}・資金異動通知 ${flowsOn() ? "開" : "關"}`;
 }
 
