@@ -37,7 +37,7 @@ MIN_OOS = 15          # 單一市場
 # 報告對應的程式版本：策略、評分或驗證規則改了就升，主機會自動重跑驗證
 # 規則（策略、評分、驗證、模型版本）改了就手動升版；策略名單「新增」由 report_ok() 自動判斷（缺策略＝要重跑），
 # 「移除」策略不影響其他策略的結果，所以舊執行照樣有效。
-CODE_VERSION = "bt-2026-12-09h-stopcap"
+CODE_VERSION = "bt-2026-12-09i-tightstop"
 
 
 def report_ok(rep: dict | None) -> bool:
@@ -56,6 +56,7 @@ WF_MIN_TOTAL_MARKET = 50
 
 # 止損方案對照（只回測，不影響即時）：現行／止損上限 10%（超過就不做）／緊止損／緊止損＋上限
 STOP_CAP_PCT = 10.0
+STOP_COMPARE = False   # 使用者 2026-12-09 已依對照選定方案（Vegas、超級趨勢緊止損；全部上限 10%）；不再每次多跑三倍
 STOP_VARIANTS = ("現行", "上限10%", "緊止損", "緊止損＋上限10%")
 TIGHT_BUFFER = {"vegas_vol": 0.5, "adx_stochrsi": 0.5, "macd_div": 0.5}   # 訊號 K 線高低點外 0.5 ATR（原 1–2 ATR）
 TIGHT_CAP_ATR = {"supertrend": 1.5, "model_d": 2.0, "model_f": 2.0}       # 止損最多這麼多 ATR
@@ -104,6 +105,8 @@ def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
             continue
         if atr_v is not None:
             s = tighten(s, strategy, candles, atr_v[s.bar_index] or 0.0)
+        if variant == "現行" and s.entry and abs(s.entry - s.stop) / s.entry * 100 > STOP_CAP_PCT:
+            continue  # 即時規則：止損 > 10% 不開單、不通知 → 回測也不算（2026-12-09 起）
         if "上限" in variant and s.entry and abs(s.entry - s.stop) / s.entry * 100 > STOP_CAP_PCT:
             continue
         bar_close = s.bar_ts + tf_sec
@@ -275,9 +278,10 @@ def market_rows(m, hist: dict, settings: Settings) -> tuple[list[dict], dict]:
         sigs = ALL_DETECTORS[strategy](candles)
         flags = EXIT_FLAGS[strategy](candles) if strategy in EXIT_FLAGS else None
         trades = simulate(strategy, candles, tf, settings, sub, sigs=sigs, flags=flags)
-        for vname in STOP_VARIANTS[1:]:
-            vt = simulate(strategy, candles, tf, settings, sub, variant=vname, sigs=sigs, flags=flags, with_grade=False)
-            variants.setdefault((strategy, tf, vname), []).extend({**t, "market": m.key} for t in vt)
+        if STOP_COMPARE:
+            for vname in STOP_VARIANTS[1:]:
+                vt = simulate(strategy, candles, tf, settings, sub, variant=vname, sigs=sigs, flags=flags, with_grade=False)
+                variants.setdefault((strategy, tf, vname), []).extend({**t, "market": m.key} for t in vt)
         row.update({"from": start, "to": end, "cut": cut, **evaluate(trades, cut)})
         wf = wf_detail(trades, start, end, WF_MIN_TOTAL_MARKET)
         row.update({"verdict": wf["verdict"], "wf": wf})
@@ -415,7 +419,7 @@ def stop_compare(pooled: dict) -> list[dict]:
 def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
     variants = {k: v for k, v in pooled.items() if len(k) == 3}
     pooled = {k: v for k, v in pooled.items() if len(k) == 2}
-    stops = stop_compare({**pooled, **variants})
+    stops = stop_compare({**pooled, **variants}) if variants else []
     summary = []
     n_markets: dict = {}
     for r in rows:

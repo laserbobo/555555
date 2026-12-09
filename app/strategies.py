@@ -240,12 +240,27 @@ def vegas_exit_flags(candles: list[Candle]) -> tuple[list[bool], list[bool]]:
     return long_f, short_f
 
 
+TIGHT_VEGAS_ATR = 0.5       # Vegas＋量能：止損在訊號 K 線外 0.5 ATR
+TIGHT_ST_ATR = 1.5          # 超級趨勢：止損最多 1.5 ATR（ATR14）
+
+
 def detect_vegas_vol(candles: list[Candle]) -> list[Signal]:
     """與 Vegas 隧道回踩同樣的進場與 ATR 止損；出場改為 R004 原文：1R 出一半並保本，
     其餘依「跌破隧道＋成交量」規則出場（不設固定 3R）。"""
     out = []
+    a14 = atr(candles, 14)
     for s in detect_vegas(candles):
-        s.strategy, s.strategy_version = "vegas_vol", "vegas-vol-exit-v1"
+        s.strategy, s.strategy_version = "vegas_vol", "vegas-vol-exit-v2"
+        # v2（使用者 2026-12-09 依止損方案對照採用）：止損改為訊號 K 線高低點外 0.5 ATR（原 1–2 ATR），TP1 仍為 1R
+        av = a14[s.bar_index]
+        if av:
+            c = candles[s.bar_index]
+            sgn = 1 if s.direction == "LONG" else -1
+            new = c.low - TIGHT_VEGAS_ATR * av if sgn > 0 else c.high + TIGHT_VEGAS_ATR * av
+            if 0 < sgn * (s.entry - new) < sgn * (s.entry - s.stop):
+                s.stop = new
+                s.tp1 = s.entry + sgn * abs(s.entry - new)
+                s.reasons = [r if not r.startswith("止損") else f"止損：訊號 K 線{'低' if sgn > 0 else '高'}點外 {TIGHT_VEGAS_ATR} ATR（{new:.6g}）" for r in s.reasons]
         s.exit_plan, s.max_hold_bars, s.tp2, s.tp3 = "half_tp1_trail", VEGAS_VOL_PARAMS["max_hold_bars"], None, None
         s.reasons[-1] = ("出場：1R 出一半並將止損移到進場價；其餘在收盤跌破隧道時出場——"
                          "爆量（≥ 前 20 根均量 3 倍）立即出場，否則給 6 根 K 線收回隧道")
@@ -272,6 +287,7 @@ def detect_supertrend(candles: list[Candle]) -> list[Signal]:
     p = ST_PARAMS
     line, d = supertrend(candles, p["atr"], p["mult"])
     chop = choppiness(candles, p["chop_len"])
+    a14 = atr(candles, 14)
     out: list[Signal] = []
     for i in range(1, len(candles)):
         if line[i] is None or chop[i] is None or d[i - 1] == 0 or d[i] == d[i - 1]:
@@ -287,13 +303,17 @@ def detect_supertrend(candles: list[Candle]) -> list[Signal]:
         if risk <= 0 or (direction == "LONG" and stop >= entry) or (direction == "SHORT" and stop <= entry):  # type: ignore[operator]
             continue
         sgn = 1 if direction == "LONG" else -1
+        # v2（使用者 2026-12-09 依止損方案對照採用）：止損最多 1.5 ATR，超級趨勢線更近就用線
+        if a14[i] and risk > TIGHT_ST_ATR * a14[i]:  # type: ignore[operator]
+            stop = entry - sgn * TIGHT_ST_ATR * a14[i]  # type: ignore[operator]
+            risk = abs(entry - stop)
         out.append(Signal(
-            strategy="supertrend", strategy_version="supertrend-chop-v1", direction=direction,
+            strategy="supertrend", strategy_version="supertrend-chop-v2", direction=direction,
             bar_index=i, bar_ts=c.ts, entry=entry, stop=stop, tp1=entry + sgn * risk,  # type: ignore[arg-type]
             tp2=None, tp3=None, exit_plan="half_tp1_trail", max_hold_bars=p["max_hold_bars"],
             reasons=[f"方向：超級趨勢（ATR10×2.5）剛翻{'多' if sgn > 0 else '空'}，且本根為{'陽' if sgn > 0 else '陰'}線",
                      f"過濾：震盪指數 CHOP = {chop[i]:.1f}（≤ 61.8，非震盪）",
-                     f"止損：超級趨勢線 {stop:.6g}",
+                     f"止損：{stop:.6g}（超級趨勢線，最多 {TIGHT_ST_ATR} ATR）",
                      "出場：1R 出一半並保本，其餘在收盤穿越超級趨勢線時出場"],
             params=dict(p)))
     return out

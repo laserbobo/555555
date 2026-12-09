@@ -476,17 +476,8 @@ function renderValidation(rep, all, curve) {
   $("#bt-curve-note").textContent = `（${state.btStrategy ? names[state.btStrategy] : "全部策略合計"}・${mname}・已扣成本）`;
   const cs = curve ? curve.summary : { equity: [], monthly: [] };
   renderEquity(cs.equity || [], "#bt-equity");
-  renderStopCompare(rep.stop_compare);
 }
 
-function renderStopCompare(rows) {
-  const t = $("#stopcmp");
-  if (!rows || !rows.length) { t.innerHTML = '<tbody><tr><td class="mut">這次回測沒有止損方案對照（請再按一次「執行回測」）。</td></tr></tbody>'; return; }
-  const vt = (v) => `<span class="tag ${v === "通過" ? "tp2" : v === "未通過" ? "sl" : "to"}">${esc(v)}</span>`;
-  t.innerHTML = "<thead><tr><th>策略・方案</th><th>筆數</th><th>勝率</th><th>到 TP1</th><th>平均每筆</th><th>合計</th><th>止損中位數／最大</th><th>結論</th></tr></thead><tbody>" +
-    rows.map((r) => `<tr><td colspan="8" class="sm"><b>${esc(r.strategy_name)}</b> <span class="mut">${r.tf.toUpperCase()}</span></td></tr>` +
-      Object.entries(r.variants).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.n}</td><td>${pct(v.win_rate)}</td><td>${pct(v.tp1_rate)}</td><td class="${cls(v.avg_r)}">${uR(v.avg_r)}</td><td class="${cls(v.total_r)}">${uR(v.total_r)}</td><td>${v.sl_median ?? "—"}%／${v.sl_max ?? "—"}%</td><td>${vt(v.verdict)}</td></tr>`).join("")).join("") + "</tbody>";
-}
 
 function renderStopCompare(rows) {
   const t = $("#stopcmp");
