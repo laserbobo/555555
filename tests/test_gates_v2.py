@@ -94,3 +94,22 @@ def test_turning_early_triggers_when_vegas_not_aligned_yet():
 
 
 CS_FULL = synthetic_series("BTC", "4h", 1_780_000_000)
+
+
+def test_wb_score_and_1h_confirm_on_aligned_data():
+    import collections
+    from app.backtest import simulate
+    from app.config import Settings
+    from app.indicators import Candle
+    from app.score import score_signal
+    h1 = synthetic_series("ETH", "1h", 1_780_000_000)[-12000:]
+    g = collections.OrderedDict()
+    for c in h1:
+        g.setdefault(c.ts - c.ts % 14400, []).append(c)
+    c4 = [Candle(k, v[0].open, max(x.high for x in v), min(x.low for x in v), v[-1].close, sum(x.volume for x in v))
+          for k, v in g.items() if len(v) == 4]
+    sc = score_signal(c4, "LONG", "ETH", {}, None, None, {"funding_rate": 0.002})
+    assert 0 <= sc["score"] <= 89 and any("資金費率" in x or "1H" in x for x in sc["caps"])
+    tr = simulate("supertrend", c4, "4h", Settings(), market_key="ETH", btc_close={}, h1=h1)
+    assert tr and all(t["score"] is not None for t in tr)
+    assert any(t["confirm"] and t["confirm"].get("net_r") is not None for t in tr)

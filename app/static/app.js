@@ -341,6 +341,7 @@ async function openSignal(id) {
       <div>進場參考</div><div>${num(s.entry)}</div>
       <div>SL 止損</div><div class="neg">${num(s.stop)}（${pctFrom(s.entry, s.stop)}）</div>
       ${targets(s).map(([k, v]) => `<div>${k}</div><div class="pos">${num(v)}（${pctFrom(s.entry, v)}，報酬風險比 ${rr(Math.abs(v - s.entry) / Math.abs(s.entry - s.stop))}）</div>`).join("")}
+      ${s.params && s.params.wb && s.params.wb.score !== null && s.params.wb.score !== undefined ? `<div>評分（試算）</div><div>${s.params.wb.score} 分 <span class="sm mut">方向 ${s.params.wb.direction_score}・品質 ${s.params.wb.quality}${(s.params.wb.caps || []).length ? "・被壓：" + esc(s.params.wb.caps.join("、")) : ""}</span></div>` : ""}
       ${s.params && s.params.grade ? `<div>分級</div><div>${gradeTag(s.params.grade, { entry: s.entry, stop: s.stop, checks_n: (s.params.checks || []).length })} ${esc(s.params.trend || "")}；${esc(s.params.location || "")}</div>` : ""}
       <div>結果</div><div>${resultTag(s)} ${exitText}${s.exit_ts ? "・" + tw(s.exit_ts) : ""}${s.ambiguous ? "・同 K 線先後不明（算止損）" : ""}</div>
       <div>損益（扣成本）</div><div class="${cls(s.net_r)}">${uR(s.net_r)}（未扣成本 ${money(s.gross_r)}，成本 ${s.cost_r === null ? "—" : money(-s.cost_r)}）</div>
@@ -483,6 +484,7 @@ function renderValidation(rep, all, curve) {
   $("#bt-curve-note").textContent = `（${state.btStrategy ? names[state.btStrategy] : "全部策略合計"}・${mname}・已扣成本）`;
   const cs = curve ? curve.summary : { equity: [], monthly: [] };
   renderEquity(cs.equity || [], "#bt-equity");
+  renderScoreCompare(rep.score_compare);
 }
 
 
@@ -513,6 +515,15 @@ function renderPrelaunch(pl) {
     row("改前 A＋B", v.v1_ab) + row("改後 A＋B1＋B2", v.v2_ab) +
     row("其中只靠日線區 1 ATR 才到位", v.wide_1atr) + row("其中屬於轉折初期", v.turning) +
     `<tr><td colspan="8" class="sm">A 與 B 差異　改前：${dv(pl.a_vs_b.v1)}<br>改後：${dv(pl.a_vs_b.v2)}<br><b>${esc(pl.suggestion)}</b></td></tr></tbody>`;
+}
+
+function renderScoreCompare(rows) {
+  const t = $("#scorecmp");
+  $("#sc-hint").textContent = "全部市場合計、每筆倉位 " + posU() + " U、已扣成本。分數組：只拿那個分數區間的訊號；1H 確認版：訊號收盤後下一根 1H 收盤要順向才進場（進場價改成那根 1H 收盤）。回測沒有歷史資金費率、持倉量、多空比，這三項只在即時訊號計分。比「現行」好才值得改。";
+  if (!rows || !rows.length) { t.innerHTML = '<tbody><tr><td class="mut">這次回測沒有評分對照（請再按一次「執行回測」）。</td></tr></tbody>'; return; }
+  t.innerHTML = "<thead><tr><th>策略・版本</th><th>筆數</th><th>勝率</th><th>平均每筆</th><th>合計</th></tr></thead><tbody>" +
+    rows.map((r) => `<tr><td colspan="5" class="sm"><b>${esc(r.strategy_name)}</b></td></tr>` +
+      Object.entries(r.groups).map(([k, v]) => `<tr${k.startsWith("現行") ? ' style="font-weight:600"' : ""}><td>${esc(k)}</td><td>${v.n}</td><td>${pct(v.win_rate)}</td><td class="${cls(v.avg)}">${uR(v.avg)}</td><td class="${cls(v.total)}">${v.n ? uR(v.total) : "—"}</td></tr>`).join("")).join("") + "</tbody>";
 }
 
 function usd(x) { return x === null || x === undefined ? "—" : x >= 1e9 ? "$" + (x / 1e9).toFixed(2) + "B" : "$" + (x / 1e6).toFixed(0) + "M"; }

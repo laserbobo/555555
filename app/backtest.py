@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import bisect
 import asyncio
 import json
 import os
@@ -23,6 +24,7 @@ from app.config import Settings, load_settings
 from app.grading import grade
 from app.indicators import Candle, atr
 from app.markets import MARKETS, set_watchlist
+from app.score import score_signal
 from app.state import grade_signal
 from app.metrics import TAIPEI, as_ret, summarise
 from app.sources.base import TF_SECONDS, SourceError
@@ -37,7 +39,7 @@ MIN_OOS = 15          # 單一市場
 # 報告對應的程式版本：策略、評分或驗證規則改了就升，主機會自動重跑驗證
 # 規則（策略、評分、驗證、模型版本）改了就手動升版；策略名單「新增」由 report_ok() 自動判斷（缺策略＝要重跑），
 # 「移除」策略不影響其他策略的結果，所以舊執行照樣有效。
-CODE_VERSION = "bt-2026-12-09j-fixedpos"
+CODE_VERSION = "bt-2026-12-09k-score"
 
 
 USER_MIN_N = 30
@@ -106,10 +108,41 @@ def tighten(s, strategy: str, candles: list[Candle], a: float):
     return t
 
 
+def confirm_1h_trade(s, h1: list, k: int, candles: list, idx_of: dict, flags, settings: Settings) -> dict | None:
+    """1H 確認版（只回測）：訊號收盤後的第一根 1H 收盤要順向才進場，進場價改成那根 1H 收盤；止損與目標價不變。
+    回傳 {"net_r", "risk_pct", ...}；沒確認或價格已越過 TP1 → {"skip": True}。"""
+    if k >= len(h1):
+        return None
+    sg = 1 if s.direction == "LONG" else -1
+    first = h1[k]
+    if (first.close - s.entry) * sg <= 0:
+        return {"skip": True}
+    entry = first.close
+    if (s.stop - entry) * sg >= 0 or (s.tp1 - entry) * sg <= 0:
+        return {"skip": True}
+    side = None
+    if flags is not None:
+        side = flags[0] if s.direction == "LONG" else flags[1]
+    bars = h1[k + 1: k + 1 + s.max_hold_bars * 4]
+    ef = None
+    if side is not None:
+        ef = []
+        for c in bars:
+            i4 = idx_of.get(c.ts - c.ts % 14400)
+            ef.append(bool(i4 is not None and (c.ts + 3600) % 14400 == 0 and side[i4]))
+    o = grade(s.direction, entry, s.stop, s.tp1, s.tp2, s.tp3, s.exit_plan, s.max_hold_bars * 4,
+              bars, 3600, settings.costs, exit_flags=ef)
+    if o.status != "CLOSED":
+        return None
+    return {"net_r": o.net_r, "risk_pct": round(abs(entry - s.stop) / entry * 100, 4), "tp1_hit": o.tp1_hit}
+
+
 def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
-             sub_bars: dict | None = None, variant: str = "現行", sigs=None, flags=None,
-             with_grade: bool = True) -> list[dict]:
+             sub_bars: dict | None = None, market_key: str = "", variant: str = "現行", sigs=None, flags=None,
+             with_grade: bool = True, btc_close: dict | None = None, h1: list | None = None) -> list[dict]:
     tf_sec = TF_SECONDS[tf]
+    h1_ts = [c.ts for c in h1] if h1 else None
+    idx_of = {c.ts: i for i, c in enumerate(candles)} if h1 else None
     if sigs is None:
         sigs = ALL_DETECTORS[strategy](candles)
     if flags is None:
@@ -144,7 +177,14 @@ def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
                            "risk_pct": round(abs(s.entry - s.stop) / s.entry * 100, 4) if s.entry else None})
             continue
         g = grade_signal(candles[: s.bar_index + 1], s.direction, strategy, (s.params or {}).get("break_level"), sig=s)
+        sc, conf = None, None
+        if h1 is not None and tf == "4h":
+            k = bisect.bisect_left(h1_ts, bar_close)
+            after = h1[k: k + 1]
+            sc = score_signal(candles[: s.bar_index + 1], s.direction, market_key, btc_close, after, h1[max(0, k - 200): k])
+            conf = confirm_1h_trade(s, h1, k, candles, idx_of, flags, settings)
         trades.append({"bar_close_ts": bar_close, "direction": s.direction, "status": "CLOSED",
+                       "score": sc.get("score") if sc else None, "confirm": conf,
                        "grade": g["grade"], "grade_v1": g["grade_v1"], "grade_v2": g["grade_v2"],
                        "v2_turning": g["v2_turning"], "v2_loc_wide": g["v2_loc_wide"],
                        "exit_ts": o.exit_ts, "net_r": o.net_r, "gross_r": o.gross_r,
@@ -272,7 +312,7 @@ def _sub_map(small: list[Candle], big_sec: int) -> dict[int, list[Candle]]:
     return out
 
 
-def market_rows(m, hist: dict, settings: Settings) -> tuple[list[dict], dict]:
+def market_rows(m, hist: dict, settings: Settings, btc_close: dict | None = None) -> tuple[list[dict], dict]:
     """單一市場：hist = {tf: (source, candles)} → (各策略明細列, {(策略, 週期): 交易})。"""
     rows: list[dict] = []
     pooled: dict[tuple[str, str], list[dict]] = {}
@@ -294,7 +334,12 @@ def market_rows(m, hist: dict, settings: Settings) -> tuple[list[dict], dict]:
             sub = _sub_map(hist["1h"][1], TF_SECONDS["4h"])
         sigs = ALL_DETECTORS[strategy](candles)
         flags = EXIT_FLAGS[strategy](candles) if strategy in EXIT_FLAGS else None
-        trades = simulate(strategy, candles, tf, settings, sub, sigs=sigs, flags=flags)
+        h1 = hist.get("1h", (None, []))[1] if tf == "4h" else None
+        if h1:
+            h1 = [c for c in h1 if c.ts + 3600 <= now]
+        trades = simulate(strategy, candles, tf, settings, sub, market_key=m.key, sigs=sigs, flags=flags,
+                          btc_close=btc_close if m.key != "BTC" else {c.ts: c.close for c in candles},
+                          h1=h1 or None)
         if STOP_COMPARE:
             for vname in STOP_VARIANTS[1:]:
                 vt = simulate(strategy, candles, tf, settings, sub, variant=vname, sigs=sigs, flags=flags, with_grade=False)
@@ -309,7 +354,7 @@ def market_rows(m, hist: dict, settings: Settings) -> tuple[list[dict], dict]:
     return rows, pooled
 
 
-TRADE_KEYS = ("strategy", "tf", "market", "direction", "bar_close_ts", "exit_ts", "net_r", "gross_r",
+TRADE_KEYS = ("score", "confirm", "strategy", "tf", "market", "direction", "bar_close_ts", "exit_ts", "net_r", "gross_r",
               "tp1_hit", "best_tp", "ambiguous", "exit_reason", "grade", "grade_v1", "grade_v2",
               "v2_turning", "v2_loc_wide", "oos", "risk_pct", "hold_h")
 
@@ -433,6 +478,35 @@ def stop_compare(pooled: dict) -> list[dict]:
     return out
 
 
+def _grp(ts: list[dict]) -> dict:
+    """一組交易（固定倉位口徑）：筆數、勝率、平均與合計（占倉位報酬率，網頁乘倉位）。"""
+    rs = [as_ret(t)["net_r"] for t in ts if t.get("net_r") is not None]
+    n = len(rs)
+    return {"n": n, "win_rate": round(sum(1 for x in rs if x > 0) / n, 4) if n else None,
+            "avg": sum(rs) / n if n else None, "total": sum(rs)}
+
+
+def score_compare(pooled: dict) -> list[dict]:
+    """R010 評分與 1H 確認的回測對照（只回測）：現行（全部訊號）vs 分數 90+／85–89／<85 vs 1H 確認版。"""
+    out = []
+    for strategy, tf in BACKTEST_PLAN:
+        ts = [t for t in pooled.get((strategy, tf), []) if t.get("net_r") is not None]
+        if not ts or tf != "4h":
+            continue
+        conf = [{"net_r": t["confirm"]["net_r"], "risk_pct": t["confirm"]["risk_pct"]}
+                for t in ts if t.get("confirm") and not t["confirm"].get("skip") and t["confirm"].get("net_r") is not None]
+        sc = [t for t in ts if t.get("score") is not None]
+        out.append({"strategy": strategy, "strategy_name": STRATEGY_NAMES[strategy], "groups": {
+            "現行（全部）": _grp(ts),
+            "分數 90+": _grp([t for t in sc if t["score"] >= 90]),
+            "分數 85–89": _grp([t for t in sc if 85 <= t["score"] < 90]),
+            "分數 <85": _grp([t for t in sc if t["score"] < 85]),
+            "分數 ≥85": _grp([t for t in sc if t["score"] >= 85]),
+            "1H 確認版": _grp(conf),
+        }})
+    return out
+
+
 def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
     variants = {k: v for k, v in pooled.items() if len(k) == 3}
     pooled = {k: v for k, v in pooled.items() if len(k) == 2}
@@ -469,6 +543,7 @@ def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
             "markets": sorted({r["market"] for r in rows}), "rows": rows, "summary": summary,
             "prelaunch": prelaunch([t for ts in pooled.values() for t in ts]),
             "stop_compare": stops,
+            "score_compare": score_compare(pooled),
             "trades": [{k: t.get(k) for k in TRADE_KEYS} for ts in pooled.values() for t in ts]}
 
 
@@ -541,9 +616,10 @@ def run_all(histories: dict, settings: Settings) -> dict:
     """histories: {(market, tf): (source, candles)} → 報告。純計算。"""
     rows: list[dict] = []
     pooled: dict = {}
+    btc = {c.ts: c.close for c in histories.get(("BTC", "4h"), (None, []))[1]}
     for m in [x for x in MARKETS if x.kind != "radar"]:
         hist = {tf: v for (k, tf), v in histories.items() if k == m.key}
-        r, p = market_rows(m, hist, settings)
+        r, p = market_rows(m, hist, settings, btc)
         rows += r
         _merge(pooled, p)
     return assemble(rows, pooled, settings)
@@ -618,11 +694,13 @@ async def run_backtest(settings: Settings, store: Store, sources: dict, log=prin
     """完整驗證回測。progress(文字) 回報進度。結果帶執行編號、資料來源與期間，存成報告。"""
     started = int(time.time())
     run_id = time.strftime("%Y%m%d-%H%M%S", time.gmtime(started))
-    tfs = sorted({tf for _, tf in BACKTEST_PLAN})
+    # 1H 一定要抓：4H 同 K 線先後判定、評分（1H RSI）與 1H 確認版都要用（ADX 移除後曾漏抓，v0.4.37 修正）
+    tfs = sorted({tf for _, tf in BACKTEST_PLAN} | {"1h"})
     rows: list[dict] = []
     pooled: dict = {}
     data_info: list[dict] = []
     markets = [x for x in MARKETS if x.kind != "radar"]  # 雷達幣名單會變，不納入驗證
+    btc_close: dict = {}
     # 一次只把一個市場的歷史放進記憶體（1GB 主機），算完就丟
     for k, m in enumerate(markets, start=1):
         hist = {}
@@ -636,10 +714,12 @@ async def run_backtest(settings: Settings, store: Store, sources: dict, log=prin
             log(f"  {m.key} {tf}：{src or '無資料'}，{len(data)} 根")
         if progress:
             progress(f"計算 {m.key}（第 {k}/{len(markets)} 個市場）")
+        if m.key == "BTC":
+            btc_close = {c.ts: c.close for c in hist.get("4h", (None, []))[1]}
         if inline:  # 獨立子行程：直接算，不開執行緒池（省記憶體）
-            r, p = market_rows(m, hist, settings)
+            r, p = market_rows(m, hist, settings, btc_close)
         else:
-            r, p = await asyncio.to_thread(market_rows, m, hist, settings)
+            r, p = await asyncio.to_thread(market_rows, m, hist, settings, btc_close)
         rows += r
         _merge(pooled, p)
         del hist

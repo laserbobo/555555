@@ -210,7 +210,8 @@ class Engine:
                         conf = "高" if score >= 5 else "中" if score >= 3 else "低"
                     else:
                         conf = "高" if score >= 7 else "中" if score >= 5 else "低"
-                    sig.params = {**sig.params, **g, "paper": paper, "paper_reason": why, "trial": trial, "radar_paper": radar_paper,
+                    wb = self._wb_score(market, bars[: sig.bar_index + 1], sig.direction, tf)
+                    sig.params = {**sig.params, **g, "wb": wb, "paper": paper, "paper_reason": why, "trial": trial, "radar_paper": radar_paper,
                                   "checks": checks, "score": score, "confidence": conf}
                     sig.reasons = sig.reasons + [f"分級：{g['grade']} 級（{g['trend']}；{g['location']}）"]
                 row = self._row(market, source, sig, bar_close, now, mode, uid, tf)
@@ -226,6 +227,27 @@ class Engine:
             for e in self.store.signals(market=market.key, strategy=strat, status="OPEN"):
                 if e["source"] == source and e["tf"] == tf:
                     self._grade(e, bars, index, now, flags, tf_sec)
+
+    def _wb_score(self, market: Market, upto: list[Candle], direction: str, tf: str | None) -> dict | None:
+        """R010 加密版評分（只試算，不影響通知與模擬單）。即時沒有下一根 1H，所以「1H 確認」一律未完成（最高 89）。"""
+        if (tf or "4h") != "4h":
+            return None
+        try:
+            from app.score import score_signal
+            btc = {c.ts: c.close for c in self.store.load_candles(self._src_of("BTC"), "BTC", "4h", 600)} \
+                if market.key != "BTC" else {c.ts: c.close for c in upto[-600:]}
+            fl = (self.store.market_status().get(market.key) or {}).get("flow") or {}
+            flow = {"funding_rate": fl.get("funding_last"), "oi_change_24h_pct": fl.get("oi_24h"),
+                    "price_change_24h_pct": (upto[-1].close / upto[-7].close - 1) if len(upto) > 7 else None,
+                    "ls_ratio": fl.get("retail_ls")}
+            return score_signal(upto, direction, market.key, btc, None, None, flow)
+        except Exception:  # noqa: BLE001
+            log.exception("wb score %s", market.key)
+            return None
+
+    def _src_of(self, key: str) -> str:
+        st = self.store.market_status().get(key) or {}
+        return st.get("source") or (self.s.sources[0] if self.s.sources else "binance")
 
     def _checks(self, market: Market, strat: str, sig: Signal, bars: list[Candle], g: dict,
                 mode: str) -> list[dict]:
