@@ -64,21 +64,16 @@
   <section class="section main-only">
     <div class="section-head">
       <h2><span class="dot"></span><span id="perf-title">即時模擬單績效</span></h2>
-      <div class="seg" id="mode-seg">
-        <button data-mode="live" class="on">即時模擬單（上線後）</button>
-        <button data-mode="backtest">回測（模擬歷史）</button>
-      </div>
     </div>
     <div class="seg small" id="strategy-seg"></div>
     <p class="hint" id="perf-hint"></p>
     <div class="acct">模擬本金 <input id="acct-u" type="number" min="10" step="10"> U・每筆風險 <input id="risk-pct" type="number" min="0.1" max="10" step="0.1"> %
       <span class="sm" id="risk-u"></span></div>
-    <div class="runbox" id="run-box"></div>
     <div class="empty" id="perf-empty" hidden></div>
     <div id="perf-body">
       <div class="grid" id="cards"></div>
       <p class="warn" id="sample-warn" hidden></p>
-      <h3 class="h3">各策略／模型 <small class="mut">（目前分頁與模式）</small></h3>
+      <h3 class="h3">各策略／模型 <small class="mut">（目前分頁）</small></h3>
       <div class="panel"><table class="tbl" id="by-strategy"></table></div>
       <h3 class="h3">累積損益曲線（USDT） <small class="mut">（已扣手續費、滑價、資金費率）</small></h3>
       <div class="panel"><svg id="equity" viewBox="0 0 360 180" preserveAspectRatio="none"></svg></div>
@@ -93,16 +88,22 @@
   </section>
 
   <section class="section main-only">
-    <h2>策略驗證 <small>（約 2020 年起的歷史，切 5 段滾動檢驗，皆已扣成本）</small></h2>
-    <p class="hint" id="bt-hint"></p>
+    <h2>回測與驗證 <small>（只顯示你按「執行回測」跑完的結果；模擬歷史，非任何人的實盤）</small></h2>
     <div class="runbox" id="run-box2"></div>
-    <div class="panel"><table class="tbl" id="validation"></table></div>
-    <h3 class="h3">歷次回測 <small class="mut">（每次按「執行回測」都留一筆，方便比較）</small></h3>
+    <p class="hint" id="bt-hint"></p>
+    <div id="bt-body">
+      <div class="panel"><table class="tbl click" id="validation"></table></div>
+      <div class="seg small" id="bt-seg"></div>
+      <h3 class="h3">累積損益曲線（USDT） <small class="mut" id="bt-curve-note"></small></h3>
+      <div class="panel"><svg id="bt-equity" viewBox="0 0 360 180" preserveAspectRatio="none"></svg></div>
+      <h3 class="h3">每月結果</h3>
+      <div class="panel"><table class="tbl" id="bt-monthly"></table></div>
+      <details class="more"><summary>各市場明細</summary><div class="panel"><table class="tbl" id="validation-rows"></table></div></details>
+      <details class="more"><summary>回測診斷（筆數頻率、成本占比、虧損結構、集中度）</summary>
+        <p class="hint" id="diag-hint"></p><div class="panel"><table class="tbl" id="diag"></table></div></details>
+    </div>
+    <h3 class="h3">歷次回測 <small class="mut">（每次按「執行回測」都留一筆；舊規則的結果只留在這裡）</small></h3>
     <div class="panel"><table class="tbl" id="runs"></table></div>
-    <details class="more"><summary>各市場明細</summary><div class="panel"><table class="tbl" id="validation-rows"></table></div></details>
-    <h3 class="h3">回測診斷 <small class="mut">（拆解最近一次完成執行的每一筆交易，不重跑）</small></h3>
-    <p class="hint" id="diag-hint"></p>
-    <div class="panel"><table class="tbl" id="diag"></table></div>
   </section>
 
   <section class="section">

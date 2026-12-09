@@ -84,18 +84,13 @@ function renderSummary(data) {
   const s = data.summary;
   const ov = state.overview;
   const pr = ov.paper_rule || {};
-  $("#perf-title").textContent = state.mode === "live" ? "即時模擬單績效（上線後自動開的模擬單，非真實下單）" : "回測結果（模擬歷史：用本系統規則倒推過去，非任何人的實盤）";
-  $("#perf-hint").textContent = state.mode === "live"
-    ? `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：${pr.require_validated ? "策略在已完成的回測中「通過」、" : ""}等級 ${(pr.grades || []).join("、")}${pr.radar ? "" : "、不是雷達自動加入的幣"}。不符合的只當「觀察」（目前 ${data.watch_count || 0} 筆），不算進損益。`
-    : "只顯示你按下「執行回測」並完成的那一次結果（資料來源、期間、成本假設見下方）。";
-  renderRunBox();
-  const show = data.available && (state.mode === "backtest" || s.closed > 0 || s.open > 0);
+  $("#perf-title").textContent = "即時模擬單績效（上線後自動開的模擬單，非真實下單）";
+  $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：${pr.require_validated ? "策略在已完成的回測中「通過」、" : ""}等級 ${(pr.grades || []).join("、")}${pr.radar ? "" : "、不是雷達自動加入的幣"}。不符合的只當「觀察」（目前 ${data.watch_count || 0} 筆），不算進損益。回測結果在下方「回測與驗證」。`;
+  const show = data.available && (s.closed > 0 || s.open > 0);
   $("#perf-body").hidden = !show;
   $("#perf-empty").hidden = show;
   if (!show) {
-    $("#perf-empty").textContent = state.mode === "live"
-      ? "還沒有符合規則的模擬單，所以沒有績效數字。新的 A／B 級、且策略已通過回測的訊號出現後才會開單。"
-      : "還沒有完成的回測，所以不顯示任何數字。按「執行回測」開始。";
+    $("#perf-empty").textContent = "還沒有符合規則的模擬單，所以沒有績效數字。新的 A／B 級、且策略已通過回測的訊號出現後才會開單。";
     renderRecent(data.recent);
     return;
   }
@@ -133,8 +128,8 @@ function renderRunBox() {
     if (b.status === "running") st = `<b>${b.cancelling ? "中止中…" : "回測執行中…"}</b> ${esc(b.progress || "")}・${elapsed}`;
     else if (b.status === "error") st = `<b class="neg">上次執行失敗：</b>${esc(b.error || "")}（結果已丟棄${lr ? "，下面仍是上一次完成的結果" : ""}）`;
     else if (b.status === "cancelled") st = `<b class="warn">已中止</b>，這次的半途結果已丟棄，不會用於驗證。${lr ? "下面仍是上一次完成的結果：" + tw(lr.finished_at, true) + "（" + esc(lr.run_id) + "）" : ""}`;
-    else if (lr) st = `上次完成：${tw(lr.finished_at, true)}（執行編號 ${esc(lr.run_id)}，${esc(lr.trigger)}）`;
-    else st = b.stale_report ? "程式已更新，舊的回測結果作廢，需要重新執行。" : "還沒執行過回測。";
+    else if (lr) st = `目前顯示：執行編號 <b>${esc(lr.run_id)}</b>・完成於 ${tw(lr.finished_at, true)}・${esc(lr.trigger)}・規則版本 ${esc(lr.code_version || "")}（5 段滾動檢驗）`;
+    else st = b.stale_report ? "驗證規則已更新，舊規則的結果只保留在下方「歷次回測」，不當作目前的驗證。請按「執行回測」用新規則跑一次。" : "還沒執行過回測。";
     let info = "";
     if (lr) {
       const srcs = [...new Set(lr.data.map((d) => d.source).filter(Boolean))].join("、");
@@ -147,9 +142,8 @@ function renderRunBox() {
       : `<button class="btn" id="__RUN__">執行回測</button><span class="sm"> 約需幾分鐘，會從交易所下載歷史 K 線；可隨時中止</span>`;
     return `<div>${st}</div>${info}${btn}`;
   })();
-  ["#run-box", "#run-box2"].forEach((sel, i) => {
+  ["#run-box2"].forEach((sel, i) => {
     const el = $(sel); if (!el) return;
-    el.hidden = sel === "#run-box" && state.mode !== "backtest";
     el.innerHTML = html.replace("__RUN__", "run-btn" + i).replace("__STOP__", "stop-btn" + i);
     const stop = $("#stop-btn" + i);
     if (stop) stop.onclick = async () => {
@@ -251,8 +245,8 @@ function renderByStrategy(by) {
       : '<tr><td colspan="6" class="mut">尚無資料</td></tr>') + "</tbody>";
 }
 
-function renderEquity(pts) {
-  const svg = $("#equity");
+function renderEquity(pts, sel = "#equity") {
+  const svg = $(sel);
   if (!pts.length) { svg.innerHTML = '<text x="180" y="95" fill="#8b98a5" font-size="12" text-anchor="middle">尚無資料</text>'; return; }
   const W = 360, H = 180, P = 22;
   const xs = [pts[0].ts - 1].concat(pts.map((p) => p.ts));
@@ -274,8 +268,8 @@ function renderEquity(pts) {
     <text x="${W - P}" y="${H - 4}" fill="#8b98a5" font-size="9" text-anchor="end">${tw(xs[xs.length - 1]).slice(0, 5)}</text>`;
 }
 
-function renderMonthly(rows) {
-  $("#monthly").innerHTML = "<thead><tr><th>月份</th><th>筆數</th><th>賺／賠</th><th>合計損益</th></tr></thead><tbody>" +
+function renderMonthly(rows, sel = "#monthly") {
+  $(sel).innerHTML = "<thead><tr><th>月份</th><th>筆數</th><th>賺／賠</th><th>合計損益</th></tr></thead><tbody>" +
     (rows.length ? rows.map((m) => `<tr><td>${m.month}</td><td>${m.count}</td><td>${m.wins} / ${m.losses}</td><td class="${cls(m.r)}">${uR(m.r)}</td></tr>`).join("")
       : '<tr><td colspan="4" class="mut">尚無資料</td></tr>') + "</tbody>";
 }
@@ -411,32 +405,60 @@ function renderFlows(rows) {
       : `<tr><td colspan="5" class="mut">${state.overview.demo ? "示範模式不抓資金數據" : "目前沒有超過門檻的資金異動"}</td></tr>`) + "</tbody>";
 }
 
-function renderValidation(rep) {
+async function loadBacktest() {
+  const { report: rep } = await getJSON("/api/backtest");
+  const q = new URLSearchParams({ mode: "backtest" });
+  if (state.market) q.set("market", state.market);
+  const all = rep ? await getJSON("/api/summary?" + q) : null;
+  let curve = all;
+  if (rep && state.btStrategy) { q.set("strategy", state.btStrategy); curve = await getJSON("/api/summary?" + q); }
+  renderValidation(rep, all, curve);
+}
+
+function renderValidation(rep, all, curve) {
   const hint = $("#bt-hint");
-  if (!rep) {
-    hint.textContent = "還沒有完成的回測，所以沒有驗證結論。按「執行回測」開始。";
-    $("#validation").innerHTML = ""; $("#validation-rows").innerHTML = ""; return;
-  }
-  hint.textContent = `產生時間 ${tw(rep.generated_at, true)}${rep.demo ? "（示範資料，數字無意義）" : ""}。「通過」＝滾動檢驗（扣成本後）：整段期間按時間切 5 段，至少 3 段平均每筆賺錢、最近一段不虧、全期平均扣一個標準誤仍為正（排除運氣）、全期筆數夠（合計 100 筆、單一市場 50 筆）。策略參數固定，不在任何一段上調整。只有通過的策略會開模擬單。前 70%／後 30% 欄位保留作參考。`;
-  const cell = (m) => m.closed ? `<span class="${cls(m.avg_r)}">${uR(m.avg_r)}</span><div class="sm">${m.closed} 筆・勝率 ${pct(m.win_rate)}</div>` : '<span class="mut">0 筆</span>';
+  $("#bt-body").hidden = !rep;
+  if (!rep) { hint.textContent = "還沒有用目前規則完成的回測，所以這裡不顯示任何數字。"; return; }
+  const mname = state.market ? marketName(state.market) : "全部市場";
+  hint.textContent = `下表：${mname}、整段期間（已扣手續費、滑價、資金費率；每筆風險 ${riskU().toFixed(2)} U）。「結論」是全部市場合計的滾動檢驗：期間切 5 段，至少 3 段平均每筆賺錢、最近一段不虧、全期平均扣一個標準誤仍為正、筆數夠，四項都成立才算通過；只有通過的策略會開模擬單。點一列看原因。`;
   const vt = (v) => `<span class="tag ${v === "通過" ? "tp2" : v === "未通過" ? "sl" : "to"}">${esc(v)}</span>`;
   const why = (d) => !d ? "" : d.checks.map((c) => {
     let val = "";
-    if (c.key === "is_mean") val = c.value === null ? "沒有交易" : `平均 ${uR(c.value)}（${c.n} 筆）`;
-    if (c.key === "oos_se") val = c.value === null ? "沒有交易" : `平均 ${uR(c.value)}，標準誤 ${c.se === null ? "—" : uR(c.se)} → 平均−標準誤 ${c.se === null ? "—" : uR(c.value - c.se)}`;
-    if (c.key === "total") val = uR(c.value);
     if (c.key === "n_oos" || c.key === "n") val = `${c.value} 筆`;
     if (c.key === "segments") val = `${c.value} 段`;
-    if (c.key === "recent") val = c.value === null ? "沒有交易" : `平均 ${uR(c.value)}（${c.n} 筆）`;
-    if (c.key === "se") val = c.value === null ? "沒有交易" : `平均 ${uR(c.value)}，標準誤 ${c.se === null ? "—" : uR(c.se)} → 平均−標準誤 ${c.se === null ? "—" : uR(c.value - c.se)}`;
+    if (c.key === "recent" || c.key === "is_mean") val = c.value === null ? "沒有交易" : `平均 ${uR(c.value)}（${c.n} 筆）`;
+    if (c.key === "se" || c.key === "oos_se") val = c.value === null ? "沒有交易" : `平均 ${uR(c.value)}，標準誤 ${c.se === null ? "—" : uR(c.se)} → 平均−標準誤 ${c.se === null ? "—" : uR(c.value - c.se)}`;
+    if (c.key === "total") val = uR(c.value);
     return `<div class="${c.ok ? "pos" : "neg"}">${c.ok ? "✓" : "✗"} ${esc(c.label)}：${val}</div>`;
   }).join("") + (d.segments ? `<div class="sm">各段：${d.segments.map((g, i) => `${i + 1}（${tw(g.from, true).slice(0, 7)}起）<span class="${cls(g.avg)}">${g.avg === null ? "—" : uR(g.avg)}</span>／${g.n} 筆`).join("・")}</div>` : "");
-  const mkt = (x) => x.oos_markets && Object.keys(x.oos_markets).length ? `<div class="sm mut">後 30% 各市場（參考，不在標準內）：${Object.entries(x.oos_markets).map(([k, v]) => `${esc(k)} <span class="${cls(v.avg)}">${uR(v.avg)}</span>（${v.n}）`).join("・")}</div>` : "";
-  $("#validation").innerHTML = "<thead><tr><th>策略</th><th>週期</th><th>前 70%（每筆平均）</th><th>後 30%（每筆平均）</th><th>結論</th><th>原因（四項標準）</th></tr></thead><tbody>" +
-    rep.summary.map((x) => `<tr><td>${esc(x.strategy_name)}</td><td>${x.tf.toUpperCase()}</td><td>${cell(x.in_sample)}</td><td>${cell(x.out_of_sample)}</td><td>${vt(x.verdict)}</td><td class="sm">${why(x.detail)}${mkt(x)}</td></tr>` +
-      (x.grades ? `<tr class="sub"><td colspan="6" class="sm">分級：${["A", "B", "C"].map((g) => { const v = x.grades[g]; return `${g} 級 ${v.all.closed} 筆・平均 <span class="${cls(v.all.avg_r)}">${uR(v.all.avg_r)}</span>・每市場每月 ${v.per_market_month} 筆`; }).join("　")}</td></tr>` : "")).join("") + "</tbody>";
-  $("#validation-rows").innerHTML = "<thead><tr><th>策略</th><th>週期</th><th>市場</th><th>前 70%</th><th>後 30%</th><th>結論</th><th>原因</th></tr></thead><tbody>" +
-    rep.rows.filter((x) => !state.market || x.market === state.market).map((x) => `<tr><td>${esc(x.strategy_name)}</td><td>${x.tf.toUpperCase()}</td><td>${esc(marketName(x.market))}</td><td>${x.in_sample ? cell(x.in_sample) : "—"}</td><td>${x.out_of_sample ? cell(x.out_of_sample) : "—"}</td><td>${vt(x.verdict)}</td><td class="sm">${x.detail ? why(x.detail) : esc(x.note || "")}</td></tr>`).join("") + "</tbody>";
+  const by = (all && all.by_strategy) || {};
+  $("#validation").innerHTML = "<thead><tr><th>策略／模型</th><th>筆數</th><th>勝率</th><th>平均每筆</th><th>合計損益</th><th>結論</th></tr></thead><tbody>" +
+    rep.summary.map((x, i) => {
+      const v = by[x.strategy] || {};
+      const g = x.grades ? `<div class="sm">分級：${["A", "B", "C"].map((k) => { const y = x.grades[k]; return `${k} 級 ${y.all.closed} 筆・平均 <span class="${cls(y.all.avg_r)}">${uR(y.all.avg_r)}</span>`; }).join("　")}</div>` : "";
+      const mk = x.oos_markets && Object.keys(x.oos_markets).length ? `<div class="sm mut">最近 30% 各市場（參考）：${Object.entries(x.oos_markets).map(([k, m]) => `${esc(k)} <span class="${cls(m.avg)}">${uR(m.avg)}</span>（${m.n}）`).join("・")}</div>` : "";
+      const open = (state.btOpen || new Set()).has(x.strategy);
+      return `<tr data-row="${i}" data-k="${x.strategy}"><td>${open ? "▾" : "▸"} ${esc(x.strategy_name)} <span class="sm mut">${x.tf.toUpperCase()}</span></td><td>${v.closed ?? 0}</td><td>${pct(v.win_rate)}</td>
+        <td class="${cls(v.avg_r)}">${uR(v.avg_r)}</td><td class="${cls(v.total_r)}"><b>${uR(v.total_r)}</b></td><td>${vt(x.verdict)}</td></tr>
+        <tr class="sub" data-detail="${i}" ${open ? "" : "hidden"}><td colspan="6" class="sm">${why(x.detail)}${g}${mk}</td></tr>`;
+    }).join("") + "</tbody>";
+  $("#validation").querySelectorAll("tr[data-row]").forEach((tr) => tr.onclick = () => {
+    const d = $(`#validation tr[data-detail="${tr.dataset.row}"]`); d.hidden = !d.hidden;
+    state.btOpen = state.btOpen || new Set();
+    if (d.hidden) state.btOpen.delete(tr.dataset.k); else state.btOpen.add(tr.dataset.k);
+    tr.firstElementChild.innerHTML = tr.firstElementChild.innerHTML.replace(d.hidden ? "▾" : "▸", d.hidden ? "▸" : "▾");
+  });
+  const keys = [""].concat(rep.summary.map((x) => x.strategy));
+  const names = Object.fromEntries(rep.summary.map((x) => [x.strategy, x.strategy_name]));
+  $("#bt-seg").innerHTML = keys.map((k) => `<button data-k="${k}" class="${k === (state.btStrategy || "") ? "on" : ""}">${k ? esc(names[k]) : "全部策略合計"}</button>`).join("");
+  $("#bt-seg").querySelectorAll("button").forEach((b) => b.onclick = () => { state.btStrategy = b.dataset.k; loadBacktest(); });
+  $("#bt-curve-note").textContent = `（${state.btStrategy ? names[state.btStrategy] : "全部策略合計"}・${mname}・已扣成本）`;
+  const cs = curve ? curve.summary : { equity: [], monthly: [] };
+  renderEquity(cs.equity || [], "#bt-equity");
+  renderMonthly(cs.monthly || [], "#bt-monthly");
+  const cell = (m) => m && m.closed ? `<span class="${cls(m.avg_r)}">${uR(m.avg_r)}</span><div class="sm">${m.closed} 筆</div>` : '<span class="mut">0 筆</span>';
+  $("#validation-rows").innerHTML = "<thead><tr><th>策略</th><th>市場</th><th>前 70%</th><th>後 30%</th><th>結論（該市場滾動檢驗）</th></tr></thead><tbody>" +
+    rep.rows.filter((x) => !state.market || x.market === state.market).map((x) => `<tr><td>${esc(x.strategy_name)}</td><td>${esc(marketName(x.market))}</td><td>${cell(x.in_sample)}</td><td>${cell(x.out_of_sample)}</td><td>${vt(x.verdict)}<div class="sm">${x.detail ? why(x.detail) : esc(x.note || "")}</div></td></tr>`).join("") + "</tbody>";
 }
 
 function usd(x) { return x === null || x === undefined ? "—" : x >= 1e9 ? "$" + (x / 1e9).toFixed(2) + "B" : "$" + (x / 1e6).toFixed(0) + "M"; }
@@ -628,25 +650,17 @@ async function refresh() {
     if (radarMode) { getJSON("/api/radar").then(renderRadar).catch(() => {}); return; }
     renderStrip(); renderStrategySeg(); renderStates();
     getJSON("/api/open").then((d) => renderOpen(d.positions)).catch(() => {});
-    getJSON("/api/backtest").then((d) => renderValidation(d.report)).catch(() => {});
+    loadBacktest().catch(() => {});
     getJSON("/api/backtest/runs").then((d) => renderRuns(d.runs)).catch(() => {});
     getJSON("/api/backtest/diagnostics").then(renderDiag).catch(() => {});
-    const q = new URLSearchParams({ mode: state.mode });
+    const q = new URLSearchParams({ mode: "live" });
     if (state.market) q.set("market", state.market);
     if (state.strategy) q.set("strategy", state.strategy);
-    let data = await getJSON("/api/summary?" + q);
-    if (!state.modeChosen && state.mode === "live" && !data.available && state.bt && state.bt.last_run) {
-      state.modeChosen = true; state.mode = "backtest"; syncSeg(); return refresh();
-    }
-    renderSummary(data);
+    renderSummary(await getJSON("/api/summary?" + q));
   } catch (e) {
     $("#status-line").textContent = "無法連線到伺服器，稍後自動重試（" + e.message + "）";
   }
 }
-function syncSeg() {
-  document.querySelectorAll("#mode-seg button").forEach((b) => b.classList.toggle("on", b.dataset.mode === state.mode));
-}
-document.querySelectorAll("#mode-seg button").forEach((b) => b.onclick = () => { state.mode = b.dataset.mode; state.modeChosen = true; syncSeg(); refresh(); });
 
 pollBt().then(() => refresh()).then(() => { const m = location.hash.match(/^#signal-(\d+)$/); if (m) openSignal(m[1]); pollFeed(); });
 setInterval(refresh, 60000);

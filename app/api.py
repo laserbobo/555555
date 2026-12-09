@@ -179,12 +179,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                         except Exception:  # noqa: BLE001
                             log.exception("radar failed")
                         store.set_meta("radar_at", str(int(time.time())))
-                    rep = store.backtest_report()
-                    due = (rep is None or rep.get("code_version") != CODE_VERSION
-                           or time.time() - rep["generated_at"] > settings.backtest_interval_sec)
-                    if settings.backtest_enabled and due and not _running():
-                        # 只有設定 BACKTEST_ENABLED=1 才自動跑；預設由使用者在網頁按「執行回測」
-                        bt["task"] = asyncio.create_task(backtest_job("自動排程"))
+                    # 回測永遠只在使用者按「執行回測」時才跑（舊的 BACKTEST_ENABLED 設定已失效）
                     await asyncio.sleep(settings.scan_interval_sec)
             task = asyncio.create_task(loop())
         yield
@@ -253,7 +248,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             trades = [dict(t, status="CLOSED") for t in rep["trades"] if t["strategy"] not in RETIRED
                       and t["tf"] == main_tf.get(t["strategy"]) and (not market or t["market"] == market)
                       and (not strategy or t["strategy"] == strategy)]
-            per = {k: summarise([t for t in trades if t["strategy"] == k]) for k in STRATEGIES}
+            keys = [x["strategy"] for x in rep["summary"] if x["strategy"] not in RETIRED]
+            per = {k: summarise([t for t in trades if t["strategy"] == k]) for k in keys}
             for v in per.values():
                 v.pop("equity"), v.pop("monthly")
             return {"mode": mode, "market": market, "available": True, "run_id": rep.get("run_id"),
@@ -387,7 +383,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         valid = bool(rep and rep.get("code_version") == CODE_VERSION)
         info = None
         if valid:
-            info = {k: rep.get(k) for k in ("run_id", "started_at", "finished_at", "trigger", "costs",
+            info = {k: rep.get(k) for k in ("run_id", "started_at", "finished_at", "trigger", "costs", "code_version",
                                              "markets", "data", "synthetic", "is_fraction")}
         return {"status": "running" if _running() else bt["status"], "progress": bt["progress"],
                 "started_at": bt["started_at"], "now": int(time.time()), "cancelling": bt["cancel"] and _running(),
