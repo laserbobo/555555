@@ -65,6 +65,8 @@ class Store:
             self.conn.executescript(SCHEMA)
             self.conn.execute("PRAGMA journal_mode=WAL")
 
+    hidden_strategies: set = set()
+
     def _all(self, sql: str, args=()) -> list:
         """Locked read: the shared connection is used from several threads."""
         with self.lock:
@@ -142,7 +144,7 @@ class Store:
                 q += f" AND {col}=?"
                 args.append(val)
         q += " ORDER BY bar_ts DESC, id DESC"
-        return [self._row(r) for r in self._all(q, args)]
+        return [self._row(r) for r in self._all(q, args) if r["strategy"] not in self.hidden_strategies]
 
     def signal(self, signal_id: int) -> dict | None:
         r = self._one("SELECT * FROM signals WHERE id=?", (signal_id,))

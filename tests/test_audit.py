@@ -77,3 +77,36 @@ def test_known_strategy_on_trending_series():
     bars = [c(i * TF, 100 + i, 101 + i, 99.5 + i, 101 + i) for i in range(1, 30)]
     o = grade("LONG", 100, 90, 110, None, None, "full_at_tp1", 60, bars, TF, COSTS)
     assert o.exit_reason == "TP" and 0.95 < o.net_r < 1.0
+
+
+def test_retired_strategies_removed_everywhere():
+    from app.strategies import BACKTEST_PLAN, RETIRED, STRATEGIES, ACTIVE_NAMES
+    assert RETIRED == {"model_a", "model_b", "model_c", "macd_div"}
+    assert not RETIRED & set(STRATEGIES) and not RETIRED & {k for k, _ in BACKTEST_PLAN} and not RETIRED & set(ACTIVE_NAMES)
+    assert {"model_d", "model_e", "model_f", "vegas", "vegas_vol", "supertrend"} <= set(STRATEGIES)
+
+
+def test_verdict_detail_names_failed_criterion():
+    from app.backtest import verdict_detail
+    t = lambda r: {"net_r": r}  # noqa: E731
+    ins = [t(0.5)] * 40
+    noisy = [t(3.0), t(-1.0), t(-1.0), t(-0.9)] * 10   # 平均 +0.025，標準誤遠大於平均
+    d = verdict_detail(ins, noisy, 30)
+    assert d["verdict"] == "未通過" and d["failed"] == ["oos_se"]
+    d = verdict_detail(ins, [t(1.0)] * 10, 30)
+    assert d["verdict"] == "樣本不足" and "n_oos" in d["failed"]
+    d = verdict_detail(ins, [t(1.0), t(0.8)] * 20, 30)
+    assert d["verdict"] == "通過" and d["failed"] == []
+
+
+def test_store_hides_retired_signals(tmp_path):
+    from app.store import Store
+    s = Store(str(tmp_path / "x.db"))
+    s.hidden_strategies = {"model_a"}
+    base = {"market": "BTC", "strategy_version": "v", "direction": "LONG", "tf": "4h", "source": "demo",
+            "bar_ts": 1, "bar_close_ts": 2, "detected_at": 3, "mode": "live", "entry": 100, "stop": 90,
+            "tp1": 110, "tp2": None, "tp3": None, "exit_plan": "full_at_tp1", "max_hold_bars": 5,
+            "reasons": [], "params": {}, "costs": {}}
+    for st in ("model_a", "vegas"):
+        s.insert_signal({**base, "uid": st, "strategy": st})
+    assert [x["strategy"] for x in s.signals()] == ["vegas"]

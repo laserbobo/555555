@@ -380,3 +380,11 @@ STRATEGIES.update(MODELS)
 STRATEGY_NAMES.update(MODEL_NAMES)
 ALL_DETECTORS.update(MODELS)
 BACKTEST_PLAN += [(k, "4h") for k in MODELS]
+
+# 已淘汰（2026-12-09 使用者依真實回測決定移除）：不偵測、不開模擬單、不回測、不通知、不顯示。
+# 程式碼保留在原處供日後參考；結果與原因記在 docs/knowledge/references/R009-personal-trading-models.md
+RETIRED = {"model_a", "model_b", "model_c", "macd_div"}
+for _k in RETIRED:
+    STRATEGIES.pop(_k, None)
+BACKTEST_PLAN[:] = [(k, tf) for k, tf in BACKTEST_PLAN if k not in RETIRED]
+ACTIVE_NAMES = {k: v for k, v in STRATEGY_NAMES.items() if k not in RETIRED}

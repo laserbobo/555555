@@ -420,11 +420,20 @@ function renderValidation(rep) {
   hint.textContent = `產生時間 ${tw(rep.generated_at, true)}${rep.demo ? "（示範資料，數字無意義）" : ""}。「通過」＝扣成本後：前 70% 平均賺錢、後 30% 平均賺錢且扣掉一個標準誤仍為正（排除運氣）、全期合計賺錢，且後 30% 筆數夠（合計 30 筆、單一市場 ${rep.min_oos} 筆）。只有通過的策略會開模擬單。`;
   const cell = (m) => m.closed ? `<span class="${cls(m.avg_r)}">${uR(m.avg_r)}</span><div class="sm">${m.closed} 筆・勝率 ${pct(m.win_rate)}</div>` : '<span class="mut">0 筆</span>';
   const vt = (v) => `<span class="tag ${v === "通過" ? "tp2" : v === "未通過" ? "sl" : "to"}">${esc(v)}</span>`;
-  $("#validation").innerHTML = "<thead><tr><th>策略</th><th>週期</th><th>前 70%（每筆平均）</th><th>後 30%（每筆平均）</th><th>結論</th></tr></thead><tbody>" +
-    rep.summary.map((x) => `<tr><td>${esc(x.strategy_name)}</td><td>${x.tf.toUpperCase()}</td><td>${cell(x.in_sample)}</td><td>${cell(x.out_of_sample)}</td><td>${vt(x.verdict)}</td></tr>` +
-      (x.grades ? `<tr class="sub"><td colspan="5" class="sm">分級：${["A", "B", "C"].map((g) => { const v = x.grades[g]; return `${g} 級 ${v.all.closed} 筆・平均 <span class="${cls(v.all.avg_r)}">${uR(v.all.avg_r)}</span>・每市場每月 ${v.per_market_month} 筆`; }).join("　")}</td></tr>` : "")).join("") + "</tbody>";
-  $("#validation-rows").innerHTML = "<thead><tr><th>策略</th><th>週期</th><th>市場</th><th>前 70%</th><th>後 30%</th><th>結論</th></tr></thead><tbody>" +
-    rep.rows.filter((x) => !state.market || x.market === state.market).map((x) => `<tr><td>${esc(x.strategy_name)}</td><td>${x.tf.toUpperCase()}</td><td>${esc(marketName(x.market))}</td><td>${cell(x.in_sample)}</td><td>${cell(x.out_of_sample)}</td><td>${vt(x.verdict)}</td></tr>`).join("") + "</tbody>";
+  const why = (d) => !d ? "" : d.checks.map((c) => {
+    let val = "";
+    if (c.key === "is_mean") val = c.value === null ? "沒有交易" : `平均 ${uR(c.value)}（${c.n} 筆）`;
+    if (c.key === "oos_se") val = c.value === null ? "沒有交易" : `平均 ${uR(c.value)}，標準誤 ${c.se === null ? "—" : uR(c.se)} → 平均−標準誤 ${c.se === null ? "—" : uR(c.value - c.se)}`;
+    if (c.key === "total") val = uR(c.value);
+    if (c.key === "n_oos") val = `${c.value} 筆`;
+    return `<div class="${c.ok ? "pos" : "neg"}">${c.ok ? "✓" : "✗"} ${esc(c.label)}：${val}</div>`;
+  }).join("");
+  const mkt = (x) => x.oos_markets && Object.keys(x.oos_markets).length ? `<div class="sm mut">後 30% 各市場（參考，不在標準內）：${Object.entries(x.oos_markets).map(([k, v]) => `${esc(k)} <span class="${cls(v.avg)}">${uR(v.avg)}</span>（${v.n}）`).join("・")}</div>` : "";
+  $("#validation").innerHTML = "<thead><tr><th>策略</th><th>週期</th><th>前 70%（每筆平均）</th><th>後 30%（每筆平均）</th><th>結論</th><th>原因（四項標準）</th></tr></thead><tbody>" +
+    rep.summary.map((x) => `<tr><td>${esc(x.strategy_name)}</td><td>${x.tf.toUpperCase()}</td><td>${cell(x.in_sample)}</td><td>${cell(x.out_of_sample)}</td><td>${vt(x.verdict)}</td><td class="sm">${why(x.detail)}${mkt(x)}</td></tr>` +
+      (x.grades ? `<tr class="sub"><td colspan="6" class="sm">分級：${["A", "B", "C"].map((g) => { const v = x.grades[g]; return `${g} 級 ${v.all.closed} 筆・平均 <span class="${cls(v.all.avg_r)}">${uR(v.all.avg_r)}</span>・每市場每月 ${v.per_market_month} 筆`; }).join("　")}</td></tr>` : "")).join("") + "</tbody>";
+  $("#validation-rows").innerHTML = "<thead><tr><th>策略</th><th>週期</th><th>市場</th><th>前 70%</th><th>後 30%</th><th>結論</th><th>原因</th></tr></thead><tbody>" +
+    rep.rows.filter((x) => !state.market || x.market === state.market).map((x) => `<tr><td>${esc(x.strategy_name)}</td><td>${x.tf.toUpperCase()}</td><td>${esc(marketName(x.market))}</td><td>${x.in_sample ? cell(x.in_sample) : "—"}</td><td>${x.out_of_sample ? cell(x.out_of_sample) : "—"}</td><td>${vt(x.verdict)}</td><td class="sm">${x.detail ? why(x.detail) : esc(x.note || "")}</td></tr>`).join("") + "</tbody>";
 }
 
 function usd(x) { return x === null || x === undefined ? "—" : x >= 1e9 ? "$" + (x / 1e9).toFixed(2) + "B" : "$" + (x / 1e6).toFixed(0) + "M"; }

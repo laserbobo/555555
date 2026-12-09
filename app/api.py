@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from app import __version__
 from app.alerts import DISCLAIMER, TelegramNotifier
 from app.config import Settings, load_settings
-from app.backtest import CODE_VERSION, diagnose, record_aborted
+from app.backtest import CODE_VERSION, MIN_OOS, MIN_OOS_POOLED, diagnose, record_aborted, verdict_detail
 from app.engine import Engine
 from app.flows import fetch_flow
 from app import radar
@@ -29,7 +29,7 @@ from app.sources.bybit import BybitSource
 from app.sources.demo import DemoSource
 from app.sources.okx import OkxSource
 from app.store import Store
-from app.strategies import STRATEGIES, STRATEGY_NAMES
+from app.strategies import ACTIVE_NAMES, RETIRED, STRATEGIES, STRATEGY_NAMES
 
 log = logging.getLogger("api")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
@@ -62,6 +62,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     settings = settings or load_settings()
     set_watchlist(list(settings.watchlist), settings.max_watchlist)
     store = Store(settings.db_path)
+    store.hidden_strategies = set(RETIRED)  # 已淘汰策略的舊訊號不再出現在任何列表、績效、通知
     state: dict = {}
     bt: dict = {"task": None, "proc": None, "status": "idle", "progress": "", "error": None,
                 "started_at": None, "cancel": False}
@@ -228,7 +229,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                            "radar": settings.paper_radar},
             "paper_since": int(store.get_meta("paper_since") or 0),
             "disclaimer": DISCLAIMER,
-            "strategies": STRATEGY_NAMES,
+            "strategies": ACTIVE_NAMES,
+            "retired": sorted(RETIRED),
             "live_strategies": list(STRATEGIES),
             "validation": _validation(store),
             "markets": [{"key": m.key, "name": m.name, "group": m.group, "note": m.note, "kind": m.kind,
@@ -248,8 +250,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                 return {"mode": mode, "market": market, "available": False, "summary": summarise([]),
                         "by_strategy": {}, "recent": [], "late_count": 0}
             main_tf = {k: ("1h" if k == "adx_stochrsi" else "4h") for k in STRATEGY_NAMES}
-            trades = [dict(t, status="CLOSED") for t in rep["trades"]
-                      if t["tf"] == main_tf.get(t["strategy"]) and (not market or t["market"] == market)
+            trades = [dict(t, status="CLOSED") for t in rep["trades"] if t["strategy"] not in RETIRED
+                      and t["tf"] == main_tf.get(t["strategy"]) and (not market or t["market"] == market)
                       and (not strategy or t["strategy"] == strategy)]
             per = {k: summarise([t for t in trades if t["strategy"] == k]) for k in STRATEGIES}
             for v in per.values():
@@ -368,12 +370,14 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         if not rep or not rep.get("trades"):
             return {"run": None, "items": []}
         return {"run": {k: rep.get(k) for k in ("run_id", "finished_at", "code_version", "synthetic", "markets")},
-                "current": rep.get("code_version") == CODE_VERSION, "items": diagnose(rep)}
+                "current": rep.get("code_version") == CODE_VERSION,
+                "items": [x for x in diagnose(rep) if x["strategy"] not in RETIRED]}
 
     @app.get("/api/backtest/runs")
     def backtest_runs() -> dict:
         runs = json.loads(store.get_meta("backtest_runs") or "[]")
         for r in runs:
+            r["summary"] = [x for x in r.get("summary", []) if x["strategy"] not in RETIRED]
             r["current"] = r["code_version"] == CODE_VERSION and r.get("status", "完成") == "完成"
         return {"runs": list(reversed(runs))}
 
@@ -396,7 +400,30 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         if rep and rep.get("code_version") != CODE_VERSION:
             rep = None  # 舊版報告，等新版驗證跑完
         if rep:
-            rep = {k: v for k, v in rep.items() if k != "trades"}
+            trades = rep.get("trades") or []
+            out = {k: v for k, v in rep.items() if k not in ("trades", "summary", "rows")}
+            out["summary"] = []
+            for x in rep["summary"]:
+                if x["strategy"] in RETIRED:
+                    continue
+                ts = [t for t in trades if t["strategy"] == x["strategy"] and t["tf"] == x["tf"]]
+                x = dict(x, detail=verdict_detail([t for t in ts if not t["oos"]], [t for t in ts if t["oos"]], MIN_OOS_POOLED))
+                # 各市場一致性：每個市場後 30% 的平均是賺是賠（參考用，不在通過標準內）
+                mk = {}
+                for t in ts:
+                    if t["oos"]:
+                        mk.setdefault(t["market"], []).append(t["net_r"])
+                x["oos_markets"] = {k: {"n": len(v), "avg": sum(v) / len(v)} for k, v in sorted(mk.items())}
+                out["summary"].append(x)
+            out["rows"] = []
+            for r in rep["rows"]:
+                if r["strategy"] in RETIRED:
+                    continue
+                ts = [t for t in trades if t["strategy"] == r["strategy"] and t["tf"] == r["tf"] and t["market"] == r["market"]]
+                if "in_sample" in r:
+                    r = dict(r, detail=verdict_detail([t for t in ts if not t["oos"]], [t for t in ts if t["oos"]], MIN_OOS))
+                out["rows"].append(r)
+            rep = out
         return {"report": rep}
 
     @app.get("/api/signals/{signal_id}")

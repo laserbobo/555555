@@ -91,6 +91,29 @@ def verdict_of(ins: list[dict], oos: list[dict], min_oos: int) -> str:
     return "未通過"
 
 
+def verdict_detail(ins: list[dict], oos: list[dict], min_oos: int) -> dict:
+    """同 verdict_of 的四項標準，逐項列出數值與是否符合，讓使用者看得到為什麼通過／未通過。"""
+    ro = [t["net_r"] for t in oos if t.get("net_r") is not None]
+    ri = [t["net_r"] for t in ins if t.get("net_r") is not None]
+    mean_i = sum(ri) / len(ri) if ri else None
+    mean_o = sum(ro) / len(ro) if ro else None
+    se = None
+    if len(ro) > 1:
+        var = sum((x - mean_o) ** 2 for x in ro) / (len(ro) - 1)
+        se = (var / len(ro)) ** 0.5
+    total = sum(ri) + sum(ro)
+    checks = [
+        {"key": "is_mean", "label": "前 70% 平均每筆賺錢", "ok": bool(mean_i is not None and mean_i > 0),
+         "value": mean_i, "n": len(ri)},
+        {"key": "oos_se", "label": "後 30% 平均扣一個標準誤仍 > 0", "ok": bool(se is not None and mean_o - se > 0),
+         "value": mean_o, "se": se, "n": len(ro)},
+        {"key": "total", "label": "全期合計賺錢", "ok": total > 0, "value": total},
+        {"key": "n_oos", "label": f"後 30% 至少 {min_oos} 筆", "ok": len(ro) >= min_oos, "value": len(ro), "need": min_oos},
+    ]
+    return {"verdict": verdict_of(ins, oos, min_oos), "checks": checks,
+            "failed": [c["key"] for c in checks if not c["ok"]]}
+
+
 def evaluate(trades: list[dict], cut_ts: int) -> dict:
     ins = [t for t in trades if t["bar_close_ts"] < cut_ts]
     oos = [t for t in trades if t["bar_close_ts"] >= cut_ts]
