@@ -521,13 +521,12 @@ def _validation(store: Store) -> dict:
 
 def _one_time_cleanup(store: Store) -> None:
     """使用者 2026-12-09 要求刪除：ENA 空單（Vegas＋量能，進場 0.10615，止損 +16.2%，切換新規則前產生）。只執行一次。"""
-    if store.get_meta("cleanup_ena_20261209"):
-        return
+    # v0.4.26：每次啟動都檢查（不再只跑一次），條件放寬：ENA、Vegas＋量能、空單、進場約 0.10615（±0.2%）、12/08～12/10
     ids = [s["id"] for s in store.signals(strategy="vegas_vol")
-           if s["market"].upper().endswith("ENA") and s["direction"] == "SHORT"
-           and abs(s["entry"] - 0.10615) < 0.000006 and 1796745600 <= s["bar_close_ts"] <= 1796832000]
+           if "ENA" in s["market"].upper() and s["direction"] == "SHORT"
+           and abs(s["entry"] / 0.10615 - 1) < 0.002 and 1796659200 <= s["bar_close_ts"] <= 1796918400]
     n = store.delete_signals(ids)
-    store.set_meta("cleanup_ena_20261209", str(n))
+    store.set_meta("cleanup_ena_20261209", str(int(store.get_meta("cleanup_ena_20261209") or 0) + n))
     if n:
         log.info("deleted %d ENA signal(s) at user request", n)
     # 同日：取消 D 試驗組 → 既有試驗組模擬單改為觀察（不開單、不計損益）
