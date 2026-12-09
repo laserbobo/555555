@@ -471,6 +471,12 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                     fund = cm.get("funding_rate_8h", 0) * hold / 8
                     gross = sum(t.get("gross_r") or 0 for t in ts) / n
                     net = sum(t.get("net_r") or 0 for t in ts) / n
+                    wins = sorted(t["net_r"] for t in ts if (t.get("net_r") or 0) > 0)
+                    losses = sorted(t["net_r"] for t in ts if (t.get("net_r") or 0) <= 0)
+                    x["dist"] = {"max_win": wins[-1] if wins else None, "max_loss": losses[0] if losses else None,
+                                 "med_win": wins[len(wins) // 2] if wins else None,
+                                 "med_loss": losses[len(losses) // 2] if losses else None,
+                                 "n_win": len(wins), "n_loss": len(losses)}
                     x["cost_split"] = {"gross": gross, "net": net, "cost": gross - net, "fee": fee, "slip": slip,
                                        "funding": fund, "hold_h": round(hold, 1)}
                 x["sl_pct"] = {"median": _med(rp), "p90": round(sorted(rp)[int(len(rp) * 0.9)], 2) if rp else None,

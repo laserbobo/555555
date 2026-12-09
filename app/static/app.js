@@ -462,11 +462,13 @@ function renderValidation(rep, all, curve) {
       const sl = sp && sp.median !== null ? `<div class="sm">止損幅度（進場到 SL）中位數 ${sp.median}%，九成在 ${sp.p90}% 以內；各市場：${Object.entries(sp.markets).map(([k, v]) => `${esc(k)} ${v}%`).join("・")}</div>` : "";
       const cs = x.cost_split;
       const cost = cs ? `<div class="sm">每筆平均：未扣成本 <span class="${cls(cs.gross)}">${uR(cs.gross)}</span> − 成本 ${uR(cs.cost).replace("+", "")}（手續費 ${uR(cs.fee).replace("+", "")}、滑價 ${uR(cs.slip).replace("+", "")}、資金費率約 ${uR(cs.funding).replace("+", "")}，平均持有 ${cs.hold_h} 小時）＝ <span class="${cls(cs.net)}">${uR(cs.net)}</span>${cs.gross > 0 ? `；成本占未扣成本獲利 ${Math.round(cs.cost / cs.gross * 100)}%` : ""}</div>` : "";
+      const ds = x.dist;
+      const dist = ds ? `<div class="sm">單筆：賺的 ${ds.n_win} 筆，中位數 <span class="pos">${uR(ds.med_win)}</span>、最大 <span class="pos">${uR(ds.max_win)}</span>；賠的 ${ds.n_loss} 筆，中位數 <span class="neg">${uR(ds.med_loss)}</span>、最大 <span class="neg">${uR(ds.max_loss)}</span>（「平均每筆」是賺賠相抵後的平均，所以比單筆小很多）</div>` : "";
       const open = (state.btOpen || new Set()).has(x.strategy);
       const exp = (state.overview.experimental || []).includes(x.strategy) ? ' <span class="tag to">實驗・只回測</span>' : "";
       return `<tr data-row="${i}" data-k="${x.strategy}"><td>${open ? "▾" : "▸"} ${esc(x.strategy_name)}${exp} <span class="sm mut">${x.tf.toUpperCase()}</span></td><td>${v.closed ?? 0}</td><td>${pct(v.win_rate)}</td>
         <td class="${cls(v.avg_r)}">${uR(v.avg_r)}</td><td class="${cls(v.total_r)}"><b>${uR(v.total_r)}</b></td><td>${vt(x.verdict)}</td></tr>
-        <tr class="sub" data-detail="${i}" ${open ? "" : "hidden"}><td colspan="6" class="sm"><div class="mut">結論＝全期扣成本合計賺錢（至少 30 筆）。以下是嚴格滾動檢驗，只當參考（${esc(x.strict_verdict || "—")}）：</div>${cost}${why(x.detail)}${g}${sl}${mk}</td></tr>`;
+        <tr class="sub" data-detail="${i}" ${open ? "" : "hidden"}><td colspan="6" class="sm"><div class="mut">結論＝全期扣成本合計賺錢（至少 30 筆）。以下是嚴格滾動檢驗，只當參考（${esc(x.strict_verdict || "—")}）：</div>${dist}${cost}${why(x.detail)}${g}${sl}${mk}</td></tr>`;
     }).join("") + "</tbody>";
   $("#validation").querySelectorAll("tr[data-row]").forEach((tr) => tr.onclick = () => {
     const d = $(`#validation tr[data-detail="${tr.dataset.row}"]`); d.hidden = !d.hidden;
