@@ -144,9 +144,10 @@ def test_no_trial_group_d_follows_normal_rule(tmp_path):
     from app.store import Store
     from app.strategies import BACKTEST_PLAN
     st = Store(str(tmp_path / "x.db"))
-    v = {"model_d": "樣本不足", "model_f": "通過", "vegas_vol": "未通過"}
+    tot = {"model_f": 5.0, "vegas_vol": -3.0}
     rep = {"code_version": CODE_VERSION, "summary": [
-        {"strategy": k, "tf": tf, "verdict": v.get(k, "未通過")} for k, tf in BACKTEST_PLAN]}
+        {"strategy": k, "tf": tf, "in_sample": {"closed": 40, "total_r": tot.get(k, -1.0)},
+         "out_of_sample": {"closed": 0, "total_r": 0}} for k, tf in BACKTEST_PLAN]}
     st.set_meta("backtest_report", _j.dumps(rep))
     e = Engine(Settings(data_dir=str(tmp_path)), st, {})
     btc = MARKET_BY_KEY["BTC"]

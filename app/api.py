@@ -19,7 +19,7 @@ from app import __version__
 from app.alerts import DISCLAIMER, TelegramNotifier
 from app.config import Settings, load_settings
 from app.state import LIVE_GATES
-from app.backtest import CODE_VERSION, report_ok, MIN_OOS, MIN_OOS_POOLED, WF_MIN_TOTAL, diagnose, record_aborted, verdict_detail
+from app.backtest import _sum_verdict, user_verdict, CODE_VERSION, report_ok, MIN_OOS, MIN_OOS_POOLED, WF_MIN_TOTAL, diagnose, record_aborted, verdict_detail
 from app.engine import Engine
 from app.flows import fetch_flow
 from app import radar
@@ -406,7 +406,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     def backtest_runs() -> dict:
         runs = json.loads(store.get_meta("backtest_runs") or "[]")
         for r in runs:
-            r["summary"] = [x for x in r.get("summary", []) if x["strategy"] not in RETIRED]
+            r["summary"] = [dict(x, verdict=user_verdict(x.get("n", 0), x.get("total_r"))) for x in r.get("summary", []) if x["strategy"] not in RETIRED]
             r["current"] = r["code_version"] == CODE_VERSION and r.get("status", "完成") == "完成"
         return {"runs": list(reversed(runs))}
 
@@ -436,7 +436,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                 if x["strategy"] in RETIRED:
                     continue
                 ts = [t for t in trades if t["strategy"] == x["strategy"] and t["tf"] == x["tf"]]
-                x = dict(x, detail=x.get("wf") or verdict_detail([t for t in ts if not t["oos"]], [t for t in ts if t["oos"]], MIN_OOS_POOLED))
+                x = dict(x, verdict=_sum_verdict(x), strict_verdict=x.get("strict_verdict") or (x.get("wf") or {}).get("verdict"),
+                         detail=x.get("wf") or verdict_detail([t for t in ts if not t["oos"]], [t for t in ts if t["oos"]], MIN_OOS_POOLED))
                 # 各市場一致性：每個市場後 30% 的平均是賺是賠（參考用，不在通過標準內）
                 mk = {}
                 for t in ts:

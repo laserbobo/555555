@@ -40,6 +40,23 @@ MIN_OOS = 15          # 單一市場
 CODE_VERSION = "bt-2026-12-09i-tightstop"
 
 
+USER_MIN_N = 30
+
+
+def user_verdict(n: int, total_r: float | None) -> str:
+    """使用者 2026-12-09 定的結論規則（「通不通過我說的算」）：全期扣成本合計賺錢就算通過；筆數 < 30 → 樣本不足。
+    嚴格的滾動檢驗仍會算，放在明細當參考（strict_verdict）。"""
+    if n < USER_MIN_N:
+        return "樣本不足"
+    return "通過" if (total_r or 0) > 0 else "未通過"
+
+
+def _sum_verdict(x: dict) -> str:
+    n = (x.get("in_sample") or {}).get("closed", 0) + (x.get("out_of_sample") or {}).get("closed", 0)
+    t = ((x.get("in_sample") or {}).get("total_r") or 0) + ((x.get("out_of_sample") or {}).get("total_r") or 0)
+    return user_verdict(n, t)
+
+
 def report_ok(rep: dict | None) -> bool:
     """這份回測報告能不能當作「目前」的驗證：同規則版本，且包含目前名單上的每一個策略。"""
     if not rep or rep.get("code_version") != CODE_VERSION:
@@ -433,7 +450,7 @@ def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
         mrows = [r for r in rows if r["strategy"] == strategy and r["tf"] == tf and "from" in r]
         wf = wf_detail(trades, min((r["from"] for r in mrows), default=0),
                        max((r["to"] for r in mrows), default=1), WF_MIN_TOTAL)
-        verdict = wf["verdict"]
+        verdict = user_verdict(len(trades), sum(t.get("net_r") or 0 for t in trades))
         old = verdict_detail(ins, oos, MIN_OOS_POOLED)  # 舊的 70／30 檢驗，留作參考
         grades = {}
         from app.state import notify_level
@@ -445,6 +462,7 @@ def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
                           "per_market_month": round(len(gt) / max(1, months * n_markets.get((strategy, tf), 1)), 2)}
         summary.append({"strategy": strategy, "strategy_name": STRATEGY_NAMES[strategy], "tf": tf,
                         "in_sample": _brief(mi), "out_of_sample": _brief(mo), "verdict": verdict,
+                        "strict_verdict": wf["verdict"],
                         "wf": wf, "split_70_30": old, "grades": grades})
     return {"generated_at": int(time.time()), "code_version": CODE_VERSION, "costs": settings.costs.snapshot(),
             "is_fraction": IS_FRACTION, "min_oos": MIN_OOS, "demo": settings.demo_mode,
@@ -676,4 +694,4 @@ def strategy_verdicts(store: Store) -> dict[str, str]:
     if not report_ok(rep):
         return {}
     main_tf = {k: ("1h" if k == "adx_stochrsi" else "4h") for k in STRATEGY_NAMES}
-    return {x["strategy"]: x["verdict"] for x in rep.get("summary", []) if x["tf"] == main_tf.get(x["strategy"])}
+    return {x["strategy"]: _sum_verdict(x) for x in rep.get("summary", []) if x["tf"] == main_tf.get(x["strategy"])}

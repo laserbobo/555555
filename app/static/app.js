@@ -217,7 +217,6 @@ function planText(x) {
 function adopted(k) { return ((state.overview && state.overview.paper_strategies) || []).includes(k); }
 function evidenceTag(v, k) {
   if (v === "通過") return '<span class="tag tp2">驗證通過</span>';
-  if (adopted(k)) return '<span class="tag tp2" title="嚴格滾動檢驗未通過，但全期合計獲利，使用者採用">採用</span>';
   return '<span class="tag to">可觀察</span>';
 }
 const GRADE_WORD = { A: "A", B: "B", B1: "B1・順勢未到位", B2: "B2・到位逆勢", C: "C", "空間不足": "空間不足" };
@@ -441,7 +440,7 @@ function renderValidation(rep, all, curve) {
   $("#bt-body").hidden = !rep;
   if (!rep) { hint.textContent = "最近一次完成的回測是用舊規則版本跑的（或還沒跑過），所以這裡不顯示數字，「四道門新舊對照」也要用新版跑完才會出現。請按「執行回測」。"; return; }
   const mname = state.market ? marketName(state.market) : "全部市場";
-  hint.textContent = `下表：${mname}、整段期間（已扣手續費、滑價、資金費率；每筆風險 ${riskU().toFixed(2)} U）。「結論」是全部市場合計的滾動檢驗：期間切 5 段，至少 3 段平均每筆賺錢、最近一段不虧、全期平均扣一個標準誤仍為正、筆數夠，四項都成立才算通過；只有通過的策略會開模擬單。點一列看原因。`;
+  hint.textContent = `下表：${mname}、整段期間（已扣手續費、滑價、資金費率；每筆風險 ${riskU().toFixed(2)} U）。「結論」依你的規則：全部市場合計、扣成本後全期賺錢（至少 30 筆）就算通過。點一列看嚴格滾動檢驗的參考明細。`;
   const vt = (v) => `<span class="tag ${v === "通過" ? "tp2" : v === "未通過" ? "sl" : "to"}">${esc(v)}</span>`;
   const why = (d) => !d ? "" : d.checks.map((c) => {
     let val = "";
@@ -463,8 +462,8 @@ function renderValidation(rep, all, curve) {
       const open = (state.btOpen || new Set()).has(x.strategy);
       const exp = (state.overview.experimental || []).includes(x.strategy) ? ' <span class="tag to">實驗・只回測</span>' : "";
       return `<tr data-row="${i}" data-k="${x.strategy}"><td>${open ? "▾" : "▸"} ${esc(x.strategy_name)}${exp} <span class="sm mut">${x.tf.toUpperCase()}</span></td><td>${v.closed ?? 0}</td><td>${pct(v.win_rate)}</td>
-        <td class="${cls(v.avg_r)}">${uR(v.avg_r)}</td><td class="${cls(v.total_r)}"><b>${uR(v.total_r)}</b></td><td>${vt(x.verdict)}${x.verdict !== "通過" && adopted(x.strategy) ? ' <span class="tag tp2" title="合計獲利，使用者採用：照樣通知與開模擬單">採用</span>' : ""}</td></tr>
-        <tr class="sub" data-detail="${i}" ${open ? "" : "hidden"}><td colspan="6" class="sm">${why(x.detail)}${g}${sl}${mk}</td></tr>`;
+        <td class="${cls(v.avg_r)}">${uR(v.avg_r)}</td><td class="${cls(v.total_r)}"><b>${uR(v.total_r)}</b></td><td>${vt(x.verdict)}</td></tr>
+        <tr class="sub" data-detail="${i}" ${open ? "" : "hidden"}><td colspan="6" class="sm"><div class="mut">結論＝全期扣成本合計賺錢（至少 30 筆）。以下是嚴格滾動檢驗，只當參考（${esc(x.strict_verdict || "—")}）：</div>${why(x.detail)}${g}${sl}${mk}</td></tr>`;
     }).join("") + "</tbody>";
   $("#validation").querySelectorAll("tr[data-row]").forEach((tr) => tr.onclick = () => {
     const d = $(`#validation tr[data-detail="${tr.dataset.row}"]`); d.hidden = !d.hidden;
