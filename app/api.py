@@ -12,7 +12,7 @@ import time
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
@@ -456,8 +456,21 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                 "market_name": MARKET_BY_KEY[s["market"]].name, "candles": window}
 
     @app.get("/")
-    def index() -> FileResponse:
-        return FileResponse(os.path.join(STATIC, "index.html"))
+    def index() -> HTMLResponse:
+        # 每次更新後瀏覽器都要拿到新版頁面與程式：首頁不快取，靜態檔網址帶版本號
+        from app import __version__
+        with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as f:
+            html = f.read()
+        tag = f"{__version__}-{os.environ.get('GIT_COMMIT', '')[:7]}"
+        html = html.replace('/static/app.js"', f'/static/app.js?v={tag}"').replace('/static/styles.css"', f'/static/styles.css?v={tag}"')
+        return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+
+    @app.middleware("http")
+    async def _no_stale_static(request, call_next):
+        resp = await call_next(request)
+        if request.url.path.startswith("/static/"):
+            resp.headers["Cache-Control"] = "no-cache"
+        return resp
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app

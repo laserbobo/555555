@@ -178,8 +178,13 @@ function renderRuns(runs) {
     }).join("") : '<tr><td colspan="4" class="mut">還沒有執行過回測</td></tr>') + "</tbody>";
 }
 function pct(x) { return x === null || x === undefined ? "—" : Math.round(x * 100) + "%"; }
+let LOADED_VER = null;
 function renderDeploy(ov) {
   const d = ov.deploy || {};
+  // 主機自動更新後，開著的舊頁面自己重新載入，避免新資料配舊程式（表格空白）
+  const ver = `${ov.version}|${d.commit || ""}`;
+  if (LOADED_VER && LOADED_VER !== ver) { location.reload(); return; }
+  LOADED_VER = ver;
   let t = `版本 ${esc(ov.version)}${d.commit ? "（" + esc(d.commit) + "）" : ""}`;
   if (d.auto) t += `・自動更新開啟（${esc(d.branch || "")}）・上次更新 ${d.updated_at ? tw(d.updated_at, true) : "—"}`;
   else if (d.built_at) t += `・建置於 ${tw(d.built_at, true)}`;
@@ -421,7 +426,7 @@ async function loadBacktest() {
 function renderValidation(rep, all, curve) {
   const hint = $("#bt-hint");
   $("#bt-body").hidden = !rep;
-  if (!rep) { hint.textContent = "還沒有用目前規則完成的回測，所以這裡不顯示任何數字。"; return; }
+  if (!rep) { hint.textContent = "最近一次完成的回測是用舊規則版本跑的（或還沒跑過），所以這裡不顯示數字，「四道門新舊對照」也要用新版跑完才會出現。請按「執行回測」。"; return; }
   const mname = state.market ? marketName(state.market) : "全部市場";
   hint.textContent = `下表：${mname}、整段期間（已扣手續費、滑價、資金費率；每筆風險 ${riskU().toFixed(2)} U）。「結論」是全部市場合計的滾動檢驗：期間切 5 段，至少 3 段平均每筆賺錢、最近一段不虧、全期平均扣一個標準誤仍為正、筆數夠，四項都成立才算通過；只有通過的策略會開模擬單。點一列看原因。`;
   const vt = (v) => `<span class="tag ${v === "通過" ? "tp2" : v === "未通過" ? "sl" : "to"}">${esc(v)}</span>`;
