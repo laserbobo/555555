@@ -333,7 +333,6 @@ async function openSignal(id) {
       <div>SL 止損</div><div class="neg">${num(s.stop)}（${pctFrom(s.entry, s.stop)}）</div>
       ${targets(s).map(([k, v]) => `<div>${k}</div><div class="pos">${num(v)}（${pctFrom(s.entry, v)}，報酬風險比 ${rr(Math.abs(v - s.entry) / Math.abs(s.entry - s.stop))}）</div>`).join("")}
       ${s.params && s.params.grade ? `<div>分級</div><div>${gradeTag(s.params.grade, { entry: s.entry, stop: s.stop, checks_n: (s.params.checks || []).length })} ${esc(s.params.trend || "")}；${esc(s.params.location || "")}</div>` : ""}
-      ${s.params && s.params.shadow && s.params.shadow.grade ? `<div>${s.params.shadow.gates_version === "gates-v2" ? "新規則試算" : "舊規則對照"}</div><div>${gradeTag(s.params.shadow.grade)} <span class="sm mut">${esc([s.params.shadow.trend, s.params.shadow.location, s.params.shadow.space, s.params.shadow.daily].filter(Boolean).join("；"))}</span></div>` : ""}
       <div>結果</div><div>${resultTag(s)} ${exitText}${s.exit_ts ? "・" + tw(s.exit_ts) : ""}${s.ambiguous ? "・同 K 線先後不明（算止損）" : ""}</div>
       <div>損益（扣成本）</div><div class="${cls(s.net_r)}">${uR(s.net_r)}（未扣成本 ${money(s.gross_r)}，成本 ${s.cost_r === null ? "—" : money(-s.cost_r)}）</div>
       <div>持有</div><div>${s.bars_held} 根 K 線</div>
@@ -471,8 +470,16 @@ function renderValidation(rep, all, curve) {
   $("#bt-curve-note").textContent = `（${state.btStrategy ? names[state.btStrategy] : "全部策略合計"}・${mname}・已扣成本）`;
   const cs = curve ? curve.summary : { equity: [], monthly: [] };
   renderEquity(cs.equity || [], "#bt-equity");
-  renderPrelaunch(rep.prelaunch);
   renderStopCompare(rep.stop_compare);
+}
+
+function renderStopCompare(rows) {
+  const t = $("#stopcmp");
+  if (!rows || !rows.length) { t.innerHTML = '<tbody><tr><td class="mut">這次回測沒有止損方案對照（請再按一次「執行回測」）。</td></tr></tbody>'; return; }
+  const vt = (v) => `<span class="tag ${v === "通過" ? "tp2" : v === "未通過" ? "sl" : "to"}">${esc(v)}</span>`;
+  t.innerHTML = "<thead><tr><th>策略・方案</th><th>筆數</th><th>勝率</th><th>到 TP1</th><th>平均每筆</th><th>合計</th><th>止損中位數／最大</th><th>結論</th></tr></thead><tbody>" +
+    rows.map((r) => `<tr><td colspan="8" class="sm"><b>${esc(r.strategy_name)}</b> <span class="mut">${r.tf.toUpperCase()}</span></td></tr>` +
+      Object.entries(r.variants).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.n}</td><td>${pct(v.win_rate)}</td><td>${pct(v.tp1_rate)}</td><td class="${cls(v.avg_r)}">${uR(v.avg_r)}</td><td class="${cls(v.total_r)}">${uR(v.total_r)}</td><td>${v.sl_median ?? "—"}%／${v.sl_max ?? "—"}%</td><td>${vt(v.verdict)}</td></tr>`).join("")).join("") + "</tbody>";
 }
 
 function renderStopCompare(rows) {
