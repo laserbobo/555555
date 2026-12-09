@@ -212,7 +212,8 @@ function planText(x) {
 function evidenceTag(v) {
   return v === "通過" ? '<span class="tag tp2">驗證通過</span>' : '<span class="tag to">可觀察</span>';
 }
-function gradeTag(g) { return g ? `<span class="tag ${g === "A" ? "tp2" : g === "B" ? "to" : "sl"}">${g === "B" ? "B 級・觀察" : g + " 級"}</span>` : ""; }
+const GRADE_WORD = { B: "B 級・觀察", B1: "B1・順勢未到位", B2: "B2・到位逆勢", "空間不足": "空間不足" };
+function gradeTag(g) { return g ? `<span class="tag ${g === "A" ? "tp2" : g.startsWith("B") ? "to" : "sl"}">${GRADE_WORD[g] || g + " 級"}</span>` : ""; }
 
 function renderOpen(rows) {
   const list = rows.filter((x) => !state.market || state.market === "RADAR" ? true : x.market === state.market);
@@ -322,6 +323,7 @@ async function openSignal(id) {
       <div>SL 止損</div><div class="neg">${num(s.stop)}（${pctFrom(s.entry, s.stop)}）</div>
       ${targets(s).map(([k, v]) => `<div>${k}</div><div class="pos">${num(v)}（${pctFrom(s.entry, v)}，報酬風險比 ${rr(Math.abs(v - s.entry) / Math.abs(s.entry - s.stop))}）</div>`).join("")}
       ${s.params && s.params.grade ? `<div>分級</div><div>${gradeTag(s.params.grade)} ${esc(s.params.trend || "")}；${esc(s.params.location || "")}</div>` : ""}
+      ${s.params && s.params.shadow && s.params.shadow.grade ? `<div>${s.params.shadow.gates_version === "gates-v2" ? "新規則試算" : "舊規則對照"}</div><div>${gradeTag(s.params.shadow.grade)} <span class="sm mut">${esc([s.params.shadow.trend, s.params.shadow.location, s.params.shadow.space, s.params.shadow.daily].filter(Boolean).join("；"))}</span></div>` : ""}
       <div>結果</div><div>${resultTag(s)} ${exitText}${s.exit_ts ? "・" + tw(s.exit_ts) : ""}${s.ambiguous ? "・同 K 線先後不明（算止損）" : ""}</div>
       <div>損益（扣成本）</div><div class="${cls(s.net_r)}">${uR(s.net_r)}（未扣成本 ${money(s.gross_r)}，成本 ${s.cost_r === null ? "—" : money(-s.cost_r)}）</div>
       <div>持有</div><div>${s.bars_held} 根 K 線</div>
@@ -457,6 +459,27 @@ function renderValidation(rep, all, curve) {
   $("#bt-curve-note").textContent = `（${state.btStrategy ? names[state.btStrategy] : "全部策略合計"}・${mname}・已扣成本）`;
   const cs = curve ? curve.summary : { equity: [], monthly: [] };
   renderEquity(cs.equity || [], "#bt-equity");
+  renderPrelaunch(rep.prelaunch);
+}
+
+function renderPrelaunch(pl) {
+  const t = $("#prelaunch");
+  if (!pl) { $("#pl-hint").textContent = "這次回測沒有新舊對照（請再按一次「執行回測」）。"; t.innerHTML = ""; return; }
+  const live = state.overview.gates_live || "v1";
+  $("#pl-hint").textContent = `目前通知與模擬單用的是${live === "v2" ? "新規則（gates-v2）" : "舊規則（gates-v1）；新規則只試算，看完這張表再決定是否切換"}。全部市場、全部策略合計，已扣成本。「波段」：同市場同方向、相隔 ${pl.wave_gap_days} 天內的訊號算同一波行情，會一起輸贏，所以不當獨立樣本；「波段 TP1 比例」以每一波為一個樣本。`;
+  const row = (label, g, cls2 = "") => `<tr class="${cls2}"><td>${label}</td><td>${g.n}</td><td>${g.per_month}</td><td>${pct(g.tp1_rate)}</td><td>${pct(g.win_rate)}</td><td class="${cls(g.avg_r)}">${uR(g.avg_r)}</td><td>${g.waves}</td><td>${pct(g.wave_tp1_rate)}${g.wave_se === null ? "" : `<span class="sm mut"> ±${pct(g.wave_se)}</span>`}</td></tr>`;
+  const dv = (d) => d.diff === null ? "樣本不足" : `A 比 B 高 ${(d.diff * 100).toFixed(1)} 個百分點（標準誤 ${(d.se * 100).toFixed(1)}）：${d.why}`;
+  const v = pl.volume;
+  t.innerHTML = "<thead><tr><th>規則・級別</th><th>訊號數</th><th>每月</th><th>到 TP1</th><th>勝率</th><th>平均每筆</th><th>波段數</th><th>波段 TP1 比例</th></tr></thead><tbody>" +
+    row("<b>全部訊號</b>", pl.all) +
+    `<tr><td colspan="8" class="sm"><b>改前（gates-v1）</b></td></tr>` +
+    ["A", "B", "C"].map((k) => row(`改前 ${k} 級`, pl.v1[k])).join("") +
+    `<tr><td colspan="8" class="sm"><b>改後（gates-v2）</b></td></tr>` +
+    ["A", "B1", "B2", "C", "空間不足"].map((k) => row(`改後 ${k}${k === "空間不足" ? "" : " 級"}`, pl.v2[k])).join("") +
+    `<tr><td colspan="8" class="sm"><b>單量（可通知的級別）</b></td></tr>` +
+    row("改前 A＋B", v.v1_ab) + row("改後 A＋B1＋B2", v.v2_ab) +
+    row("其中只靠日線區 1 ATR 才到位", v.wide_1atr) + row("其中屬於轉折初期", v.turning) +
+    `<tr><td colspan="8" class="sm">A 與 B 差異　改前：${dv(pl.a_vs_b.v1)}<br>改後：${dv(pl.a_vs_b.v2)}<br><b>${esc(pl.suggestion)}</b></td></tr></tbody>`;
 }
 
 function usd(x) { return x === null || x === undefined ? "—" : x >= 1e9 ? "$" + (x / 1e9).toFixed(2) + "B" : "$" + (x / 1e6).toFixed(0) + "M"; }
@@ -495,14 +518,15 @@ function renderRadar(d) {
 
 const FEED_SEEN = "feedSeen", OPT_B = "optBrowser", OPT_S = "optSound";
 const GRADE_DEFAULT = { A: "1", B: "1", C: "0" };
-function gradeOn(g) { return (localStorage.getItem("optGrade" + g) ?? GRADE_DEFAULT[g]) === "1"; }
+function gradeOn(g) { g = g === "B1" || g === "B2" ? "B" : g === "空間不足" ? "C" : g; return (localStorage.getItem("optGrade" + g) ?? GRADE_DEFAULT[g]) === "1"; }
 function flowsOn() { return localStorage.getItem("optFlows") === "1"; }
 // 只有回測「通過」的策略會跳通知、算未讀；其他（樣本不足的觀察策略）只列在通知中心
 function stratOn(k) { return localStorage.getItem("optStrat:" + k) !== "0"; }
 // 所有策略發訊號都通知（標示驗證等級）；可依等級與策略關掉
 function feedVisible(x) { return x.type === "signal" ? (stratOn(x.strategy) && (!x.grade || gradeOn(x.grade))) : flowsOn(); }
 function notifiedOnce(x) {  // 同一則訊號只跳一次通知（重新整理、多個分頁也一樣）
-  const key = "n:" + x.type + x.id, set = JSON.parse(localStorage.getItem("notified") || "[]");
+  // 訊號以（市場、方向、策略、K 線時間）為鍵：同一根 K 線同一方向同一策略只通知一次
+  const key = x.type === "signal" ? `s:${x.market}|${x.direction}|${x.strategy}|${x.bar_close_ts}` : "n:" + x.type + x.id, set = JSON.parse(localStorage.getItem("notified") || "[]");
   if (set.includes(key)) return false;
   set.push(key); localStorage.setItem("notified", JSON.stringify(set.slice(-300)));
   return true;

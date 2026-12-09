@@ -37,7 +37,7 @@ MIN_OOS = 15          # 單一市場
 # 報告對應的程式版本：策略、評分或驗證規則改了就升，主機會自動重跑驗證
 # 規則（策略、評分、驗證、模型版本）改了就手動升版；策略名單「新增」由 report_ok() 自動判斷（缺策略＝要重跑），
 # 「移除」策略不影響其他策略的結果，所以舊執行照樣有效。
-CODE_VERSION = "bt-2026-12-09d-49baed"
+CODE_VERSION = "bt-2026-12-09e-gates2"
 
 
 def report_ok(rep: dict | None) -> bool:
@@ -75,9 +75,10 @@ def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
         if o.status != "CLOSED":
             break  # 資料尾端尚未結束的部位不計入
         busy_until = o.exit_ts or bar_close
-        g = grade_signal(candles[: s.bar_index + 1], s.direction, strategy)
+        g = grade_signal(candles[: s.bar_index + 1], s.direction, strategy, (s.params or {}).get("break_level"), sig=s)
         trades.append({"bar_close_ts": bar_close, "direction": s.direction, "status": "CLOSED",
-                       "grade": g["grade"],
+                       "grade": g["grade"], "grade_v1": g["grade_v1"], "grade_v2": g["grade_v2"],
+                       "v2_turning": g["v2_turning"], "v2_loc_wide": g["v2_loc_wide"],
                        "exit_ts": o.exit_ts, "net_r": o.net_r, "gross_r": o.gross_r,
                        "tp1_hit": o.tp1_hit, "best_tp": o.best_tp, "ambiguous": o.ambiguous,
                        "exit_reason": o.exit_reason,
@@ -233,7 +234,96 @@ def market_rows(m, hist: dict, settings: Settings) -> tuple[list[dict], dict]:
 
 
 TRADE_KEYS = ("strategy", "tf", "market", "direction", "bar_close_ts", "exit_ts", "net_r", "gross_r",
-              "tp1_hit", "best_tp", "ambiguous", "exit_reason", "grade", "oos", "risk_pct", "hold_h")
+              "tp1_hit", "best_tp", "ambiguous", "exit_reason", "grade", "grade_v1", "grade_v2",
+              "v2_turning", "v2_loc_wide", "oos", "risk_pct", "hold_h")
+
+# ---- 上線前驗證：四道門改前（gates-v1）與改後（gates-v2）對照 ----
+WAVE_GAP_SEC = 3 * 86400   # 同市場同方向、與上一筆相隔 ≤ 3 天的訊號視為同一波行情
+V1_GRADES = ("A", "B", "C")
+V2_GRADES = ("A", "B1", "B2", "C", "空間不足")
+
+
+def assign_waves(trades: list[dict]) -> dict[int, int]:
+    """把所有策略的訊號依「市場＋方向」串成波段：與同波上一筆相隔 ≤ WAVE_GAP_SEC（或還在上一筆持倉內）就算同一波。
+    回傳 {id(trade): 波段編號}。同一波的訊號會一起輸贏，不能當獨立樣本。"""
+    out: dict[int, int] = {}
+    wid = 0
+    groups: dict[tuple, list[dict]] = {}
+    for t in trades:
+        groups.setdefault((t.get("market"), t.get("direction")), []).append(t)
+    for g in groups.values():
+        g.sort(key=lambda t: t["bar_close_ts"])
+        last_end = None
+        for t in g:
+            if last_end is None or t["bar_close_ts"] > last_end + WAVE_GAP_SEC:
+                wid += 1
+                last_end = 0
+            out[id(t)] = wid
+            last_end = max(last_end, t.get("exit_ts") or t["bar_close_ts"], t["bar_close_ts"])
+    return out
+
+
+def _group_stats(ts: list[dict], waves: dict[int, int], months: float) -> dict:
+    """一組訊號：筆數、每月筆數、到 TP1 比例、勝率、平均淨 R；以及以「波段」為樣本的 TP1 比例與標準誤。"""
+    n = len(ts)
+    if n == 0:
+        return {"n": 0, "per_month": 0.0, "tp1_rate": None, "win_rate": None, "avg_r": None, "total_r": 0.0,
+                "waves": 0, "wave_tp1_rate": None, "wave_se": None}
+    tp1 = sum(1 for t in ts if t.get("tp1_hit"))
+    wins = sum(1 for t in ts if (t.get("net_r") or 0) > 0)
+    rs = [t.get("net_r") or 0.0 for t in ts]
+    by_wave: dict[int, list[dict]] = {}
+    for t in ts:
+        by_wave.setdefault(waves.get(id(t), -id(t)), []).append(t)
+    wr = [sum(1 for t in w if t.get("tp1_hit")) / len(w) for w in by_wave.values()]
+    k = len(wr)
+    p = sum(wr) / k
+    se = (sum((x - p) ** 2 for x in wr) / (k - 1) / k) ** 0.5 if k > 1 else None
+    return {"n": n, "per_month": round(n / months, 2), "tp1_rate": round(tp1 / n, 4), "win_rate": round(wins / n, 4),
+            "avg_r": round(sum(rs) / n, 4), "total_r": round(sum(rs), 4),
+            "waves": k, "wave_tp1_rate": round(p, 4), "wave_se": round(se, 4) if se is not None else None}
+
+
+def _diff(a: dict, b: dict) -> dict:
+    """兩組以波段為樣本的 TP1 比例差：差距 > 2 個標準誤且兩組都 ≥ 30 波 → 明顯；否則不明顯。"""
+    if not a["waves"] or not b["waves"] or a["wave_se"] is None or b["wave_se"] is None:
+        return {"diff": None, "se": None, "clear": False, "why": "樣本不足"}
+    d = a["wave_tp1_rate"] - b["wave_tp1_rate"]
+    se = (a["wave_se"] ** 2 + b["wave_se"] ** 2) ** 0.5
+    enough = a["waves"] >= 30 and b["waves"] >= 30
+    clear = enough and se > 0 and d > 2 * se
+    why = ("差距超過 2 個標準誤" if clear else
+           "波段數不足 30" if not enough else "差距不到 2 個標準誤（可能只是運氣）")
+    return {"diff": round(d, 4), "se": round(se, 4), "clear": clear, "why": why}
+
+
+def prelaunch(trades: list[dict]) -> dict:
+    """上線前驗證（使用者 2026-12-09 要求，gates-v2 啟用前必做）：
+    ① 改前 A/B/C 與改後 A/B1/B2/C/空間不足 各自到 TP1 的比例（與勝率、平均淨 R）
+    ② A 與 B 差異是否明顯；不明顯 → 建議合併為「通過／不通過」
+    ③ 門 3 日線區放寬到 1 ATR、轉折初期例外 讓單量增加多少
+    ④ 同一波行情只算一個樣本（波段 TP1 比例與標準誤）"""
+    waves = assign_waves(trades)
+    months = _months(trades)
+    v1 = {g: _group_stats([t for t in trades if t.get("grade_v1") == g], waves, months) for g in V1_GRADES}
+    v2 = {g: _group_stats([t for t in trades if t.get("grade_v2") == g], waves, months) for g in V2_GRADES}
+    all_ = _group_stats(trades, waves, months)
+    v1_b = _group_stats([t for t in trades if t.get("grade_v1") == "B"], waves, months)
+    v2_b = _group_stats([t for t in trades if t.get("grade_v2") in ("B1", "B2")], waves, months)
+    a_vs_b = {"v1": _diff(v1["A"], v1_b), "v2": _diff(v2["A"], v2_b)}
+    passed_v1 = [t for t in trades if t.get("grade_v1") in ("A", "B")]
+    passed_v2 = [t for t in trades if t.get("grade_v2") in ("A", "B1", "B2")]
+    wide = [t for t in trades if t.get("v2_loc_wide") and t.get("grade_v2") in ("A", "B1", "B2")]
+    turning = [t for t in trades if t.get("v2_turning") and t.get("grade_v2") in ("A", "B1", "B2")]
+    volume = {"v1_ab": _group_stats(passed_v1, waves, months), "v2_ab": _group_stats(passed_v2, waves, months),
+              "v1_a": v1["A"], "v2_a": v2["A"],
+              "wide_1atr": _group_stats(wide, waves, months), "turning": _group_stats(turning, waves, months)}
+    merge = not a_vs_b["v2"]["clear"]
+    return {"wave_gap_days": WAVE_GAP_SEC // 86400, "all": all_, "v1": v1, "v2": v2,
+            "v1_b": v1_b, "v2_b": v2_b, "a_vs_b": a_vs_b, "volume": volume,
+            "suggest_merge": merge,
+            "suggestion": ("A 與 B 的到 TP1 比例沒有明顯差異 → 建議合併成「通過／不通過」，不分三級"
+                           if merge else "A 明顯優於 B → 保留分級")}
 
 
 def _months(trades: list[dict]) -> float:
@@ -272,6 +362,7 @@ def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
     return {"generated_at": int(time.time()), "code_version": CODE_VERSION, "costs": settings.costs.snapshot(),
             "is_fraction": IS_FRACTION, "min_oos": MIN_OOS, "demo": settings.demo_mode,
             "markets": sorted({r["market"] for r in rows}), "rows": rows, "summary": summary,
+            "prelaunch": prelaunch([t for ts in pooled.values() for t in ts]),
             "trades": [{k: t.get(k) for k in TRADE_KEYS} for ts in pooled.values() for t in ts]}
 
 

@@ -92,7 +92,8 @@ class TelegramNotifier:
             self.store.mark_notified(sig["id"], -2)  # 只推播回測「通過」的策略（未通過、樣本不足都不推；網頁通知中心仍會顯示）
             return
         grade = (sig.get("params") or {}).get("grade")
-        if grade and grade not in self.s.alert_grades:
+        from app.state import grade_in
+        if grade and not grade_in(grade, self.s.alert_grades):
             self.store.mark_notified(sig["id"], -4)  # 等級不在 ALERT_GRADES，不推播；網頁照樣顯示
             return
         if not self._quota():

@@ -224,8 +224,15 @@ def test_headline_never_claims_opportunity_without_all_gates():
 def test_location_check():
     from app.state import location_check
     cs = synthetic_series("ETH", "4h", 1_780_000_000)[-400:]
-    ok, text = location_check(cs, "LONG", "model_a")
-    assert ok and "關鍵位" in text
+    c = cs[-1].close
+    from app.indicators import atr
+    a = atr(cs, 14)[-1]
+    # 突破型：站在突破位置外側 1 ATR 內才算到位；太遠＝追價；沒站上＝不算
+    assert location_check(cs, "LONG", "model_f", c - 0.5 * a)[0] is True
+    ok, text = location_check(cs, "LONG", "model_f", c - 2 * a)
+    assert ok is False and "追價" in text
+    assert location_check(cs, "LONG", "model_f", c + 0.1 * a)[0] is False
+    assert location_check(cs, "SHORT", "model_d", c + 0.5 * a)[0] is True
     ok2, text2 = location_check(cs, "LONG", "vegas")
     assert isinstance(ok2, bool) and text2
 
@@ -258,3 +265,20 @@ def test_deploy_info_reads_status_file(tmp_path, monkeypatch):
         "last_rollback": {"time": 9, "note": "x", "to": "def5678"}, "events": [{"kind": "updated"}]}))
     d = _deploy_info(s)
     assert d["auto"] and d["commit"] == "abc1234" and d["branch"] == "main" and d["last_rollback"]["to"] == "def5678"
+
+
+def test_support_broken_through_is_not_support():
+    from app.state import nearest_levels
+    # 先在 100 附近盤整形成區間，然後跌破到 95：100 那個區應該變成壓力，不是「到位的支撐」
+    seq = [100 + (i % 6 - 3) * 0.3 for i in range(300)] + [100 - i * 0.05 for i in range(100)]
+    cs = bars(seq, spread=0.3)
+    lv = nearest_levels(cs, 1.0)
+    price = cs[-1].close
+    assert lv["support"] is None or lv["support"]["low"] <= price
+    assert lv["resistance"] is not None and lv["resistance"]["high"] >= price
+
+
+def test_round_level_scales_with_price():
+    from app.state import _round_level
+    assert _round_level(23298, True) == 24000 and _round_level(23298, False) == 23000
+    assert _round_level(27.2, True) == 28 and _round_level(0.00715, False) == 0.0071

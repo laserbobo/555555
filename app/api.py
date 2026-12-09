@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from app import __version__
 from app.alerts import DISCLAIMER, TelegramNotifier
 from app.config import Settings, load_settings
+from app.state import LIVE_GATES
 from app.backtest import CODE_VERSION, report_ok, MIN_OOS, MIN_OOS_POOLED, WF_MIN_TOTAL, diagnose, record_aborted, verdict_detail
 from app.engine import Engine
 from app.flows import fetch_flow
@@ -160,7 +161,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             src = sources.get("binance")
 
             async def klines(symbol: str):
-                return await src.fetch_klines(symbol, "4h", 800)
+                return await src.fetch_klines(symbol, "4h", 1500)  # EMA676 需要足夠歷史才可靠
             return await radar.scan(client, settings, exclude, klines_fn=klines if src else None)
         task = None
         state["sources"] = sources
@@ -227,6 +228,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             "strategies": ACTIVE_NAMES,
             "retired": sorted(RETIRED),
             "experimental": sorted(EXPERIMENTAL),
+            "gates_live": LIVE_GATES,
             "live_strategies": list(STRATEGIES) + list(LIVE_1H),
             "validation": _validation(store),
             "markets": [{"key": m.key, "name": m.name, "group": m.group, "note": m.note, "kind": m.kind,
@@ -326,7 +328,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             items.append({"type": "signal", "id": sg["id"], "ts": sg["detected_at"], "market": sg["market"],
                           "market_name": m.name if m else sg["market"], "direction": sg["direction"],
                           "title": STRATEGY_NAMES.get(sg["strategy"], sg["strategy"]),
-                          "strategy": sg["strategy"], "tf": sg["tf"],
+                          "strategy": sg["strategy"], "tf": sg["tf"], "bar_close_ts": sg["bar_close_ts"],
+                          "source": sg["source"],
                           "verdict": v, "low_confidence": low, "late": sg["mode"] == "late",
                           "poor_location": (sg.get("params") or {}).get("location_ok") is False,
                           "grade": (sg.get("params") or {}).get("grade"),

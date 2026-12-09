@@ -10,6 +10,7 @@ ADX、CHOP、MACD、日線方向只作品質參考，不單獨決定狀態。
 from __future__ import annotations
 
 import math
+import os
 
 from app.indicators import Candle, adx, atr, choppiness, ema, macd_hist
 from app.strategies import STRATEGY_NAMES
@@ -40,7 +41,12 @@ def structure_trend(highs, lows) -> str | None:
     return None
 
 
+VEGAS_MIN_BARS = 1000  # EMA676 以 SMA 起算，至少約 1.5 倍週期的資料才當作可靠；不足就不判斷 Vegas
+
+
 def vegas_regime(closes: list[float]) -> str | None:
+    if len(closes) < VEGAS_MIN_BARS:
+        return None
     vals = [ema(closes, p)[-1] for p in (12, 144, 169, 576, 676)]
     if any(v is None for v in vals):
         return None
@@ -90,8 +96,13 @@ WORD = {"LONG": "偏多", "SHORT": "偏空", None: "不明"}
 
 
 def _round_level(price: float, up: bool) -> float:
-    step = 5 * 10 ** (math.floor(math.log10(price)) - 1) if price > 0 else 1
-    return (math.floor(price / step) + 1) * step if up else math.floor(price / step) * step
+    """依價格尺度取整數關卡：級距＝價格最高位數的 1/10（23,298 → 1,000；27.2 → 1；0.0071 → 0.0001）。"""
+    if price <= 0:
+        return 0.0
+    e = math.floor(math.log10(price)) - 1
+    step = 10.0 ** e
+    n = math.floor(price / step + 1e-9)
+    return round(((n + 1) if up else n) * step, max(0, -e))
 
 
 def level_zones(candles: list[Candle], a: float) -> list[dict]:
@@ -120,10 +131,10 @@ def level_zones(candles: list[Candle], a: float) -> list[dict]:
         z["high"] += 0.25 * a
         z["sources"] = sorted(z["sources"])
     price = candles[-1].close
-    if not any(z["low"] > price - 0.5 * a for z in out):
+    if not any(z["high"] >= price for z in out):
         r = _round_level(price, True)
         out.append({"low": r - 0.25 * a, "high": r + 0.25 * a, "touches": 0, "sources": ["整數關卡（上方無歷史區間）"]})
-    if not any(z["high"] < price + 0.5 * a for z in out):
+    if not any(z["low"] <= price for z in out):
         r = _round_level(price, False)
         out.append({"low": r - 0.25 * a, "high": r + 0.25 * a, "touches": 0, "sources": ["整數關卡（下方無歷史區間）"]})
     return sorted(out, key=lambda z: z["low"])
@@ -133,8 +144,9 @@ def nearest_levels(candles: list[Candle], a: float) -> dict:
     """最近的支撐、壓力與距離（以 ATR 計）。"""
     price = candles[-1].close
     zs = level_zones(candles, a)
-    sup = [z for z in zs if z["high"] < price + 0.5 * a]
-    res = [z for z in zs if z["low"] > price - 0.5 * a]
+    # 距離從區的邊緣量起；價格已跌破整個區（在區的下緣之下）就不算支撐，改當壓力（做空鏡像）
+    sup = [z for z in zs if z["low"] <= price]
+    res = [z for z in zs if z["high"] >= price]
     ns = max(sup, key=lambda z: z["high"]) if sup else None
     nr = min(res, key=lambda z: z["low"]) if res else None
     if ns:
@@ -146,14 +158,29 @@ def nearest_levels(candles: list[Candle], a: float) -> dict:
     return {"zones": zs, "support": ns, "resistance": nr}
 
 
+# 即時引擎採用哪一版分級。gates-v2 須先通過「上線前驗證」（回測裡改前／改後對照）才切換；
+# 在那之前 v2 只做影子計算（存進訊號參數與回測報告，不影響通知、模擬單、標題）。
+LIVE_GATES = os.environ.get("GATES_LIVE", "v1").strip().lower()
+
+# 門 3 到位距離（從區的邊緣量起）依區的來源分級：含日線擺動點的區 1 ATR，其他 0.5 ATR（gates-v2）
+ZONE_TOL_4H = 0.5
+ZONE_TOL_DAILY = 1.0
+
+
+def zone_tol(z: dict | None, gates: str | None = None) -> float:
+    if (gates or LIVE_GATES) != "v2" or not z:
+        return ZONE_TOL_4H
+    return ZONE_TOL_DAILY if any("日線" in s for s in z.get("sources", [])) else ZONE_TOL_4H
+
+
 def _zone_check(candles: list[Candle], a: float, direction: str | None):
     lv = nearest_levels(candles, a)
     ns, nr = lv["support"], lv["resistance"]
     in_zone = False
     if direction == "LONG" and ns:
-        in_zone = ns["dist_atr"] <= 0.5
+        in_zone = ns["dist_atr"] <= zone_tol(ns)
     elif direction == "SHORT" and nr:
-        in_zone = nr["dist_atr"] <= 0.5
+        in_zone = nr["dist_atr"] <= zone_tol(nr)
     return in_zone, ns, nr, lv["zones"]
 
 
@@ -161,45 +188,224 @@ def _zstr(z: dict) -> str:
     return f"{z['low']:.6g}～{z['high']:.6g}"
 
 
-# 以關鍵位本身為進場條件的模型：位置由模型自己保證
-KEY_LEVEL_MODELS = {"model_a", "model_b", "model_c", "model_d", "model_e", "model_f"}  # D 頸線、F 整理區也是關鍵位
+# 突破型模型（D 頸線、F 整理區）：不再自動算到位，要「已收盤站到被突破位置外側，且離它不超過 1 ATR」
+BREAKOUT_MODELS = {"model_d", "model_f"}
+BREAKOUT_MAX_ATR = 1.0
 
 
-def location_check(candles: list[Candle], direction: str, strategy: str) -> tuple[bool, str]:
-    """訊號發布當下的「門 3 關鍵位」：做多要靠近支撐區、做空要靠近阻力區（0.5 ATR 內）。"""
-    if strategy in KEY_LEVEL_MODELS:
+def _location(candles: list[Candle], direction: str, strategy: str,
+              break_level: float | None = None, gates: str = "v2") -> tuple[bool, str, bool]:
+    """回傳（到位, 說明, 是否只靠日線區 1 ATR 放寬才到位）。"""
+    if len(candles) < 200:
+        return False, "資料不足，無法判斷位置", False
+    a = atr(candles[-400:], 14)[-1] or 0.0
+    if strategy in BREAKOUT_MODELS and break_level is not None and a > 0:
+        close = candles[-1].close
+        beyond = close > break_level if direction == "LONG" else close < break_level
+        dist = abs(close - break_level) / a
+        if beyond and dist <= BREAKOUT_MAX_ATR:
+            return True, f"突破位置 {break_level:.6g} 外側 {dist:.2f} ATR（≤ {BREAKOUT_MAX_ATR} ATR）", False
+        if not beyond:
+            return False, f"位置不佳：收盤沒有站到突破位置 {break_level:.6g} 外側", False
+        return False, f"位置不佳：已離突破位置 {break_level:.6g} {dist:.2f} ATR（> {BREAKOUT_MAX_ATR} ATR，追價）", False
+    lv = nearest_levels(candles[-1500:], a)
+    z = lv["support"] if direction == "LONG" else lv["resistance"]
+    word = "支撐" if direction == "LONG" else "壓力"
+    if z is None:
+        return False, "沒有偵測到區間（資料不足）", False
+    tol = zone_tol(z, gates)
+    ok = z["dist_atr"] <= tol
+    wide = ok and z["dist_atr"] > ZONE_TOL_4H
+    if ok:
+        return True, f"位於{word}區 {_zstr(z)} 附近（距 {z['dist_atr']} ATR，容許 {tol} ATR）", wide
+    return False, f"位置不佳：最近的{word}區 {_zstr(z)}，距離 {z['dist_atr']} ATR（容許 {tol} ATR）", False
+
+
+def location_check(candles: list[Candle], direction: str, strategy: str,
+                   break_level: float | None = None) -> tuple[bool, str]:
+    """訊號發布當下的「門 3 關鍵位」（gates-v2 規則）：做多靠近支撐區、做空靠近壓力區，從區的邊緣量起。"""
+    ok, text, _ = _location(candles, direction, strategy, break_level, "v2")
+    return ok, text
+
+
+# ---- 改前規則（gates-v1，2026-12-09 以前的即時分級），保留做上線前對照 ----
+KEY_LEVEL_MODELS_V1 = {"model_a", "model_b", "model_c", "model_d", "model_e", "model_f"}
+
+
+def location_check_v1(candles: list[Candle], direction: str, strategy: str) -> tuple[bool, str]:
+    """舊門 3：關鍵位模型自動算到位；其他策略 0.5 ATR 內（舊的支撐／壓力挑法）。"""
+    if strategy in KEY_LEVEL_MODELS_V1:
         return True, "模型本身就是在關鍵位進場"
     if len(candles) < 200:
         return False, "資料不足，無法判斷位置"
+    cs = candles[-1500:]
     a = atr(candles[-400:], 14)[-1] or 0.0
-    ok, sup, res, _ = _zone_check(candles[-1500:], a, direction)
-    z = sup if direction == "LONG" else res
+    if a <= 0:
+        return False, "資料不足，無法判斷位置"
+    price = cs[-1].close
+    zs = level_zones(cs, a)
     word = "支撐" if direction == "LONG" else "壓力"
+    if direction == "LONG":
+        c = [z for z in zs if z["high"] < price + 0.5 * a]
+        z = max(c, key=lambda z: z["high"]) if c else None
+        d = round(max(0.0, price - z["high"]) / a, 2) if z else None
+    else:
+        c = [z for z in zs if z["low"] > price - 0.5 * a]
+        z = min(c, key=lambda z: z["low"]) if c else None
+        d = round(max(0.0, z["low"] - price) / a, 2) if z else None
     if z is None:
         return False, "沒有偵測到區間（資料不足）"
-    if ok:
-        return True, f"位於{word}區 {_zstr(z)} 附近（距 {z['dist_atr']} ATR）"
-    return False, f"位置不佳：最近的{word}區 {_zstr(z)}，距離 {z['dist_atr']} ATR"
+    if d <= 0.5:
+        return True, f"位於{word}區 {_zstr(z)} 附近（距 {d} ATR）"
+    return False, f"位置不佳：最近的{word}區 {_zstr(z)}，距離 {d} ATR"
 
 
-def trend_check(candles: list[Candle]) -> str | None:
-    """「門 2 看趨勢」：結構與 Vegas 一致（或只有一個有方向）時的方向；衝突或都沒方向 → None。"""
+def grade_signal_v1(candles: list[Candle], direction: str, strategy: str) -> dict:
+    """舊分級：A＝門 2 方向一致且門 3 在關鍵位；B＝其中一個不符；C＝兩個都不符。"""
     highs, lows = swings(candles[-180:])
     st = structure_trend(highs, lows)
     vg = vegas_regime([c.close for c in candles[-1400:]])
     dirs = {d for d in (st, vg) if d}
-    return dirs.pop() if len(dirs) == 1 else None
-
-
-def grade_signal(candles: list[Candle], direction: str, strategy: str) -> dict:
-    """訊號分級（門 4 = 訊號本身）：A＝門 2 方向一致且門 3 在關鍵位；B＝其中一個不符；C＝兩個都不符。"""
-    trend = trend_check(candles)
+    trend = dirs.pop() if len(dirs) == 1 else None
     trend_ok = trend == direction
-    loc_ok, loc_text = location_check(candles, direction, strategy)
+    loc_ok, loc_text = location_check_v1(candles, direction, strategy)
     grade = "A" if trend_ok and loc_ok else "C" if not trend_ok and not loc_ok else "B"
     t_text = f"趨勢{'一致' if trend_ok else '不一致'}（門 2：{WORD[trend] if trend else '無明確方向'}）"
     return {"grade": grade, "trend_ok": trend_ok, "location_ok": loc_ok,
-            "location": loc_text, "trend": t_text}
+            "location": loc_text, "trend": t_text, "gates_version": "gates-v1"}
+
+
+GATES_VERSION = "gates-v2"   # 2026-12-09 使用者採用外部修訂提案（日線降級、轉折初期、日線區 1 ATR、第 5 門、A/B1/B2/C）
+MAX_STOP_PCT = 10.0          # 第 5 門：止損距離上限（% of price）
+MIN_RR_FAR = 1.5             # 第 5 門：最遠目標報酬風險比（移動出場的策略不設最遠目標，視為通過）
+
+
+def turning_early(candles: list[Candle], st: str | None) -> str | None:
+    """轉折初期：結構有方向、日線同向、價格已站上（跌破）EMA144／169 兩條線。回傳方向或 None。"""
+    if st is None:
+        return None
+    closes = [c.close for c in candles[-1400:]]
+    e144, e169 = ema(closes, 144)[-1], ema(closes, 169)[-1]
+    if e144 is None or e169 is None:
+        return None
+    price = closes[-1]
+    above = price > max(e144, e169) if st == "LONG" else price < min(e144, e169)
+    return st if above and daily_bias(candles) == st else None
+
+
+def trend_state(candles: list[Candle]) -> tuple[str | None, str]:
+    """門 2：回傳（方向, 狀態）。狀態：一致／單一／轉折初期／有分歧／無明確方向。"""
+    highs, lows = swings(candles[-180:])
+    st = structure_trend(highs, lows)
+    vg = vegas_regime([c.close for c in candles[-1400:]])
+    dirs = {d for d in (st, vg) if d}
+    if len(dirs) == 1:
+        return next(iter(dirs)), "一致"
+    te = turning_early(candles, st)
+    if te:
+        return te, "轉折初期"
+    if len(dirs) == 2:
+        return None, "有分歧"
+    return None, "無明確方向"
+
+
+def trend_check(candles: list[Candle]) -> str | None:
+    """「門 2 看趨勢」：結構與 Vegas 一致（或只有一個有方向）時的方向；衝突或都沒方向 → None。"""
+    d, s = trend_state(candles)
+    return d if s == "一致" else None
+
+
+def space_check(candles: list[Candle], direction: str, sig) -> tuple[bool, str]:
+    """第 5 門（空間與風險）：TP1 ≥ 1R；最遠目標 ≥ 1.5R（移動出場不設最遠目標，略過）；
+    前方最近反向關鍵區的邊緣至少 1R 遠；止損距離 ≤ MAX_STOP_PCT%。"""
+    if sig is None:
+        return True, "（沒有訊號價位，略過）"
+    entry, stop = sig.entry, sig.stop
+    risk = abs(entry - stop)
+    if risk <= 0:
+        return False, "止損距離為 0"
+    tp1 = sig.tp1
+    far = sig.tp3 or sig.tp2 or sig.tp1
+    r1 = abs(tp1 - entry) / risk
+    rf = abs(far - entry) / risk
+    stop_pct = risk / entry * 100
+    fails = []
+    if r1 < 0.999:
+        fails.append(f"TP1 只有 {r1:.2f}R（< 1R）")
+    if sig.exit_plan != "half_tp1_trail" and rf < MIN_RR_FAR:
+        fails.append(f"最遠目標 {rf:.2f}R（< {MIN_RR_FAR}R）")
+    if stop_pct > MAX_STOP_PCT:
+        fails.append(f"止損距離 {stop_pct:.1f}%（> {MAX_STOP_PCT}%）")
+    a = atr(candles[-400:], 14)[-1] or 0.0
+    if a > 0:
+        lv = nearest_levels(candles[-1500:], a)
+        z = lv["resistance"] if direction == "LONG" else lv["support"]
+        if z is not None:
+            edge = z["low"] if direction == "LONG" else z["high"]
+            room = (edge - entry) if direction == "LONG" else (entry - edge)
+            if 0 <= room < risk:
+                fails.append(f"前方{'壓力' if direction == 'LONG' else '支撐'}區 {_zstr(z)} 只有 {room / risk:.2f}R 空間（< 1R）")
+    if fails:
+        return False, "空間不足：" + "；".join(fails)
+    return True, f"空間足夠（TP1 {r1:.1f}R、最遠 {rf:.1f}R、止損 {stop_pct:.1f}%）"
+
+
+def grade_signal_v2(candles: list[Candle], direction: str, strategy: str,
+                    break_level: float | None = None, sig=None) -> dict:
+    """訊號分級（gates-v2）：
+    第 5 門不過 → 「空間不足」（不給級別）。
+    A ＝趨勢一致＋門 3 到位＋日線不逆向；B1＝順勢但未到位（觀察清單）；B2＝到位但逆勢（含轉折初期）；C＝其他。
+    門 2 無明確方向／有分歧 → 最高 C；轉折初期 → 最高 B2；日線逆向 → 降一級（A→B2、B1/B2→C）。"""
+    tdir, tstate = trend_state(candles)
+    trend_ok = tdir == direction and tstate == "一致"
+    turning = tdir == direction and tstate == "轉折初期"
+    loc_ok, loc_text, loc_wide = _location(candles, direction, strategy, break_level, "v2")
+    bias = daily_bias(candles)
+    daily_against = bias is not None and bias != direction
+    space_ok, space_text = space_check(candles, direction, sig)
+    if not space_ok:
+        grade = "空間不足"
+    else:
+        if trend_ok and loc_ok:
+            grade = "A"
+        elif trend_ok:
+            grade = "B1"
+        elif loc_ok and tdir is not None:
+            grade = "B2"   # 到位但逆勢，或轉折初期
+        else:
+            grade = "C"
+        if tdir is None and grade != "C":
+            grade = "C"
+        if turning and grade == "A":
+            grade = "B2"
+        if daily_against:
+            grade = {"A": "B2", "B1": "C", "B2": "C"}.get(grade, grade)
+    state_word = {"一致": WORD[tdir] if tdir else "", "轉折初期": f"轉折初期・{WORD[tdir]}" if tdir else ""}.get(tstate, tstate)
+    t_text = f"趨勢{'一致' if trend_ok else '不一致'}（門 2：{state_word or '無明確方向'}）"
+    return {"grade": grade, "trend_ok": trend_ok, "location_ok": loc_ok, "space_ok": space_ok,
+            "daily_against": daily_against, "turning": turning, "loc_wide": loc_wide,
+            "location": loc_text, "trend": t_text, "space": space_text,
+            "daily": f"日線{WORD[bias]}" + ("（逆向，降一級）" if daily_against else ""),
+            "gates_version": GATES_VERSION}
+
+
+def grade_signal(candles: list[Candle], direction: str, strategy: str,
+                 break_level: float | None = None, sig=None, gates: str | None = None) -> dict:
+    """即時用的分級：依 LIVE_GATES 回傳 v1 或 v2 的結果；另一版的級別一併附上（grade_v1／grade_v2）供對照。"""
+    v1 = grade_signal_v1(candles, direction, strategy)
+    v2 = grade_signal_v2(candles, direction, strategy, break_level, sig)
+    live = v2 if (gates or LIVE_GATES) == "v2" else v1
+    shadow = v1 if live is v2 else v2
+    return {**live, "grade_v1": v1["grade"], "grade_v2": v2["grade"],
+            "v2_turning": v2["turning"], "v2_loc_wide": v2["loc_wide"],
+            "shadow": {k: shadow.get(k) for k in ("grade", "trend", "location", "space", "daily", "gates_version") if shadow.get(k) is not None}}
+
+
+def grade_in(grade: str | None, allowed) -> bool:
+    """設定裡的 "B" 同時代表 v2 的 B1、B2（沿用舊設定值）。"""
+    if grade is None:
+        return False
+    return grade in allowed or (grade in ("B1", "B2") and "B" in allowed)
 
 
 def market_state(candles: list[Candle], recent_signals: list[dict], tf_sec: int = 14400) -> dict:

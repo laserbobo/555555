@@ -12,7 +12,7 @@ from app.indicators import Candle
 from app.markets import MARKETS, Market, set_radar_markets
 from app.sources.base import TF_SECONDS, Source, SourceError
 from app.flows import COOLDOWN_SEC, detect_events
-from app.state import grade_signal, market_state
+from app.state import LIVE_GATES, grade_in, grade_signal, market_state
 from app.store import Store
 from app.strategies import EXIT_FLAGS, LIVE_1H, STRATEGIES, Signal
 
@@ -196,12 +196,16 @@ class Engine:
                     mode = "live" if now - bar_close <= LATE_GRACE_SEC else "late"
                 if mode in ("live", "late"):
                     # 發布當下檢查「門 3 關鍵位」，位置不佳的訊號照發但降級標示（不冒充完整機會）
-                    g = grade_signal(bars[: sig.bar_index + 1], sig.direction, strat)
+                    g = grade_signal(bars[: sig.bar_index + 1], sig.direction, strat,
+                                     (sig.params or {}).get("break_level"), sig=sig)
                     paper, why = self._paper_rule(market, strat, g["grade"])
                     trial = paper and why.startswith("試驗組")
                     checks = self._checks(market, strat, sig, bars, g, mode)
                     score = sum(1 for c in checks if c["ok"])
-                    conf = "高" if score >= 7 else "中" if score >= 5 else "低"
+                    if LIVE_GATES == "v2":
+                        conf = "高" if score >= 5 else "中" if score >= 3 else "低"
+                    else:
+                        conf = "高" if score >= 7 else "中" if score >= 5 else "低"
                     sig.params = {**sig.params, **g, "paper": paper, "paper_reason": why, "trial": trial,
                                   "checks": checks, "score": score, "confidence": conf}
                     sig.reasons = sig.reasons + [f"分級：{g['grade']} 級（{g['trend']}；{g['location']}）"]
@@ -233,6 +237,16 @@ class Engine:
         vols = [c.volume for c in upto[-21:-1]]
         vol_ok = bool(vols) and upto[-1].volume >= sum(vols) / len(vols)
         word = {"LONG": "多", "SHORT": "空", None: "不明"}
+        if LIVE_GATES == "v2":
+            # gates-v2：趨勢、到位、報酬風險已在分級（門 2、3、5）裡，檢查表只留其他 5 項；5 高、3–4 中、≤2 低
+            return [
+                {"name": "策略驗證通過", "ok": v == "通過", "text": f"最近一次完成的回測：{v}"},
+                {"name": "日線方向一致", "ok": bias == sig.direction, "text": f"日線偏{word[bias]}"},
+                {"name": "量能確認", "ok": vol_ok, "text": "訊號 K 線成交量 ≥ 20 根均量" if vol_ok else "訊號 K 線成交量低於 20 根均量"},
+                {"name": "流動性合格", "ok": market.kind != "radar",
+                 "text": "固定或自選標的" if market.kind != "radar" else "雷達自動加入的小幣，流動性與資料較不穩"},
+                {"name": "資料即時", "ok": mode == "live", "text": "收盤後 15 分鐘內偵測" if mode == "live" else "偵測晚於收盤 15 分鐘"},
+            ]
         return [
             {"name": "策略驗證通過", "ok": v == "通過", "text": f"最近一次完成的回測：{v}"},
             {"name": "趨勢一致", "ok": g["trend_ok"], "text": g["trend"]},
@@ -253,7 +267,7 @@ class Engine:
         trial = strat in self.s.paper_trial and v == "樣本不足"
         if self.s.paper_require_validated and v != "通過" and not trial:
             return False, f"觀察：策略驗證{v}"
-        if grade not in self.s.paper_grades:
+        if not grade_in(grade, self.s.paper_grades):
             return False, f"觀察：{grade} 級不在模擬單等級（{'、'.join(self.s.paper_grades)}）"
         if market.kind == "radar" and not self.s.paper_radar:
             return False, "觀察：雷達自動加入的幣不開模擬單"

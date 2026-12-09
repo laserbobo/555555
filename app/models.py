@@ -467,7 +467,7 @@ def detect_model_d(candles: list[Candle]) -> list[Signal]:
             out.append(make_signal("model_d", direction, i, c, stop, tps, [
                 f"結構：{name}，{'頂' if direction == 'SHORT' else '底'} {top:.6g}、頸線 {neck:.6g}",
                 f"確認：收盤{'跌破' if direction == 'SHORT' else '突破'}頸線，成交量為 20 根均量的 {c.volume / vol_avg[i]:.1f} 倍"],  # type: ignore[operator]
-                {"pattern": name}))
+                {"pattern": name, "break_level": neck}))
     return _cooldown_filter(out)
 
 
@@ -587,7 +587,8 @@ def detect_model_f(candles: list[Candle]) -> list[Signal]:
         out.append(make_signal("model_f", direction, i, c, stop, tps, [
             f"趨勢：EMA50 {'>' if up else '<'} EMA200 且{'高低點墊高' if up else '高低點降低'}",
             f"整理：前 {m} 根在 {bl:.6g}～{bh:.6g}（≤ {p['f_box_atr']} ATR）",
-            f"突破：收盤{'站上整理區高點' if up else '跌破整理區低點'}，K 線長度 ≤ 2 ATR（不追長 K）"]))
+            f"突破：收盤{'站上整理區高點' if up else '跌破整理區低點'}，K 線長度 ≤ 2 ATR（不追長 K）"],
+            {"break_level": bh if direction == "LONG" else bl}))
     return _cooldown_filter(out)
 
 
