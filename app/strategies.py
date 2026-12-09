@@ -406,21 +406,17 @@ BACKTEST_PLAN += [(k, "4h") for k in MODELS]
 #   vegas（2026-12-09 滾動檢驗未通過，且是 Vegas＋量能出場的子集）、model_e（10 筆、虧損）
 #   model_a／b／c（2026-12-09 長歷史滾動檢驗再次未通過，永久淘汰）
 #   adx_stochrsi、model_d（2026-12-09 使用者只留 Vegas＋量能、超級趨勢、F、MACD 四個）
-RETIRED = {"vegas", "model_e", "model_a", "model_b", "model_c", "adx_stochrsi", "model_d"}
+RETIRED = {"vegas", "model_e", "model_a", "model_b", "model_c", "adx_stochrsi", "model_d", "chan", "chan_1h"}
 # 實驗（只回測）：目前沒有
-# 纏論點位預判（R003 trend-workbench 原版規則改寫，使用者 2026-12-09 要求「做他的策略給我看」）：只回測，未經使用者確認不上線
-from app.chan import detect_chan  # noqa: E402
-
+# 纏論點位預判（R003 trend-workbench 改寫）：2026-12-09 回測 4H 2535 筆 −104,610 U、1H 4776 筆 −69,180 U，
+# 使用者決定移除（程式已刪，結果與原因記在 docs/knowledge/references/R003-trend-workbench.md）。名稱留著讓舊報告可辨識。
 STRATEGY_NAMES.update({"chan": "纏論點位預判", "chan_1h": "纏論點位預判（1H）"})
-ALL_DETECTORS.update({"chan": detect_chan, "chan_1h": detect_chan})
-EXPERIMENTAL: set = {"chan", "chan_1h"}
-NO_BUSY = {"chan", "chan_1h"}   # 原版多、空方案各自獨立，可同時持有
+EXPERIMENTAL: set = set()
 for _k in RETIRED | EXPERIMENTAL:
     STRATEGIES.pop(_k, None)
 # 1 小時即時策略（使用者 2026-12-09 要求所有剩下的策略都即時通知）
 LIVE_1H: dict = {}   # ADX＋隨機 RSI（1H）已於 2026-12-09 移除
 BACKTEST_PLAN[:] = [(k, tf) for k, tf in BACKTEST_PLAN if k not in RETIRED and (k, tf) != ("macd_div", "1d")]
-BACKTEST_PLAN += [("chan", "4h"), ("chan_1h", "1h")]
 MAIN_TF = {k: tf for k, tf in BACKTEST_PLAN}
 ACTIVE_NAMES = {k: v for k, v in STRATEGY_NAMES.items() if k not in RETIRED}
 # 使用者 2026-12-09：這四個策略都開模擬單（不論回測是否通過；驗證結果仍照實標示）

@@ -31,7 +31,7 @@ def test_chart_backtest_signal_not_current():
 
 
 def test_backtest_summary_experimental_rows_counted(tmp_path):
-    """實驗策略（纏論）在回測表的各策略列要有筆數；只有「全部策略合計」不含它。"""
+    """已移除的策略（纏論）在舊報告裡的交易不出現在回測表與合計。"""
     import json
     from fastapi.testclient import TestClient
     from app.api import create_app
@@ -48,5 +48,5 @@ def test_backtest_summary_experimental_rows_counted(tmp_path):
     st.set_meta("backtest_report", json.dumps(rep))
     with TestClient(create_app(s, start_scheduler=False)) as cl:
         d = cl.get("/api/summary?mode=backtest").json()
-    assert d["by_strategy"]["chan_1h"]["closed"] == 40
+    assert "chan_1h" not in d["by_strategy"] and d["by_strategy"]["supertrend"]["closed"] == 10
     assert d["summary"]["closed"] == 10

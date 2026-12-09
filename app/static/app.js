@@ -170,7 +170,7 @@ function renderRuns(runs) {
     (runs.length ? runs.map((x) => {
       if (x.status && x.status !== "完成") return `<tr><td>${tw(x.finished_at, true)}<div class="sm">${esc(x.run_id)}・${esc(x.trigger || "")}</div></td>
         <td class="sm" colspan="3"><b class="warn">${esc(x.status)}</b>：沒有結果，不用於驗證</td></tr>`;
-      const main = x.summary.filter((y) => (y.strategy === "adx_stochrsi" || y.strategy === "chan_1h" ? "1h" : "4h") === y.tf);
+      const main = x.summary.filter((y) => (y.strategy === "adx_stochrsi" ? "1h" : "4h") === y.tf);
       const passed = main.filter((y) => y.verdict === "通過").map((y) => esc(y.strategy_name));
       return `<tr><td>${tw(x.finished_at, true)}<div class="sm">${esc(x.run_id)}・${esc(x.trigger || "")}${x.current ? "" : "・<span class='warn'>舊版程式</span>"}</div></td>
         <td class="sm">${x.synthetic ? "<b class='warn'>合成示範資料</b>" : "交易所真實歷史（" + esc(x.sources.join("、")) + "）"}<br>${tw(x.from, true)}～${tw(x.to, true)}<br>${esc(x.markets.join("、"))}</td>
@@ -489,17 +489,8 @@ function renderValidation(rep, all, curve) {
   const cs = curve ? curve.summary : { equity: [], monthly: [] };
   renderEquity(cs.equity || [], "#bt-equity");
   renderScoreCompare(rep.score_compare);
-  renderChanCompare(rep.chan_compare);
 }
 
-function renderChanCompare(rows) {
-  const t = $("#chancmp");
-  $("#chan-hint").textContent = "規則：每根 K 線收盤後用纏論結構（分型、筆、線段中樞）定出多、空兩個方案；收盤越過觸發價且收在入場區內才進場，12 根沒觸發就作廢；止損在反向結構外，T1＝1.5R 只提示，到 T2＝2.5R 全部出場。多空方案各自獨立，可能同時持有。全部市場合計、每筆倉位 " + posU() + " U、已扣成本。分組只看進場當下的結構偏向（不偷看未來）。1H 版交易筆數很多，只測最近約 2.3 年。";
-  if (!rows || !rows.length) { t.innerHTML = '<tbody><tr><td class="mut">這次回測沒有纏論結果（請再按一次「執行回測」）。</td></tr></tbody>'; return; }
-  t.innerHTML = "<thead><tr><th>版本</th><th>筆數</th><th>勝率</th><th>平均每筆</th><th>合計</th></tr></thead><tbody>" +
-    rows.map((r) => `<tr><td colspan="5" class="sm"><b>${esc(r.strategy_name)}</b> <span class="mut">${r.tf.toUpperCase()}</span></td></tr>` +
-      Object.entries(r.groups).map(([k, v], i) => `<tr${i === 0 ? ' style="font-weight:600"' : ""}><td>${esc(k)}</td><td>${v.n}</td><td>${pct(v.win_rate)}</td><td class="${cls(v.avg)}">${uR(v.avg)}</td><td class="${cls(v.total)}">${v.n ? uR(v.total) : "—"}</td></tr>`).join("")).join("") + "</tbody>";
-}
 
 
 function renderStopCompare(rows) {

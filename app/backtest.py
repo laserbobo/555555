@@ -29,13 +29,12 @@ from app.state import grade_signal
 from app.metrics import TAIPEI, as_ret, summarise
 from app.sources.base import TF_SECONDS, SourceError
 from app.store import Store
-from app.strategies import ALL_DETECTORS, BACKTEST_PLAN, EXIT_FLAGS, NO_BUSY, STRATEGY_NAMES
+from app.strategies import ALL_DETECTORS, BACKTEST_PLAN, EXIT_FLAGS, STRATEGY_NAMES
 
 # 約 2020 年起（2026 年底往回約 7 年）；上市較晚的幣自然較短
 HISTORY = {"1h": 61000, "4h": 15300, "1d": 2600}
 WARMUP = {"1h": 900, "4h": 700, "1d": 100}
 IS_FRACTION = 0.7
-CHAN_1H_BARS = 20000
 MIN_OOS = 15          # 單一市場
 # 報告對應的程式版本：策略、評分或驗證規則改了就升，主機會自動重跑驗證
 # 規則（策略、評分、驗證、模型版本）改了就手動升版；策略名單「新增」由 report_ok() 自動判斷（缺策略＝要重跑），
@@ -161,7 +160,7 @@ def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
         if "上限" in variant and s.entry and abs(s.entry - s.stop) / s.entry * 100 > STOP_CAP_PCT:
             continue
         bar_close = s.bar_ts + tf_sec
-        if bar_close < busy_until and strategy not in NO_BUSY:
+        if bar_close < busy_until:
             continue
         ef = None
         if flags is not None:
@@ -177,10 +176,7 @@ def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
                            "best_tp": o.best_tp, "ambiguous": o.ambiguous, "exit_reason": o.exit_reason,
                            "risk_pct": round(abs(s.entry - s.stop) / s.entry * 100, 4) if s.entry else None})
             continue
-        if strategy in NO_BUSY:   # 纏論（只回測）：不算四道門等級，省時間
-            g = {"grade": None, "grade_v1": None, "grade_v2": None, "v2_turning": None, "v2_loc_wide": None}
-        else:
-            g = grade_signal(candles[: s.bar_index + 1], s.direction, strategy, (s.params or {}).get("break_level"), sig=s)
+        g = grade_signal(candles[: s.bar_index + 1], s.direction, strategy, (s.params or {}).get("break_level"), sig=s)
         sc, conf = None, None
         if h1 is not None and tf == "4h":
             k = bisect.bisect_left(h1_ts, bar_close)
@@ -192,12 +188,8 @@ def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
                 # 1H 收盤後的完整分數（含確認）→ 對應即時的「1H 確認＋分數門檻」，進場價＝1H 收盤
                 sc2 = score_signal(candles[: s.bar_index + 1], s.direction, market_key, btc_close, h1[k: k + 1], before)
                 conf["score"] = sc2.get("score") if sc2 else None
-        cp = s.params or {}
         trades.append({"bar_close_ts": bar_close, "direction": s.direction, "status": "CLOSED",
                        "score": sc.get("score") if sc else None, "confirm": conf,
-                       **({"chan": {"aligned": cp.get("aligned"), "aligned_both": cp.get("aligned_both"),
-                                    "bias_self": cp.get("bias_self"), "bias_high": cp.get("bias_high")}}
-                          if "aligned" in cp else {}),
                        "grade": g["grade"], "grade_v1": g["grade_v1"], "grade_v2": g["grade_v2"],
                        "v2_turning": g["v2_turning"], "v2_loc_wide": g["v2_loc_wide"],
                        "exit_ts": o.exit_ts, "net_r": o.net_r, "gross_r": o.gross_r,
@@ -334,8 +326,6 @@ def market_rows(m, hist: dict, settings: Settings, btc_close: dict | None = None
     for strategy, tf in BACKTEST_PLAN:
         src, candles = hist.get(tf, (None, []))
         candles = [c for c in candles if c.ts + TF_SECONDS[tf] <= now]
-        if strategy == "chan_1h":   # 1H 纏論交易筆數很多：只測最近約 2.3 年（20000 根），控制記憶體與報告大小
-            candles = candles[-(CHAN_1H_BARS + WARMUP[tf]):]
         row = {"strategy": strategy, "strategy_name": STRATEGY_NAMES[strategy], "tf": tf,
                "market": m.key, "source": src, "bars": len(candles)}
         if len(candles) < WARMUP[tf] + 200:
@@ -528,26 +518,6 @@ def score_compare(pooled: dict) -> list[dict]:
     return out
 
 
-def chan_compare(pooled: dict) -> list[dict]:
-    """纏論點位預判：原版（多空方案都做）vs 只做順本週期結構偏向 vs 本週期＋大週期都同向 vs 逆向。"""
-    out = []
-    for strategy, tf in BACKTEST_PLAN:
-        if strategy not in NO_BUSY:
-            continue
-        ts = [t for t in pooled.get((strategy, tf), []) if t.get("net_r") is not None and t.get("chan")]
-        if not ts:
-            continue
-        big = "日線" if tf == "4h" else "4 小時"
-        out.append({"strategy": strategy, "strategy_name": STRATEGY_NAMES[strategy], "tf": tf, "groups": {
-            "原版（多空方案都做）": _grp(ts),
-            "只做順本週期結構偏向": _grp([t for t in ts if t["chan"]["aligned"]]),
-            f"本週期＋{big}都同向": _grp([t for t in ts if t["chan"]["aligned_both"]]),
-            "逆本週期偏向": _grp([t for t in ts if t["chan"]["bias_self"] and not t["chan"]["aligned"]]),
-            "本週期沒有偏向": _grp([t for t in ts if not t["chan"]["bias_self"]]),
-        }})
-    return out
-
-
 def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
     variants = {k: v for k, v in pooled.items() if len(k) == 3}
     pooled = {k: v for k, v in pooled.items() if len(k) == 2}
@@ -582,23 +552,16 @@ def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
     return {"generated_at": int(time.time()), "code_version": CODE_VERSION, "costs": settings.costs.snapshot(),
             "is_fraction": IS_FRACTION, "min_oos": MIN_OOS, "demo": settings.demo_mode,
             "markets": sorted({r["market"] for r in rows}), "rows": rows, "summary": summary,
-            "prelaunch": prelaunch([t for ts in pooled.values() for t in ts if t.get("strategy") not in NO_BUSY]),
+            "prelaunch": prelaunch([t for ts in pooled.values() for t in ts]),
             "stop_compare": stops,
             "score_compare": score_compare(pooled),
-            "chan_compare": chan_compare(pooled),
             "trades": [_slim(t) for ts in pooled.values() for t in ts]}
 
 
-_SLIM_DROP = ("grade", "grade_v1", "grade_v2", "v2_turning", "v2_loc_wide", "confirm", "score")
-
-
 def _slim(t: dict) -> dict:
-    """報告裡的交易明細：小數四捨五入；纏論（交易筆數多）不存用不到的欄位，控制報告大小（1GB 主機）。"""
+    """報告裡的交易明細：小數四捨五入，控制報告大小（1GB 主機）。"""
     d = {}
-    exp = t.get("strategy") in NO_BUSY
     for k in TRADE_KEYS:
-        if exp and k in _SLIM_DROP:
-            continue
         v = t.get(k)
         d[k] = round(v, 5) if isinstance(v, float) else v
     return d
