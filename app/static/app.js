@@ -473,7 +473,7 @@ function renderValidation(rep, all, curve) {
       const exp = (state.overview.experimental || []).includes(x.strategy) ? ' <span class="tag to">實驗・只回測</span>' : "";
       return `<tr data-row="${i}" data-k="${x.strategy}"><td>${open ? "▾" : "▸"} ${esc(x.strategy_name)}${exp} <span class="sm mut">${x.tf.toUpperCase()}</span></td><td>${v.closed ?? 0}</td><td>${pct(v.win_rate)}</td>
         <td class="${cls(v.avg_r)}">${uR(v.avg_r)}</td><td class="${cls(v.total_r)}"><b>${uR(v.total_r)}</b></td><td>${vt(x.verdict)}</td></tr>
-        <tr class="sub" data-detail="${i}" ${open ? "" : "hidden"}><td colspan="6" class="sm"><div class="mut">結論＝全期扣成本合計賺錢（至少 30 筆）。以下是嚴格滾動檢驗，只當參考（${esc(x.strict_verdict || "—")}）：</div>${dist}${cost}${why(x.detail)}${g}${sl}${mk}</td></tr>`;
+        <tr class="sub" data-detail="${i}" ${open ? "" : "hidden"}><td colspan="6" class="sm"><div class="mut">結論「${esc(x.verdict)}」：你的規則是全期扣成本合計賺錢、而且至少 30 筆才算通過。以下是嚴格滾動檢驗，只當參考（${esc(x.strict_verdict || "—")}）：</div>${dist}${cost}${why(x.detail)}${g}${sl}${mk}</td></tr>`;
     }).join("") + "</tbody>";
   $("#validation").querySelectorAll("tr[data-row]").forEach((tr) => tr.onclick = () => {
     const d = $(`#validation tr[data-detail="${tr.dataset.row}"]`); d.hidden = !d.hidden;

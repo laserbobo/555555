@@ -28,3 +28,25 @@ def test_chart_backtest_signal_not_current():
     c4 = synthetic_series("BTC", "4h", NOW)[-3000:]
     d = chart_payload("4h", c4, [], [_sig(c4[-10], mode="backtest")], 150, NOW, {})
     assert not d["current"] and d["signals"]
+
+
+def test_backtest_summary_experimental_rows_counted(tmp_path):
+    """實驗策略（纏論）在回測表的各策略列要有筆數；只有「全部策略合計」不含它。"""
+    import json
+    from fastapi.testclient import TestClient
+    from app.api import create_app
+    from app.backtest import CODE_VERSION
+    from app.config import Settings
+    from app.store import Store
+    from app.strategies import BACKTEST_PLAN
+    s = Settings(data_dir=str(tmp_path), demo_mode=True, sources=("demo",))
+    st = Store(s.db_path)
+    tr = lambda k, tf, r: {"strategy": k, "tf": tf, "market": "BTC", "direction": "LONG", "bar_close_ts": 1, "exit_ts": 2,
+                           "net_r": r, "gross_r": r, "risk_pct": 2.0, "oos": False, "tp1_hit": r > 0, "best_tp": 1 if r > 0 else 0, "ambiguous": False, "exit_reason": "TP" if r > 0 else "STOP"}
+    rep = {"code_version": CODE_VERSION, "summary": [{"strategy": k, "tf": tf} for k, tf in BACKTEST_PLAN],
+           "trades": [tr("chan_1h", "1h", -1.0)] * 40 + [tr("supertrend", "4h", 1.0)] * 10}
+    st.set_meta("backtest_report", json.dumps(rep))
+    with TestClient(create_app(s, start_scheduler=False)) as cl:
+        d = cl.get("/api/summary?mode=backtest").json()
+    assert d["by_strategy"]["chan_1h"]["closed"] == 40
+    assert d["summary"]["closed"] == 10

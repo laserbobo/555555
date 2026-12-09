@@ -253,15 +253,16 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             main_tf = {k: MAIN_TF.get(k, "1h" if k == "adx_stochrsi" else "4h") for k in STRATEGY_NAMES}
             # 「全部策略合計」不含實驗（只回測）策略
             trades = [as_ret(dict(t, status="CLOSED")) for t in rep["trades"] if t["strategy"] not in RETIRED
-                      and (strategy or t["strategy"] not in EXPERIMENTAL)
                       and t["tf"] == main_tf.get(t["strategy"]) and (not market or t["market"] == market)
                       and (not strategy or t["strategy"] == strategy)]
             keys = [x["strategy"] for x in rep["summary"] if x["strategy"] not in RETIRED]
             per = {k: summarise([t for t in trades if t["strategy"] == k]) for k in keys}
             for v in per.values():
                 v.pop("equity"), v.pop("monthly")
+            # 各策略列照算；只有「全部策略合計」不含實驗（只回測）策略（v0.4.42 修正：之前連各策略列也被濾掉，顯示 0 筆）
+            total = trades if strategy else [t for t in trades if t["strategy"] not in EXPERIMENTAL]
             return {"mode": mode, "market": market, "available": True, "run_id": rep.get("run_id"),
-                    "summary": summarise(trades), "by_strategy": per, "recent": [], "late_count": 0}
+                    "summary": summarise(total), "by_strategy": per, "recent": [], "late_count": 0}
         since = int(store.get_meta("paper_since") or 0)
         sigs = [as_ret(x) for x in store.signals(market=market, strategy=strategy, mode="live") +
                 store.signals(market=market, strategy=strategy, mode="late")]
