@@ -538,7 +538,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                         c1 = store.load_candles(src, market, "1h", 1200)
                 except Exception as e:  # noqa: BLE001
                     log.warning("chart 1h %s: %s", market, e)
-        sigs = store.signals(market=market, mode="live") + store.signals(market=market, mode="late")
+        sigs = store.signals(market=market)   # 即時、遲到與歷史回測訊號都標（回測的用空心標記）
         return {"market": market, "name": m.name, "kind": m.kind, "source": src, "ticker": st.get("ticker"),
                 "panel": st.get("panel"),
                 **chart_payload(tf, c4, c1, sigs, bars, now, STRATEGY_NAMES)}

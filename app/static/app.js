@@ -68,7 +68,7 @@ function renderStrip() {
     const t = st.ticker || {};
     const ch = t.change_24h_pct;
     return `<div class="mkt" data-m="${m.key}">
-      <div class="n">${esc(m.name)}</div>
+      <div class="n">${esc(m.name)}${chartBtn(m.key)}</div>
       <div class="p">${num(t.price)} <span class="${cls(ch)}" style="font-size:13px">${ch === undefined || ch === null ? "" : (ch > 0 ? "+" : "") + ch.toFixed(2) + "%"}</span></div>
       <div class="m">資金費率 ${t.funding_rate === null || t.funding_rate === undefined ? "—" : (t.funding_rate * 100).toFixed(4) + "%"}・OI ${t.open_interest_usd ? "$" + (t.open_interest_usd / 1e6).toFixed(1) + "M" : "—"}</div>
       <div class="m">來源 ${esc(st.source || "—")}・${esc(stateText(st))}</div>
@@ -76,6 +76,7 @@ function renderStrip() {
     </div>`;
   }).join("");
   $("#market-strip").querySelectorAll(".mkt").forEach((d) => d.onclick = () => { state.market = d.dataset.m; refresh(); });
+  bindChartBtns($("#market-strip"));
 }
 
 function card(k, v, d, c) { return `<div class="card"><div class="k">${k}</div><div class="v ${c || ""}">${v}</div><div class="d">${d || ""}</div></div>`; }
@@ -335,6 +336,7 @@ async function openSignal(id) {
     <div class="sub">${esc(s.strategy_name)}（${esc(s.strategy_version)}）・${s.tf.toUpperCase()}・來源 ${esc(s.source)}・${modeText}</div>
     ${btLine({ strategy: s.strategy, radar_paper: (s.params || {}).radar_paper, market_kind: s.market_kind })}
     ${miniChart(s)}
+    <p><button class="chart-btn" id="sig-chart">📈 看 ${esc(s.market_name)} 完整圖表（標出這筆）</button></p>
     <div class="kv">
       <div>訊號時間</div><div>${tw(s.bar_close_ts, true)}（K 線收盤）</div>
       <div>發布時間</div><div>${s.mode === "backtest" ? "回測（未即時發布）" : tw(s.detected_at, true)}</div>
@@ -354,6 +356,7 @@ async function openSignal(id) {
     <p class="hint">進場、止損、目標在發布時就鎖定，之後不會修改。成本假設：手續費 ${(s.costs.fee_rate * 100).toFixed(3)}%、滑價 ${(s.costs.slippage_rate * 100).toFixed(3)}%（單邊），資金費率每 8 小時 ${(s.costs.funding_rate_8h * 100).toFixed(3)}%。</p>
     <p class="warn">${esc(state.overview.disclaimer)}</p>`;
   $("#modal").hidden = false;
+  $("#sig-chart").onclick = () => openChart(s.market, s.id);
 }
 $("#modal-close").onclick = () => { $("#modal").hidden = true; history.replaceState(null, "", location.pathname); };
 $("#modal").onclick = (e) => { if (e.target.id === "modal") $("#modal-close").onclick(); };
@@ -396,11 +399,11 @@ function flowBlock(f) {
 function stateCard(m) {
     const st = m.status || {};
     const pn = st.panel;
-    if (!pn) return `<div class="st"><div class="h"><b>${esc(m.name)}</b><span class="badge wait">等待資料</span></div></div>`;
+    if (!pn) return `<div class="st"><div class="h"><b>${esc(m.name)}${chartBtn(m.key)}</b><span class="badge wait">等待資料</span></div></div>`;
     const q = pn.quality || {};
     const zone = (z) => z ? `${num(z.low)}～${num(z.high)}` : "—";
     return `<div class="st">
-      <div class="h"><b>${esc(m.name)}</b><span class="badge ${statusClass(pn.status)}">${esc(headline(pn))}</span></div>
+      <div class="h"><b>${esc(m.name)}${chartBtn(m.key)}</b><span class="badge ${statusClass(pn.status)}">${esc(headline(pn))}</span></div>
       <ul class="doors">${(pn.doors || []).map((d) => `<li class="${d.ok ? "ok" : "no"}"><i>${d.ok ? "✓" : "✗"}</i><b>${esc(d.name)}</b> ${esc(d.text)}</li>`).join("")}</ul>
       <div class="q">日線 ${esc(q.daily_bias || "—")}${q.against_daily ? '<span class="neg">（逆日線）</span>' : ""}・ADX ${q.adx ?? "—"}${q.adx >= 25 ? "（有趨勢）" : "（弱）"}・震盪指數 ${q.chop ?? "—"}${q.chop > 61.8 ? "（盤整）" : ""}・MACD ${esc(q.macd_hist || "—")}</div>
       <div class="q">最近支撐 ${zone(pn.support)}${pn.support ? `（距 ${pn.support.dist_atr} ATR）` : ""}・最近壓力 ${zone(pn.resistance)}${pn.resistance ? `（距 ${pn.resistance.dist_atr} ATR）` : ""}・ATR ${num(pn.atr)}</div>
@@ -412,6 +415,7 @@ function stateCard(m) {
 }
 function renderStates() {
   $("#states").innerHTML = shownMarkets().map(stateCard).join("");
+  bindChartBtns($("#states"));
 }
 
 function renderFlows(rows) {
@@ -565,6 +569,7 @@ function renderRadar(d) {
     }).join("") : '<tr><td colspan="8" class="mut">沒有符合條件的幣</td></tr>') + "</tbody>";
   const tracked = state.overview.markets.filter((m) => m.kind === "radar");
   $("#radar-tracked").innerHTML = tracked.length ? tracked.map(stateCard).join("") : '<p class="mut">目前沒有（雷達第一輪後自動加入）</p>';
+  bindChartBtns($("#radar-tracked"));
   $("#radar-light").innerHTML = rd.light.length ? rd.light.map((x) =>
     `<span class="chip"><b>${esc(x.coin)}</b> <span class="${cls(x.change_24h_pct)}">${sgn(x.change_24h_pct, 1)}</span> ${x.flags.map(esc).join("・")}</span>`).join("")
     : '<span class="mut">目前沒有</span>';
@@ -757,6 +762,176 @@ async function refresh() {
   }
 }
 
-pollBt().then(() => refresh()).then(() => { const m = location.hash.match(/^#signal-(\d+)$/); if (m) openSignal(m[1]); pollFeed(); });
+pollBt().then(() => refresh()).then(() => { const m = location.hash.match(/^#signal-(\d+)$/); if (m) openSignal(m[1]); const cm = location.hash.match(/^#chart-(.+)$/); if (cm) openChart(decodeURIComponent(cm[1])); pollFeed(); });
 setInterval(refresh, 60000);
 setInterval(pollFeed, 60000);
+
+// ---------------------------------------------------------------- 幣種圖表頁
+const CV = { market: null, tf: localStorage.getItem("chartTf") || "4h", bars: +(localStorage.getItem("chartBars") || (window.innerWidth < 600 ? 120 : 180)), data: null, sel: null, hover: null, timer: null };
+function chartBtn(key) { return `<button class="chart-btn" data-chart="${esc(key)}" title="看圖表">📈 圖表</button>`; }
+function bindChartBtns(root) {
+  (root || document).querySelectorAll("[data-chart]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); openChart(b.dataset.chart); });
+}
+async function openChart(market, sigId) {
+  CV.market = market; CV.sel = sigId ? +sigId : null; CV.hover = null;
+  $("#modal").hidden = true;
+  $("#chartview").hidden = false;
+  document.body.style.overflow = "hidden";
+  history.replaceState(null, "", `#chart-${market}`);
+  await loadChart();
+}
+function closeChart() {
+  $("#chartview").hidden = true; document.body.style.overflow = "";
+  clearInterval(CV.timer); history.replaceState(null, "", location.pathname);
+}
+async function loadChart() {
+  $("#cv-title").textContent = marketName(CV.market);
+  $("#cv-tf").innerHTML = [["1h", "1小時"], ["4h", "4小時"], ["1d", "日線"]].map(([k, n]) => `<button data-tf="${k}" class="${k === CV.tf ? "on" : ""}">${n}</button>`).join("");
+  $("#cv-tf").querySelectorAll("button").forEach((b) => b.onclick = () => { CV.tf = b.dataset.tf; localStorage.setItem("chartTf", CV.tf); loadChart(); });
+  $("#cv-main").innerHTML = '<text x="20" y="40" fill="#8b98a5" font-size="14">載入中…</text>';
+  try {
+    CV.data = await getJSON(`/api/chart/${encodeURIComponent(CV.market)}?tf=${CV.tf}&bars=${CV.bars}`);
+  } catch (e) { $("#cv-main").innerHTML = `<text x="20" y="40" fill="#ff6b6b" font-size="14">讀取失敗（${esc(e.message)}）</text>`; return; }
+  const d = CV.data;
+  if (CV.sel === null && d.current && d.current.length) CV.sel = d.current[0].id;
+  renderChart();
+  clearInterval(CV.timer);
+  CV.timer = setInterval(tickChart, 1000);
+}
+function tickChart() {
+  const d = CV.data; if (!d || !d.next_close) { $("#cv-count").textContent = ""; return; }
+  let s = Math.max(0, d.next_close - Math.floor(Date.now() / 1000));
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), ss = s % 60;
+  $("#cv-count").textContent = `本根 K 線剩餘 ${h ? h + ":" : ""}${String(m).padStart(2, "0")}:${String(ss).padStart(2, "0")}`;
+  if (s === 0) { clearInterval(CV.timer); setTimeout(loadChart, 5000); }
+}
+function fmtP(v) { if (v === null || v === undefined) return "—"; const a = Math.abs(v); return v.toLocaleString("en-US", { maximumFractionDigits: a >= 1000 ? 2 : a >= 1 ? 4 : 8, minimumFractionDigits: a >= 1000 ? 2 : 0 }); }
+function renderChart() {
+  const d = CV.data;
+  const cs = d.candles || [];
+  const t = state.overview && (state.overview.markets || []).find((m) => m.key === CV.market);
+  const tk = d.ticker || (t && t.status && t.status.ticker) || {};
+  const last = cs.length ? cs[cs.length - 1][4] : null;
+  $("#cv-price").innerHTML = `${fmtP(tk.price || last)} <span class="${cls(tk.change_24h_pct)}">${tk.change_24h_pct === undefined || tk.change_24h_pct === null ? "" : sgn(tk.change_24h_pct, 2)}</span>`;
+  if (!cs.length) { $("#cv-main").innerHTML = `<text x="20" y="40" fill="#8b98a5" font-size="14">${esc(d.note || "沒有資料")}</text>`; $("#cv-macd").innerHTML = ""; $("#cv-side").innerHTML = ""; $("#cv-sigs").innerHTML = ""; return; }
+  const el = $("#cv-main"), narrow = el.clientWidth < 600;
+  const W = Math.max(320, Math.round(el.clientWidth || 1000)), H = Math.max(260, Math.round((el.clientHeight || 440) - 20));
+  const PR = narrow ? 64 : 92, PT = 10, VH = Math.round(H * 0.16), FS = narrow ? 10 : 12, LW = narrow ? 132 : 170;  // PR：右側價格欄
+  CV.geo = { W, PR };
+  const sel = (d.signals || []).find((s) => s.id === CV.sel) || null;
+  const lv = sel ? [sel.entry, sel.stop, sel.tp1, sel.tp2].filter((v) => v) : [];
+  let lo = Math.min(...cs.map((c) => c[3])), hi = Math.max(...cs.map((c) => c[2]));
+  lv.forEach((v) => { if (v > hi && v < hi * 1.5) hi = v; if (v < lo && v > lo * 0.5) lo = v; });
+  const pad = (hi - lo) * 0.06 || 1; lo -= pad; hi += pad;
+  const n = cs.length, bw = (W - PR) / n;
+  const X = (i) => i * bw + bw / 2;
+  const Y = (v) => PT + (H - PT - 8) * (1 - (v - lo) / (hi - lo));
+  const vmax = Math.max(...cs.map((c) => c[5])) || 1;
+  let g = "";
+  for (let k = 0; k <= 5; k++) {  // 格線與價格刻度
+    const v = lo + (hi - lo) * k / 5, y = Y(v);
+    g += `<line x1="0" x2="${W - PR}" y1="${y}" y2="${y}" stroke="#1a2430"/><text x="${W - PR + 6}" y="${y + 4}" fill="#8b98a5" font-size="${FS}">${fmtP(v)}</text>`;
+  }
+  const step = Math.max(1, Math.round(n / (narrow ? 3 : 6)));
+  for (let i = 0; i < n; i += step) g += `<text x="${X(i)}" y="${H + 14}" fill="#8b98a5" font-size="${FS}" text-anchor="middle">${tw(cs[i][0]).slice(0, 11)}</text>`;
+  cs.forEach((c, i) => {
+    const up = c[4] >= c[1], col = up ? "#2ecc8f" : "#ff6b6b", x = X(i);
+    const vh = c[5] / vmax * VH;
+    g += `<rect x="${x - bw * 0.35}" y="${H - vh}" width="${bw * 0.7}" height="${vh}" fill="${col}" opacity=".22"/>`;
+    g += `<line x1="${x}" x2="${x}" y1="${Y(c[2])}" y2="${Y(c[3])}" stroke="${col}"/>` +
+      `<rect x="${x - bw * 0.35}" y="${Y(Math.max(c[1], c[4]))}" width="${Math.max(1, bw * 0.7)}" height="${Math.max(1, Math.abs(Y(c[1]) - Y(c[4])))}" fill="${col}"${d.forming && i === n - 1 ? ' opacity=".55"' : ""}/>`;
+  });
+  // 現價線
+  if (last) g += `<line x1="0" x2="${W - PR}" y1="${Y(last)}" y2="${Y(last)}" stroke="#9cc7ff" stroke-dasharray="2 3"/><rect x="${W - PR + 2}" y="${Y(last) - 9}" width="${PR - 4}" height="18" rx="3" fill="#1c6b8a"/><text x="${W - PR + 6}" y="${Y(last) + 4}" fill="#fff" font-size="${FS}">${fmtP(last)}</text>`;
+  // 歷史訊號：▲ 做多（K 線下方）、▼ 做空（上方）；出場點 ●（綠＝賺、紅＝賠）
+  (d.signals || []).forEach((s) => {
+    const on = sel && s.id === sel.id, long = s.direction === "LONG";
+    if (s.i !== null && s.i >= 0 && s.i < n) {
+      const c = cs[s.i], x = X(s.i), y = long ? Y(c[3]) + 12 : Y(c[2]) - 12;
+      const col = long ? "#2ecc8f" : "#ff6b6b";
+      const bt = s.mode === "backtest";
+      g += `<path data-sig="${s.id}" d="${long ? `M${x} ${y - 7} L${x - 6} ${y + 4} L${x + 6} ${y + 4}Z` : `M${x} ${y + 7} L${x - 6} ${y - 4} L${x + 6} ${y - 4}Z`}" fill="${bt && !on ? "none" : col}" stroke="${on ? "#fff" : col}" stroke-width="1.5" style="cursor:pointer"/>`;
+    }
+    if (s.exit_i !== null && s.exit_i >= 0 && s.exit_i < n && s.status !== "OPEN") {
+      const c = cs[s.exit_i], x = X(s.exit_i), y = long ? Y(c[2]) - 10 : Y(c[3]) + 10;
+      g += `<circle data-sig="${s.id}" cx="${x}" cy="${y}" r="4" fill="${s.net_r > 0 ? "#2ecc8f" : s.net_r < 0 ? "#ff6b6b" : "#8b98a5"}" stroke="#0b0f14" style="cursor:pointer"/>`;
+    }
+  });
+  // 選取訊號的價位線＋右側標籤（進場、止損、TP1、TP2）
+  if (sel) {
+    const x0 = sel.i !== null && sel.i >= 0 ? X(sel.i) : 0;
+    const x1 = sel.exit_i !== null && sel.exit_i >= 0 && sel.status !== "OPEN" ? X(sel.exit_i) : W - PR;
+    const L = [["止損", sel.stop, "#ff6b6b"], ["進場", sel.entry, "#e6edf3"], ["TP1", sel.tp1, "#7fe0b4"], ["TP2", sel.tp2, "#2ecc8f"]].filter(([, v]) => v);
+    if (sel.tp1) g += `<rect x="${x0}" width="${Math.max(2, x1 - x0)}" y="${Math.min(Y(sel.entry), Y(sel.tp2 || sel.tp1))}" height="${Math.abs(Y(sel.entry) - Y(sel.tp2 || sel.tp1))}" fill="#2ecc8f" opacity=".07"/>`;
+    g += `<rect x="${x0}" width="${Math.max(2, x1 - x0)}" y="${Math.min(Y(sel.entry), Y(sel.stop))}" height="${Math.abs(Y(sel.entry) - Y(sel.stop))}" fill="#ff6b6b" opacity=".08"/>`;
+    const used = [];
+    L.forEach(([name, v, col]) => {
+      const y = Y(v);
+      g += `<line x1="${x0}" x2="${W - PR}" y1="${y}" y2="${y}" stroke="${col}" stroke-width="1.6" stroke-dasharray="6 4"/>`;
+      let ly = Math.min(H - 14, Math.max(PT + 14, y));
+      used.forEach((u) => { if (Math.abs(u - ly) < 26) ly = u + (ly >= u ? 26 : -26); });
+      used.push(ly);
+      g += `<g><rect x="${W - PR - LW - 4}" y="${ly - 12}" width="${LW}" height="22" rx="4" fill="#0e141b" stroke="${col}"/><text x="${W - PR - LW + 2}" y="${ly + 4}" fill="${col}" font-size="${FS + 1}">${name} ${fmtP(v)}（${pctFrom(sel.entry, v)}）</text></g>`;
+    });
+  }
+  if (CV.hover !== null && CV.hover < n) {
+    const x = X(CV.hover);
+    g += `<line x1="${x}" x2="${x}" y1="${PT}" y2="${H}" stroke="#8b98a5" stroke-dasharray="2 3"/>`;
+  }
+  $("#cv-main").setAttribute("viewBox", `0 0 ${W} ${H + 20}`);
+  $("#cv-main").innerHTML = g;
+  // OHLC（游標所在或最後一根）
+  const hc = cs[CV.hover !== null && CV.hover < n ? CV.hover : n - 1];
+  $("#cv-ohlc").innerHTML = `${tw(hc[0], true)}　開 ${fmtP(hc[1])} 高 ${fmtP(hc[2])} 低 ${fmtP(hc[3])} 收 <span class="${hc[4] >= hc[1] ? "pos" : "neg"}">${fmtP(hc[4])}</span>`;
+  // MACD
+  const m = d.macd, mh = 110, vals = [...m.hist, ...m.dif, ...m.dea].filter((v) => v !== null);
+  const ma = Math.max(...vals.map(Math.abs)) || 1, MY = (v) => mh / 2 - v / ma * (mh / 2 - 6);
+  let mg = `<line x1="0" x2="${W - PR}" y1="${mh / 2}" y2="${mh / 2}" stroke="#1f2a36"/><text x="6" y="14" fill="#8b98a5" font-size="${FS}">MACD 12／26／9</text>`;
+  m.hist.forEach((v, i) => { if (v !== null) mg += `<rect x="${X(i) - bw * 0.3}" y="${Math.min(MY(v), mh / 2)}" width="${bw * 0.6}" height="${Math.abs(MY(v) - mh / 2)}" fill="${v >= 0 ? "#2ecc8f" : "#ff6b6b"}" opacity=".7"/>`; });
+  const line = (arr, col) => `<polyline fill="none" stroke="${col}" stroke-width="1.3" points="${arr.map((v, i) => v === null ? "" : `${X(i)},${MY(v)}`).filter(Boolean).join(" ")}"/>`;
+  mg += line(m.dif, "#e6edf3") + line(m.dea, "#f5b942");
+  $("#cv-macd").setAttribute("viewBox", `0 0 ${W} ${mh}`);
+  $("#cv-macd").innerHTML = mg;
+  // 綜合判斷
+  const s = d.summary || {}, pn = d.panel || {};
+  const bw2 = (b) => b ? `<span class="${b.dir === "LONG" ? "pos" : b.dir === "SHORT" ? "neg" : "mut"}">${esc(b.text)}</span>${b.state && b.state !== "一致" && b.dir ? `<span class="sm mut">（${esc(b.state)}）</span>` : ""}` : "—";
+  $("#cv-side").innerHTML = `
+    <div class="cv-box"><div class="k">綜合判斷 <span class="sm mut">只用已收盤 K 線</span></div>
+      <div class="big">${esc(s.tf_name)}${bw2(s.self)}・${esc((s.higher || {}).tf_name || "")}${bw2(s.higher)}</div>
+      <div class="sm mut">趨勢判斷與四道門「門 2」相同：價格結構＋Vegas 排列</div></div>
+    <div class="cv-box"><div class="k">市場狀態（四道門，4 小時）</div><div>${pn.status ? `<span class="badge ${statusClass(pn.status)}">${esc(headline(pn))}</span>` : "—"}</div></div>
+    <div class="cv-box"><div class="k">MACD（${esc(s.tf_name)}）</div><div>${esc(s.macd || "—")}</div></div>
+    <div class="cv-box"><div class="k">成交量</div><div>${s.vol_ratio ? (s.vol_ratio >= 1.5 ? "放量" : s.vol_ratio <= 0.7 ? "縮量" : "量能平常") + `・${s.vol_ratio}×` : "—"}</div><div class="sm mut">最近一根已收盤 K 線相對前 20 根平均</div></div>
+    <div class="cv-box"><div class="k">進行中的策略訊號</div><div>${(d.current || []).length ? d.current.map((r) => `<a href="#" data-pick="${r.id}" class="${r.direction === "LONG" ? "pos" : "neg"}">${r.direction === "LONG" ? "做多" : "做空"}・${esc(r.strategy_name)}</a>`).join("<br>") : '<span class="mut">目前沒有</span>'}</div></div>`;
+  // 圖上訊號列表
+  const list = (d.signals || []).slice().reverse();
+  $("#cv-sigs").innerHTML = list.length ? "<thead><tr><th>時間</th><th>方向・策略</th><th>進場／止損／TP1／TP2</th><th>結果</th></tr></thead><tbody>" + list.map((r) =>
+    `<tr data-pick="${r.id}" class="${sel && r.id === sel.id ? "on" : ""}"><td>${tw(r.bar_close_ts)}<div class="sm mut">${r.mode === "backtest" ? "歷史回測" : r.mode === "late" ? "遲到" : "即時"}</div></td><td class="${r.direction === "LONG" ? "pos" : "neg"}">${r.direction === "LONG" ? "做多" : "做空"}・${esc(r.strategy_name)}</td>
+     <td class="sm">${fmtP(r.entry)}／<span class="neg">${fmtP(r.stop)}</span>／${fmtP(r.tp1)}${r.tp2 ? "／" + fmtP(r.tp2) : ""}</td><td>${resultTag(r)} ${r.status === "OPEN" ? "" : `<span class="${cls(r.net_r)}">${uR(r.net_r)}</span>`}</td></tr>`).join("") + "</tbody>"
+    : '<tbody><tr><td class="mut">這段期間沒有訊號</td></tr></tbody>';
+  document.querySelectorAll("#chartview [data-pick], #cv-main [data-sig]").forEach((el) => el.onclick = (e) => {
+    e.preventDefault(); const id = +(el.dataset.pick || el.dataset.sig); CV.sel = CV.sel === id ? null : id; renderChart();
+  });
+  $("#cv-hint").textContent = sel ? `圖上價位：${sel.direction === "LONG" ? "做多" : "做空"}・${sel.strategy_name}（${tw(sel.bar_close_ts)}）。點同一筆可取消，點列表其他筆換一筆。` : "點圖上的 ▲▼ 或下方列表看那筆訊號的進場、止損、TP1、TP2。▲ 做多、▼ 做空（空心＝上線前的歷史回測訊號），● 出場（綠賺紅賠）。";
+}
+function chartHover(e) {
+  const d = CV.data; if (!d || !d.candles || !d.candles.length) return;
+  const svg = $("#cv-main"), r = svg.getBoundingClientRect();
+  const G = CV.geo || { W: 1000, PR: 92 };
+  const x = (e.clientX - r.left) / r.width * G.W, n = d.candles.length, bw = (G.W - G.PR) / n;
+  const i = Math.floor(x / bw);
+  const ni = i >= 0 && i < n ? i : null;
+  if (ni !== CV.hover) { CV.hover = ni; renderChart(); }
+}
+(function initChart() {
+  $("#cv-close").onclick = closeChart;
+  $("#cv-main").addEventListener("pointermove", chartHover);
+  $("#cv-main").addEventListener("pointerleave", () => { CV.hover = null; if (CV.data) renderChart(); });
+  $("#cv-bars").innerHTML = [120, 180, 300].map((k) => `<button data-b="${k}" class="${k === CV.bars ? "on" : ""}">${k} 根</button>`).join("");
+  $("#cv-bars").querySelectorAll("button").forEach((b) => b.onclick = () => {
+    CV.bars = +b.dataset.b; localStorage.setItem("chartBars", CV.bars);
+    $("#cv-bars").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b)); loadChart();
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#chartview").hidden) closeChart(); });
+  window.addEventListener("resize", () => { if (!$("#chartview").hidden && CV.data) renderChart(); });
+})();

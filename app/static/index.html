@@ -125,6 +125,26 @@
     <div id="modal-body"></div>
   </div>
 </div>
+<div class="chartview" id="chartview" hidden>
+  <div class="cv-wrap">
+    <div class="cv-head">
+      <div><b id="cv-title"></b> <span id="cv-price" class="cv-price"></span></div>
+      <button class="close" id="cv-close" aria-label="關閉">×</button>
+    </div>
+    <div class="cv-ctrl"><div class="seg small" id="cv-tf"></div><div class="seg small" id="cv-bars"></div><span class="sm mut" id="cv-count"></span></div>
+    <div class="sm mut" id="cv-ohlc"></div>
+    <div class="cv-grid">
+      <div>
+        <div class="panel cv-chart"><svg id="cv-main" ></svg><svg id="cv-macd" preserveAspectRatio="none"></svg></div>
+        <p class="hint" id="cv-hint"></p>
+      </div>
+      <div class="cv-side" id="cv-side"></div>
+    </div>
+    <h3 class="h3">圖上訊號 <small class="mut">（台灣時間；結果已扣成本、以每筆倉位計）</small></h3>
+    <div class="panel"><table class="tbl click" id="cv-sigs"></table></div>
+    <p class="hint">只顯示本站策略的訊號（不含纏論等只回測的策略）。分析參考，不是投資建議。</p>
+  </div>
+</div>
 <script src="/static/app.js"></script>
 </body>
 </html>
