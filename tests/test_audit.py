@@ -110,3 +110,22 @@ def test_store_hides_retired_signals(tmp_path):
     for st in ("model_a", "vegas"):
         s.insert_signal({**base, "uid": st, "strategy": st})
     assert [x["strategy"] for x in s.signals()] == ["vegas"]
+
+
+def test_walk_forward_verdict():
+    from app.backtest import wf_detail
+    day = 86400
+    mk = lambda i, r: {"bar_close_ts": i * day, "net_r": r}  # noqa: E731
+    # 5 段、每段 30 筆；前 4 段賺、最近一段虧 → 未通過（recent）
+    tr = [mk(i, 0.5 if i % 2 else -0.2) for i in range(120)] + [mk(120 + i, -0.3) for i in range(30)]
+    d = wf_detail(tr, 0, 150 * day, 100)
+    assert d["verdict"] == "未通過" and "recent" in d["failed"] and len(d["segments"]) == 5
+    # 穩定賺 → 通過
+    tr = [mk(i, 1.0 if i % 3 else -0.8) for i in range(150)]
+    assert wf_detail(tr, 0, 150 * day, 100)["verdict"] == "通過"
+    # 筆數不足
+    assert wf_detail(tr[:50], 0, 150 * day, 100)["verdict"] == "樣本不足"
+    # 只有一段大賺、其他小虧 → 合計可能為正但段數不夠 → 未通過
+    tr = [mk(i, -0.1) for i in range(120)] + [mk(120 + i, 5.0 if i % 2 else -1) for i in range(30)]
+    d = wf_detail(tr, 0, 150 * day, 100)
+    assert d["verdict"] == "未通過" and "segments" in d["failed"]

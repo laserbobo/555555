@@ -1,6 +1,8 @@
 """幣安 U 本位永續公開 API（無需金鑰）。美國等受限地區的機房 IP 會收到 HTTP 451。"""
 from __future__ import annotations
 
+import asyncio
+
 from typing import Any
 
 import httpx
@@ -42,6 +44,7 @@ class BinanceSource:
             end = page[0].ts * 1000 - 1
             if len(page) < params["limit"]:
                 break
+            await asyncio.sleep(0.25)  # 長歷史分頁下載：放慢一點，避免超過交易所頻率限制
         return normalise(out)
 
     async def fetch_ticker(self, symbol: str) -> dict[str, Any]:

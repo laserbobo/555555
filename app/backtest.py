@@ -29,13 +29,19 @@ from app.sources.base import TF_SECONDS, SourceError
 from app.store import Store
 from app.strategies import ALL_DETECTORS, BACKTEST_PLAN, EXIT_FLAGS, STRATEGY_NAMES
 
-HISTORY = {"1h": 17520, "4h": 9000, "1d": 2000}
+# 約 2020 年起（2026 年底往回約 7 年）；上市較晚的幣自然較短
+HISTORY = {"1h": 61000, "4h": 15300, "1d": 2600}
 WARMUP = {"1h": 900, "4h": 700, "1d": 100}
 IS_FRACTION = 0.7
 MIN_OOS = 15          # 單一市場
 # 報告對應的程式版本：策略、評分或驗證規則改了就升，主機會自動重跑驗證
-CODE_VERSION = "bt-2026-12-09c"
+CODE_VERSION = "bt-2026-12-09d"
 MIN_OOS_POOLED = 30   # 策略合計（上線判定用）
+# 滾動檢驗（使用者 2026-12-09 選定）：整段期間按時間切 WF_SEGMENTS 段
+WF_SEGMENTS = 5
+WF_MIN_SEG = 10       # 一段至少這麼多筆才算「有結果」
+WF_MIN_TOTAL = 100    # 策略合計至少筆數（單一市場 50）
+WF_MIN_TOTAL_MARKET = 50
 
 
 def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
@@ -114,6 +120,49 @@ def verdict_detail(ins: list[dict], oos: list[dict], min_oos: int) -> dict:
             "failed": [c["key"] for c in checks if not c["ok"]]}
 
 
+def wf_detail(trades: list[dict], start: int, end: int, min_total: int) -> dict:
+    """滾動檢驗：把 start～end 按時間切 WF_SEGMENTS 段（策略參數固定，不在任何一段上調整）。
+    通過＝扣成本後全部符合：
+      ① 多數段（≥ 3／5）平均每筆賺錢（筆數不足 WF_MIN_SEG 的段不算賺）
+      ② 最近一段平均每筆不虧（優勢沒有消失）
+      ③ 全期平均扣一個標準誤仍 > 0（不是運氣）
+      ④ 全期筆數 ≥ min_total
+    筆數不足 → 樣本不足；其他任何一項不符 → 未通過。"""
+    k = WF_SEGMENTS
+    span = max(1, end - start)
+    segs = [[] for _ in range(k)]
+    for t in trades:
+        if t.get("net_r") is None:
+            continue
+        idx = min(k - 1, max(0, int((t["bar_close_ts"] - start) * k / span)))
+        segs[idx].append(t["net_r"])
+    seg_info = [{"from": int(start + span * i / k), "to": int(start + span * (i + 1) / k), "n": len(s),
+                 "avg": (sum(s) / len(s)) if s else None, "total": sum(s)} for i, s in enumerate(segs)]
+    allr = [x for s in segs for x in s]
+    n = len(allr)
+    mean = sum(allr) / n if n else None
+    se = None
+    if n > 1:
+        se = (sum((x - mean) ** 2 for x in allr) / (n - 1) / n) ** 0.5
+    good = sum(1 for s in seg_info if s["n"] >= WF_MIN_SEG and s["avg"] > 0)
+    last = seg_info[-1]
+    need = k // 2 + 1
+    checks = [
+        {"key": "segments", "label": f"至少 {need}／{k} 段平均每筆賺錢", "ok": good >= need, "value": good, "need": need},
+        {"key": "recent", "label": "最近一段不虧", "ok": bool(last["n"] > 0 and last["avg"] >= 0), "value": last["avg"], "n": last["n"]},
+        {"key": "se", "label": "全期平均扣一個標準誤仍 > 0", "ok": bool(se is not None and mean - se > 0), "value": mean, "se": se, "n": n},
+        {"key": "n", "label": f"全期至少 {min_total} 筆", "ok": n >= min_total, "value": n, "need": min_total},
+    ]
+    if n < min_total:
+        verdict = "樣本不足"
+    elif all(c["ok"] for c in checks):
+        verdict = "通過"
+    else:
+        verdict = "未通過"
+    return {"verdict": verdict, "checks": checks, "failed": [c["key"] for c in checks if not c["ok"]],
+            "segments": seg_info}
+
+
 def evaluate(trades: list[dict], cut_ts: int) -> dict:
     ins = [t for t in trades if t["bar_close_ts"] < cut_ts]
     oos = [t for t in trades if t["bar_close_ts"] >= cut_ts]
@@ -165,6 +214,8 @@ def market_rows(m, hist: dict, settings: Settings) -> tuple[list[dict], dict]:
             sub = _sub_map(hist["1h"][1], TF_SECONDS["4h"])
         trades = simulate(strategy, candles, tf, settings, sub)
         row.update({"from": start, "to": end, "cut": cut, **evaluate(trades, cut)})
+        wf = wf_detail(trades, start, end, WF_MIN_TOTAL_MARKET)
+        row.update({"verdict": wf["verdict"], "wf": wf})
         rows.append(row)
         pooled[(strategy, tf)] = [{**t, "oos": t["bar_close_ts"] >= cut, "market": m.key,
                                    "strategy": strategy, "tf": tf} for t in trades]
@@ -193,7 +244,11 @@ def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
         ins = [t for t in trades if not t["oos"]]
         oos = [t for t in trades if t["oos"]]
         mi, mo = summarise(ins), summarise(oos)
-        verdict = verdict_of(ins, oos, MIN_OOS_POOLED)
+        mrows = [r for r in rows if r["strategy"] == strategy and r["tf"] == tf and "from" in r]
+        wf = wf_detail(trades, min((r["from"] for r in mrows), default=0),
+                       max((r["to"] for r in mrows), default=1), WF_MIN_TOTAL)
+        verdict = wf["verdict"]
+        old = verdict_detail(ins, oos, MIN_OOS_POOLED)  # 舊的 70／30 檢驗，留作參考
         grades = {}
         for gk in ("A", "B", "C"):
             gt = [t for t in trades if t.get("grade") == gk]
@@ -203,7 +258,7 @@ def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
                           "per_market_month": round(len(gt) / max(1, months * n_markets.get((strategy, tf), 1)), 2)}
         summary.append({"strategy": strategy, "strategy_name": STRATEGY_NAMES[strategy], "tf": tf,
                         "in_sample": _brief(mi), "out_of_sample": _brief(mo), "verdict": verdict,
-                        "grades": grades})
+                        "wf": wf, "split_70_30": old, "grades": grades})
     return {"generated_at": int(time.time()), "code_version": CODE_VERSION, "costs": settings.costs.snapshot(),
             "is_fraction": IS_FRACTION, "min_oos": MIN_OOS, "demo": settings.demo_mode,
             "markets": sorted({r["market"] for r in rows}), "rows": rows, "summary": summary,

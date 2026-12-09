@@ -407,7 +407,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                 if x["strategy"] in RETIRED:
                     continue
                 ts = [t for t in trades if t["strategy"] == x["strategy"] and t["tf"] == x["tf"]]
-                x = dict(x, detail=verdict_detail([t for t in ts if not t["oos"]], [t for t in ts if t["oos"]], MIN_OOS_POOLED))
+                x = dict(x, detail=x.get("wf") or verdict_detail([t for t in ts if not t["oos"]], [t for t in ts if t["oos"]], MIN_OOS_POOLED))
                 # 各市場一致性：每個市場後 30% 的平均是賺是賠（參考用，不在通過標準內）
                 mk = {}
                 for t in ts:
@@ -421,7 +421,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                     continue
                 ts = [t for t in trades if t["strategy"] == r["strategy"] and t["tf"] == r["tf"] and t["market"] == r["market"]]
                 if "in_sample" in r:
-                    r = dict(r, detail=verdict_detail([t for t in ts if not t["oos"]], [t for t in ts if t["oos"]], MIN_OOS))
+                    r = dict(r, detail=r.get("wf") or verdict_detail([t for t in ts if not t["oos"]], [t for t in ts if t["oos"]], MIN_OOS))
                 out["rows"].append(r)
             rep = out
         return {"report": rep}
