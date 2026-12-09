@@ -462,6 +462,17 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                 for t in ts:
                     if t.get("risk_pct"):
                         bym.setdefault(t["market"], []).append(t["risk_pct"])
+                # 成本拆解（占倉位比例，網頁乘上每筆倉位）：手續費、滑價為來回固定；資金費率依持有時間
+                cm = rep.get("costs") or {}
+                if ts:
+                    n = len(ts)
+                    hold = sum(t.get("hold_h") or 0 for t in ts) / n
+                    fee, slip = 2 * cm.get("fee_rate", 0), 2 * cm.get("slippage_rate", 0)
+                    fund = cm.get("funding_rate_8h", 0) * hold / 8
+                    gross = sum(t.get("gross_r") or 0 for t in ts) / n
+                    net = sum(t.get("net_r") or 0 for t in ts) / n
+                    x["cost_split"] = {"gross": gross, "net": net, "cost": gross - net, "fee": fee, "slip": slip,
+                                       "funding": fund, "hold_h": round(hold, 1)}
                 x["sl_pct"] = {"median": _med(rp), "p90": round(sorted(rp)[int(len(rp) * 0.9)], 2) if rp else None,
                                "markets": {k: _med(v) for k, v in sorted(bym.items())}}
                 out["summary"].append(x)
