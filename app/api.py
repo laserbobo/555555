@@ -336,6 +336,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                           "paper": bool((sg.get("params") or {}).get("paper")),
                           "trial": bool((sg.get("params") or {}).get("trial")),
                           "confidence": (sg.get("params") or {}).get("confidence"),
+                          "checks_n": len((sg.get("params") or {}).get("checks") or []) or None,
+                          "paper_reason": (sg.get("params") or {}).get("paper_reason"),
                           "score": (sg.get("params") or {}).get("score"),
                           "tp2": sg["tp2"], "tp3": sg["tp3"],
                           "location": (sg.get("params") or {}).get("location"),
@@ -514,6 +516,8 @@ def _brief(s: dict) -> dict:
     p = s.get("params") or {}
     out["grade"] = p.get("grade")
     out["paper"] = bool(p.get("paper"))
+    out["checks_n"] = len(p.get("checks") or []) or None
+    out["paper_reason"] = p.get("paper_reason")
     out["trial"] = bool(p.get("trial"))
     out["confidence"] = p.get("confidence")
     out["score"] = p.get("score")

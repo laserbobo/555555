@@ -15,10 +15,11 @@
     <div class="sub" id="channels"></div>
     <div class="sub" id="deploy"></div>
   </div>
-  <button class="bell" id="bell" aria-label="通知">🔔<span class="badge-n" id="bell-n" hidden>0</span></button>
+  <button class="bell" id="msgs" aria-label="通知訊息" title="通知訊息">✉️<span class="badge-n" id="bell-n" hidden>0</span></button>
+  <button class="bell" id="bell" aria-label="通知設定" title="通知設定">🔔</button>
 </header>
 <div class="feed" id="feed" hidden>
-  <div class="feed-head"><b>通知</b>
+  <div class="feed-head"><b>通知設定</b>
     <label><input type="checkbox" id="opt-browser"> 瀏覽器通知</label>
     <label><input type="checkbox" id="opt-sound"> 提示音</label>
     <span class="sm" title="四道門 gates-v2：A、B1、B2 通知；C 與空間不足不通知">只通知四道門「通知」級（A／B1／B2）</span>
@@ -26,6 +27,11 @@
     <div class="sm" style="margin-top:6px">通知哪些策略：</div>
     <div id="opt-strats"></div>
     <button id="feed-close" class="close" aria-label="關閉">×</button>
+  </div>
+</div>
+<div class="feed" id="inbox" hidden>
+  <div class="feed-head"><b>通知訊息</b>
+    <button id="inbox-close" class="close" aria-label="關閉">×</button>
   </div>
   <div id="feed-list"></div>
 </div>
@@ -81,7 +87,7 @@
   </section>
 
   <section class="section main-only">
-    <h2>最近訊號 <small>（台灣時間，點擊看詳情；「模擬單」才算進損益，「觀察」只追蹤不算）</small></h2>
+    <h2>最近訊號 <small>（台灣時間，點擊看詳情；「模擬單」才算進損益，「不開模擬單」只追蹤不算；止損超過 10% 的訊號不通知、不開模擬單）</small></h2>
     <div class="panel"><table class="tbl click" id="recent"></table></div>
   </section>
 
@@ -94,6 +100,8 @@
       <div class="seg small" id="bt-seg"></div>
       <h3 class="h3">累積損益曲線（USDT） <small class="mut" id="bt-curve-note"></small></h3>
       <div class="panel"><svg id="bt-equity" viewBox="0 0 360 180" preserveAspectRatio="none"></svg></div>
+      <h3 class="h3">止損方案對照 <small class="mut">（同一次回測；「上限10%」＝止損超過 10% 的訊號不做，「緊止損」＝把止損拉近）</small></h3>
+      <div class="panel"><table class="tbl" id="stopcmp"></table></div>
       <h3 class="h3">四道門新舊對照（上線前驗證） <small class="mut">（同一次回測的歷史訊號，分別用改前、改後規則分級）</small></h3>
       <p class="hint" id="pl-hint"></p>
       <div class="panel"><table class="tbl" id="prelaunch"></table></div>

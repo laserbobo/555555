@@ -12,7 +12,7 @@ from app.indicators import Candle
 from app.markets import MARKETS, Market, set_radar_markets
 from app.sources.base import TF_SECONDS, Source, SourceError
 from app.flows import COOLDOWN_SEC, detect_events
-from app.state import LIVE_GATES, grade_in, grade_signal, market_state
+from app.state import LIVE_GATES, MAX_STOP_PCT, grade_in, grade_signal, market_state
 from app.store import Store
 from app.strategies import EXIT_FLAGS, LIVE_1H, STRATEGIES, Signal
 
@@ -198,7 +198,7 @@ class Engine:
                     # 發布當下檢查「門 3 關鍵位」，位置不佳的訊號照發但降級標示（不冒充完整機會）
                     g = grade_signal(bars[: sig.bar_index + 1], sig.direction, strat,
                                      (sig.params or {}).get("break_level"), sig=sig)
-                    paper, why = self._paper_rule(market, strat, g["grade"])
+                    paper, why = self._paper_rule(market, strat, g["grade"], sig)
                     trial = paper and why.startswith("試驗組")
                     checks = self._checks(market, strat, sig, bars, g, mode)
                     score = sum(1 for c in checks if c["ok"])
@@ -259,7 +259,7 @@ class Engine:
             {"name": "資料即時", "ok": mode == "live", "text": "收盤後 15 分鐘內偵測" if mode == "live" else "偵測晚於收盤 15 分鐘"},
         ]
 
-    def _paper_rule(self, market: Market, strat: str, grade: str) -> tuple[bool, str]:
+    def _paper_rule(self, market: Market, strat: str, grade: str, sig: Signal | None = None) -> tuple[bool, str]:
         """開模擬單的規則：策略在已完成的驗證中「通過」、等級在 PAPER_GRADES、不是雷達自動加入的幣。
         不符合的訊號照樣記錄與追蹤結果，但歸在「觀察」，不算進模擬單損益。"""
         from app.backtest import strategy_verdicts
@@ -267,6 +267,9 @@ class Engine:
         trial = strat in self.s.paper_trial and v == "樣本不足"
         if self.s.paper_require_validated and v != "通過" and not trial:
             return False, f"觀察：策略驗證{v}"
+        if sig is not None and sig.entry and abs(sig.entry - sig.stop) / sig.entry * 100 > MAX_STOP_PCT:
+            # 使用者 2026-12-09：不管什麼幣，止損超過 10% 一律不通知、不開模擬單（不硬縮止損）
+            return False, f"觀察：止損 {abs(sig.entry - sig.stop) / sig.entry * 100:.1f}% 超過 {MAX_STOP_PCT:g}%"
         if not grade_in(grade, self.s.paper_grades):
             return False, f"觀察：{grade} 級不在模擬單等級（{'、'.join(self.s.paper_grades)}）"
         if market.kind == "radar" and not self.s.paper_radar:

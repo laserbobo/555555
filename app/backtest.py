@@ -21,7 +21,7 @@ import httpx
 
 from app.config import Settings, load_settings
 from app.grading import grade
-from app.indicators import Candle
+from app.indicators import Candle, atr
 from app.markets import MARKETS, set_watchlist
 from app.state import grade_signal
 from app.metrics import TAIPEI, summarise
@@ -37,7 +37,7 @@ MIN_OOS = 15          # 單一市場
 # 報告對應的程式版本：策略、評分或驗證規則改了就升，主機會自動重跑驗證
 # 規則（策略、評分、驗證、模型版本）改了就手動升版；策略名單「新增」由 report_ok() 自動判斷（缺策略＝要重跑），
 # 「移除」策略不影響其他策略的結果，所以舊執行照樣有效。
-CODE_VERSION = "bt-2026-12-09g-gates2live"
+CODE_VERSION = "bt-2026-12-09h-stopcap"
 
 
 def report_ok(rep: dict | None) -> bool:
@@ -54,15 +54,57 @@ WF_MIN_TOTAL = 100    # 策略合計至少筆數（單一市場 50）
 WF_MIN_TOTAL_MARKET = 50
 
 
+# 止損方案對照（只回測，不影響即時）：現行／止損上限 10%（超過就不做）／緊止損／緊止損＋上限
+STOP_CAP_PCT = 10.0
+STOP_VARIANTS = ("現行", "上限10%", "緊止損", "緊止損＋上限10%")
+TIGHT_BUFFER = {"vegas_vol": 0.5, "adx_stochrsi": 0.5, "macd_div": 0.5}   # 訊號 K 線高低點外 0.5 ATR（原 1–2 ATR）
+TIGHT_CAP_ATR = {"supertrend": 1.5, "model_d": 2.0, "model_f": 2.0}       # 止損最多這麼多 ATR
+R_BASED = {"vegas_vol", "adx_stochrsi", "macd_div", "supertrend"}         # TP 是止損的倍數 → 跟著縮
+
+
+def tighten(s, strategy: str, candles: list[Candle], a: float):
+    """回傳止損收緊後的訊號複本（只會更近，不會更遠）；R 倍數型策略的 TP 依原倍數重算。"""
+    import copy
+    if not a or a <= 0:
+        return s
+    c = candles[s.bar_index]
+    sgn = 1 if s.direction == "LONG" else -1
+    if strategy in TIGHT_BUFFER:
+        new = (c.low - TIGHT_BUFFER[strategy] * a) if sgn > 0 else (c.high + TIGHT_BUFFER[strategy] * a)
+    elif strategy in TIGHT_CAP_ATR:
+        new = s.entry - sgn * TIGHT_CAP_ATR[strategy] * a
+    else:
+        return s
+    if sgn * (s.entry - new) <= 0 or sgn * (s.entry - new) >= sgn * (s.entry - s.stop):
+        return s
+    t = copy.copy(s)
+    old_risk, risk = abs(s.entry - s.stop), abs(s.entry - new)
+    t.stop = new
+    if strategy in R_BASED:
+        for k in ("tp1", "tp2", "tp3"):
+            v = getattr(s, k)
+            if v is not None:
+                setattr(t, k, s.entry + sgn * abs(v - s.entry) / old_risk * risk)
+    return t
+
+
 def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
-             sub_bars: dict | None = None) -> list[dict]:
+             sub_bars: dict | None = None, variant: str = "現行", sigs=None, flags=None,
+             with_grade: bool = True) -> list[dict]:
     tf_sec = TF_SECONDS[tf]
-    sigs = ALL_DETECTORS[strategy](candles)
-    flags = EXIT_FLAGS[strategy](candles) if strategy in EXIT_FLAGS else None
+    if sigs is None:
+        sigs = ALL_DETECTORS[strategy](candles)
+    if flags is None:
+        flags = EXIT_FLAGS[strategy](candles) if strategy in EXIT_FLAGS else None
+    atr_v = atr(candles, 14) if "緊" in variant else None
     trades: list[dict] = []
     busy_until = 0
     for s in sigs:
         if s.bar_index < WARMUP[tf] - 1:
+            continue
+        if atr_v is not None:
+            s = tighten(s, strategy, candles, atr_v[s.bar_index] or 0.0)
+        if "上限" in variant and s.entry and abs(s.entry - s.stop) / s.entry * 100 > STOP_CAP_PCT:
             continue
         bar_close = s.bar_ts + tf_sec
         if bar_close < busy_until:
@@ -75,6 +117,12 @@ def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
         if o.status != "CLOSED":
             break  # 資料尾端尚未結束的部位不計入
         busy_until = o.exit_ts or bar_close
+        if not with_grade:
+            trades.append({"bar_close_ts": bar_close, "direction": s.direction, "status": "CLOSED",
+                           "exit_ts": o.exit_ts, "net_r": o.net_r, "gross_r": o.gross_r, "tp1_hit": o.tp1_hit,
+                           "best_tp": o.best_tp, "ambiguous": o.ambiguous, "exit_reason": o.exit_reason,
+                           "risk_pct": round(abs(s.entry - s.stop) / s.entry * 100, 4) if s.entry else None})
+            continue
         g = grade_signal(candles[: s.bar_index + 1], s.direction, strategy, (s.params or {}).get("break_level"), sig=s)
         trades.append({"bar_close_ts": bar_close, "direction": s.direction, "status": "CLOSED",
                        "grade": g["grade"], "grade_v1": g["grade_v1"], "grade_v2": g["grade_v2"],
@@ -208,6 +256,7 @@ def market_rows(m, hist: dict, settings: Settings) -> tuple[list[dict], dict]:
     """單一市場：hist = {tf: (source, candles)} → (各策略明細列, {(策略, 週期): 交易})。"""
     rows: list[dict] = []
     pooled: dict[tuple[str, str], list[dict]] = {}
+    variants: dict = {}
     now = int(time.time())
     for strategy, tf in BACKTEST_PLAN:
         src, candles = hist.get(tf, (None, []))
@@ -223,13 +272,19 @@ def market_rows(m, hist: dict, settings: Settings) -> tuple[list[dict], dict]:
         sub = None
         if tf == "4h" and hist.get("1h", (None, []))[1]:
             sub = _sub_map(hist["1h"][1], TF_SECONDS["4h"])
-        trades = simulate(strategy, candles, tf, settings, sub)
+        sigs = ALL_DETECTORS[strategy](candles)
+        flags = EXIT_FLAGS[strategy](candles) if strategy in EXIT_FLAGS else None
+        trades = simulate(strategy, candles, tf, settings, sub, sigs=sigs, flags=flags)
+        for vname in STOP_VARIANTS[1:]:
+            vt = simulate(strategy, candles, tf, settings, sub, variant=vname, sigs=sigs, flags=flags, with_grade=False)
+            variants.setdefault((strategy, tf, vname), []).extend({**t, "market": m.key} for t in vt)
         row.update({"from": start, "to": end, "cut": cut, **evaluate(trades, cut)})
         wf = wf_detail(trades, start, end, WF_MIN_TOTAL_MARKET)
         row.update({"verdict": wf["verdict"], "wf": wf})
         rows.append(row)
         pooled[(strategy, tf)] = [{**t, "oos": t["bar_close_ts"] >= cut, "market": m.key,
                                    "strategy": strategy, "tf": tf} for t in trades]
+    pooled.update(variants)  # 鍵 (策略, 週期, 方案)：止損方案對照用，不進主結果
     return rows, pooled
 
 
@@ -333,7 +388,34 @@ def _months(trades: list[dict]) -> float:
     return max(1.0, (max(ts) - min(ts)) / (30 * 86400))
 
 
+def stop_compare(pooled: dict) -> list[dict]:
+    """止損方案對照：每個策略在四種止損方案下的筆數、勝率、到 TP1、平均與合計（R，網頁換成 U）、止損中位數、滾動檢驗結論。"""
+    out = []
+    for strategy, tf in BACKTEST_PLAN:
+        base = pooled.get((strategy, tf), [])
+        if not base:
+            continue
+        start = min(t["bar_close_ts"] for t in base)
+        end = max(t["bar_close_ts"] for t in base)
+        row = {"strategy": strategy, "strategy_name": STRATEGY_NAMES[strategy], "tf": tf, "variants": {}}
+        for vname in STOP_VARIANTS:
+            ts = base if vname == "現行" else pooled.get((strategy, tf, vname), [])
+            ts = [dict(t, status="CLOSED") for t in ts]
+            m = summarise(ts)
+            rp = sorted(t["risk_pct"] for t in ts if t.get("risk_pct"))
+            wf = wf_detail(ts, start, end, WF_MIN_TOTAL)
+            row["variants"][vname] = {"n": m["closed"], "win_rate": m["win_rate"], "tp1_rate": m["tp1_rate"],
+                                      "avg_r": m["avg_r"], "total_r": m["total_r"],
+                                      "sl_median": round(rp[len(rp) // 2], 2) if rp else None,
+                                      "sl_max": round(rp[-1], 2) if rp else None, "verdict": wf["verdict"]}
+        out.append(row)
+    return out
+
+
 def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
+    variants = {k: v for k, v in pooled.items() if len(k) == 3}
+    pooled = {k: v for k, v in pooled.items() if len(k) == 2}
+    stops = stop_compare({**pooled, **variants})
     summary = []
     n_markets: dict = {}
     for r in rows:
@@ -364,6 +446,7 @@ def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
             "is_fraction": IS_FRACTION, "min_oos": MIN_OOS, "demo": settings.demo_mode,
             "markets": sorted({r["market"] for r in rows}), "rows": rows, "summary": summary,
             "prelaunch": prelaunch([t for ts in pooled.values() for t in ts]),
+            "stop_compare": stops,
             "trades": [{k: t.get(k) for k in TRADE_KEYS} for ts in pooled.values() for t in ts]}
 
 

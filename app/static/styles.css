@@ -82,6 +82,7 @@ body.radar-mode .main-only{display:none !important}
 .chip{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:3px 8px;font-size:12px}
 code{background:#1a2430;padding:0 4px;border-radius:4px}
 .top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.bell+.bell{margin-left:6px}
 .bell{position:relative;background:var(--chip);border:1px solid var(--line);border-radius:999px;font-size:20px;width:44px;height:44px;cursor:pointer;flex:none}
 .badge-n{position:absolute;top:-4px;right:-4px;background:var(--red);color:#fff;border-radius:999px;font-size:11px;padding:0 6px;line-height:18px}
 .feed{position:fixed;top:64px;right:8px;left:8px;max-width:480px;margin-left:auto;max-height:75vh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:14px;z-index:9;box-shadow:0 10px 30px rgba(0,0,0,.5)}
