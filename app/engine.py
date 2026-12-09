@@ -179,12 +179,13 @@ class Engine:
             since_key = f"since:{market.key}:{strat}"
             default = live_since if existing else now - LATE_GRACE_SEC
             since = max(live_since, int(self.store.meta_default(since_key, str(default))))
+            deleted = self.store.deleted_uids()
             for sig in detect(bars):
                 if sig.bar_index < MIN_BARS - 1:
                     continue
                 bar_close = sig.bar_ts + tf_sec
                 uid = f"{market.key}:{strat}:{sig.strategy_version}:{sig.direction}:{sig.bar_ts}"
-                if any(e["uid"] == uid for e in existing):
+                if any(e["uid"] == uid for e in existing) or uid in deleted:
                     continue
                 if self._blocked(existing, bar_close):
                     continue  # 同市場同策略已有尚未出場的訊號，一次只持有一筆

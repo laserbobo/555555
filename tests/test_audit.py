@@ -134,29 +134,39 @@ def test_walk_forward_verdict():
     assert d["verdict"] == "未通過" and "segments" in d["failed"]
 
 
-def test_trial_paper_rule_for_d(tmp_path):
+def test_no_trial_group_d_follows_normal_rule(tmp_path):
     import json as _j
+    from types import SimpleNamespace
     from app.backtest import CODE_VERSION
     from app.config import Settings
     from app.engine import Engine
     from app.markets import MARKET_BY_KEY
     from app.store import Store
-    st = Store(str(tmp_path / "x.db"))
     from app.strategies import BACKTEST_PLAN
+    st = Store(str(tmp_path / "x.db"))
     v = {"model_d": "樣本不足", "model_f": "通過", "vegas_vol": "未通過"}
     rep = {"code_version": CODE_VERSION, "summary": [
         {"strategy": k, "tf": tf, "verdict": v.get(k, "未通過")} for k, tf in BACKTEST_PLAN]}
     st.set_meta("backtest_report", _j.dumps(rep))
     e = Engine(Settings(data_dir=str(tmp_path)), st, {})
     btc = MARKET_BY_KEY["BTC"]
-    ok, why = e._paper_rule(btc, "model_d", "A")
-    assert ok and why.startswith("試驗組")
-    assert e._paper_rule(btc, "model_d", "C")[0] is True       # 2026-12-09：不看四道門等級
-    from types import SimpleNamespace
-    big = SimpleNamespace(entry=100.0, stop=116.0)
-    assert e._paper_rule(btc, "model_f", "A", big)[0] is False  # 止損 > 10% 不開
-    assert e._paper_rule(btc, "model_f", "A") == (True, "符合規則，開模擬單")
-    assert e._paper_rule(btc, "vegas_vol", "A")[0] is False    # 未通過不開
+    assert e._paper_rule(btc, "model_d", "A")[0] is False        # 樣本不足 → 觀察（沒有試驗組了）
+    assert e._paper_rule(btc, "model_f", "C") == (True, "符合規則，開模擬單")   # 不看等級
+    assert e._paper_rule(btc, "model_f", "A", SimpleNamespace(entry=100.0, stop=116.0))[0] is False  # 止損 > 10%
+    assert e._paper_rule(btc, "vegas_vol", "A")[0] is False      # 未通過不開
+
+
+def test_delete_signals_blocks_reinsert(tmp_path):
+    from app.store import Store
+    st = Store(str(tmp_path / "y.db"))
+    row = {"uid": "radar:ENA:vegas_vol:v:SHORT:1", "market": "radar:ENA", "strategy": "vegas_vol", "strategy_version": "v",
+           "direction": "SHORT", "tf": "4h", "source": "binance", "bar_ts": 1, "bar_close_ts": 1796760000, "detected_at": 1796760000,
+           "mode": "live", "entry": 0.10615, "stop": 0.1233, "tp1": 0.089, "tp2": None, "tp3": None, "exit_plan": "half_tp1_trail",
+           "max_hold_bars": 10, "reasons": [], "params": {}, "costs": {}}
+    sid = st.insert_signal(row)
+    from app.api import _one_time_cleanup
+    _one_time_cleanup(st)
+    assert st.signal(sid) is None and row["uid"] in st.deleted_uids()
 
 
 def test_report_ok_requires_all_plan_strategies():

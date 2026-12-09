@@ -146,6 +146,25 @@ class Store:
         q += " ORDER BY bar_ts DESC, id DESC"
         return [self._row(r) for r in self._all(q, args) if r["strategy"] not in self.hidden_strategies]
 
+    def deleted_uids(self) -> set:
+        return set(json.loads(self.get_meta("deleted_uids") or "[]"))
+
+    def delete_signals(self, ids: list[int]) -> int:
+        """使用者要求刪除的訊號：從資料庫移除，uid 記進黑名單，引擎不會再補回來。"""
+        if not ids:
+            return 0
+        with self.lock, self.conn:
+            rows = self.conn.execute(f"SELECT uid FROM signals WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()
+            gone = self.deleted_uids() | {r["uid"] for r in rows}
+            self.conn.execute(f"DELETE FROM signals WHERE id IN ({','.join('?' * len(ids))})", ids)
+            self.conn.execute("INSERT INTO meta VALUES('deleted_uids',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                              (json.dumps(sorted(gone)),))
+        return len(rows)
+
+    def set_params(self, signal_id: int, params: dict) -> None:
+        with self.lock, self.conn:
+            self.conn.execute("UPDATE signals SET params=? WHERE id=?", (json.dumps(params, ensure_ascii=False), signal_id))
+
     def signal(self, signal_id: int) -> dict | None:
         r = self._one("SELECT * FROM signals WHERE id=?", (signal_id,))
         return self._row(r) if r else None

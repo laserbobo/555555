@@ -61,7 +61,7 @@ class Settings:
     paper_require_validated: bool = True
     paper_any_grade: bool = True   # 使用者 2026-12-09：策略通過回測就開模擬單，不看四道門等級（回測驗證本來就涵蓋所有等級）
     paper_radar: bool = True   # 2026-12-09 使用者：雷達小幣策略通過也開模擬單（損益另計）
-    paper_trial: tuple[str, ...] = ("model_d",)  # 樣本不足但使用者指定開模擬單的策略（損益另計、不通知）
+    paper_trial: tuple[str, ...] = ()   # 2026-12-09 使用者取消試驗組：D 跟其他策略一樣，通過才開單，否則觀察
     risk_pct: float = 1.0
     alert_grades: tuple[str, ...] = ("A", "B1", "B2")
     radar_signals: bool = True
@@ -116,7 +116,6 @@ def load_settings() -> Settings:
         paper_require_validated=_env_bool("PAPER_REQUIRE_VALIDATED", True),
         paper_any_grade=_env_bool("PAPER_ANY_GRADE", True),
         paper_radar=_env_bool("PAPER_RADAR", True),
-        paper_trial=tuple(k.strip() for k in os.environ.get("PAPER_TRIAL", "model_d").split(",") if k.strip()),
         risk_pct=_env_float("RISK_PCT", 1.0),
         alert_grades=tuple(g.strip().upper() for g in os.environ.get("ALERT_GRADES", "A,B1,B2").split(",") if g.strip()),
         radar_signals=_env_bool("RADAR_SIGNALS", True),

@@ -140,6 +140,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
+        _one_time_cleanup(store)
         client = httpx.AsyncClient(timeout=settings.http_timeout_sec,
                                    headers={"User-Agent": "crypto-ai-trading-intel/" + __version__})
         notifier = TelegramNotifier(settings, store)
@@ -516,6 +517,24 @@ def _validation(store: Store) -> dict:
     if not report_ok(rep):
         return {}  # 舊版程式產生的報告不算數，等重跑
     return {s["strategy"]: s["verdict"] for s in rep.get("summary", []) if s["tf"] == "4h"}
+
+
+def _one_time_cleanup(store: Store) -> None:
+    """使用者 2026-12-09 要求刪除：ENA 空單（Vegas＋量能，進場 0.10615，止損 +16.2%，切換新規則前產生）。只執行一次。"""
+    if store.get_meta("cleanup_ena_20261209"):
+        return
+    ids = [s["id"] for s in store.signals(strategy="vegas_vol")
+           if s["market"].upper().endswith("ENA") and s["direction"] == "SHORT"
+           and abs(s["entry"] - 0.10615) < 0.000006 and 1796745600 <= s["bar_close_ts"] <= 1796832000]
+    n = store.delete_signals(ids)
+    store.set_meta("cleanup_ena_20261209", str(n))
+    if n:
+        log.info("deleted %d ENA signal(s) at user request", n)
+    # 同日：取消 D 試驗組 → 既有試驗組模擬單改為觀察（不開單、不計損益）
+    for s in store.signals(strategy="model_d"):
+        p = s.get("params") or {}
+        if p.get("trial"):
+            store.set_params(s["id"], {**p, "trial": False, "paper": False, "paper_reason": "觀察：試驗組已取消（使用者 2026-12-09）"})
 
 
 def _brief(s: dict) -> dict:
