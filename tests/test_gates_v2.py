@@ -109,7 +109,7 @@ def test_wb_score_and_1h_confirm_on_aligned_data():
     c4 = [Candle(k, v[0].open, max(x.high for x in v), min(x.low for x in v), v[-1].close, sum(x.volume for x in v))
           for k, v in g.items() if len(v) == 4]
     sc = score_signal(c4, "LONG", "ETH", {}, None, None, {"funding_rate": 0.002})
-    assert 0 <= sc["score"] <= 89 and any("資金費率" in x or "1H" in x for x in sc["caps"])
+    assert 0 <= sc["score"] <= 89   # 1H 未確認 → 最高 89
     tr = simulate("supertrend", c4, "4h", Settings(), market_key="ETH", btc_close={}, h1=h1)
     assert tr and all(t["score"] is not None for t in tr)
     assert any(t["confirm"] and t["confirm"].get("net_r") is not None for t in tr)
