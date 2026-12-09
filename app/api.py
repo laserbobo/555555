@@ -338,6 +338,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             low = v != "通過" or (m is not None and m.kind == "radar")
             items.append({"type": "signal", "id": sg["id"], "ts": sg["detected_at"], "market": sg["market"],
                           "market_name": m.name if m else sg["market"], "direction": sg["direction"],
+                          "market_kind": m.kind if m else "radar",
                           "title": STRATEGY_NAMES.get(sg["strategy"], sg["strategy"]),
                           "strategy": sg["strategy"], "tf": sg["tf"], "bar_close_ts": sg["bar_close_ts"],
                           "source": sg["source"],
@@ -362,7 +363,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                           "direction": f["direction"], "title": f["label"], "chased": f["chased"],
                           "detail": f["reasons"][0] if f["reasons"] else ""})
         items.sort(key=lambda x: x["ts"], reverse=True)
-        return {"items": items[:limit], "channels": _channels(settings)}
+        return {"items": items[:limit], "channels": _channels(settings), "bt_stats": _bt_stats(store)}
 
     @app.get("/api/radar")
     def radar_view() -> dict:
@@ -479,7 +480,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             end = idx + 1 + max(s["bars_held"], 0) + 5
             window = [c.__dict__ for c in bars[max(0, idx - 40): end]]
         return {**s, "strategy_name": STRATEGY_NAMES.get(s["strategy"], s["strategy"]),
-                "market_name": MARKET_BY_KEY[s["market"]].name, "candles": window}
+                "market_name": MARKET_BY_KEY[s["market"]].name if s["market"] in MARKET_BY_KEY else s["market"],
+                "market_kind": MARKET_BY_KEY[s["market"]].kind if s["market"] in MARKET_BY_KEY else "radar", "candles": window}
 
     @app.get("/")
     def index() -> HTMLResponse:
@@ -519,6 +521,26 @@ def _validation(store: Store) -> dict:
     if not report_ok(rep):
         return {}  # 舊版程式產生的報告不算數，等重跑
     return {s["strategy"]: s["verdict"] for s in rep.get("summary", []) if s["tf"] == "4h"}
+
+
+def _bt_stats(store: Store) -> dict:
+    """最近一次完成的回測（使用者：自動抓最後一次）：各策略、全部市場合計的勝率與平均每筆（R，網頁換成 U）。"""
+    rep = store.backtest_report()
+    if not rep or not rep.get("summary"):
+        return {}
+    out = {}
+    for x in rep.get("summary", []):
+        if x["strategy"] in RETIRED:
+            continue
+        i, o = x.get("in_sample") or {}, x.get("out_of_sample") or {}
+        n = (i.get("closed") or 0) + (o.get("closed") or 0)
+        if not n:
+            continue
+        wins = (i.get("win_rate") or 0) * (i.get("closed") or 0) + (o.get("win_rate") or 0) * (o.get("closed") or 0)
+        tot = (i.get("total_r") or 0) + (o.get("total_r") or 0)
+        out[x["strategy"]] = {"n": n, "win_rate": round(wins / n, 4), "avg_r": round(tot / n, 4),
+                              "run_id": rep.get("run_id"), "finished_at": rep.get("finished_at")}
+    return out
 
 
 def _one_time_cleanup(store: Store) -> None:

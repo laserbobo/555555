@@ -333,6 +333,7 @@ async function openSignal(id) {
   $("#modal-body").innerHTML = `
     <h2 class="${s.direction === "LONG" ? "pos" : "neg"}">${s.direction === "LONG" ? "做多" : "做空"}｜${esc(s.market_name)}</h2>
     <div class="sub">${esc(s.strategy_name)}（${esc(s.strategy_version)}）・${s.tf.toUpperCase()}・來源 ${esc(s.source)}・${modeText}</div>
+    ${btLine({ strategy: s.strategy, radar_paper: (s.params || {}).radar_paper, market_kind: s.market_kind })}
     ${miniChart(s)}
     <div class="kv">
       <div>訊號時間</div><div>${tw(s.bar_close_ts, true)}（K 線收盤）</div>
@@ -565,10 +566,18 @@ function notifiedOnce(x) {  // 同一則訊號只跳一次通知（重新整理�
   return true;
 }
 let feedItems = [], feedPrimed = false;
+let BT_STATS = {};
+function btLine(x, short) {
+  const b = BT_STATS[x.strategy];
+  if (!b) return short ? "" : '<div class="sm mut">回測：還沒有完成的回測</div>';
+  const radar = (x.market_kind === "radar" || x.radar_paper) ? "（策略整體，非這個小幣）" : "";
+  const t = `回測勝率 ${pct(b.win_rate)}・平均每筆 ${uR(b.avg_r)}（${b.n} 筆${radar}）`;
+  return short ? t : `<div class="sm">${t}</div>`;
+}
 function feedText(x) {
   const dir = x.direction === "LONG" ? "多" : "空";
   const ev = x.verdict === "通過" ? "驗證通過" : "可觀察";
-  return x.type === "signal" ? `做${dir}｜${x.market_name}｜${(x.tf || "").toUpperCase()}｜${x.title}（${ev}）\n${planText(x)}` : `${x.market_name}｜資金異動｜${x.title}`;
+  return x.type === "signal" ? `做${dir}｜${x.market_name}｜${(x.tf || "").toUpperCase()}｜${x.title}（${ev}）\n${planText(x)}\n${btLine(x, true)}` : `${x.market_name}｜資金異動｜${x.title}`;
 }
 function beep() {
   try {
@@ -583,7 +592,7 @@ async function pollFeed() {
     const d = await getJSON("/api/feed?limit=60");
     const seen = +(localStorage.getItem(FEED_SEEN) || 0);
     const prevTop = feedItems.length ? feedItems[0].ts : null;
-    feedItems = d.items;
+    feedItems = d.items; BT_STATS = d.bt_stats || {};
     const unread = feedItems.filter((x) => x.ts > seen && feedVisible(x)).length;
     $("#bell-n").hidden = unread === 0; $("#bell-n").textContent = unread > 99 ? "99+" : unread;
     if (feedPrimed && prevTop !== null) {
@@ -610,7 +619,7 @@ function renderFeed() {
     const body = x.type === "signal" ? `${planText(x)}${x.status === "CLOSED" ? "・結果 " + money(x.net_r) : ""}` : esc(x.detail || "");
     return `<div class="fi ${x.ts > seen ? "new" : ""}" ${x.type === "signal" ? `data-id="${x.id}"` : ""}>
       <div><span class="${dir}">${x.type === "signal" ? (x.direction === "LONG" ? "做多" : "做空") : "●"}</span> <b>${esc(x.market_name)}</b> ${esc(x.title)} ${tags}</div>
-      <div class="sm">${tw(x.ts)}・${body}</div></div>`;
+      <div class="sm">${tw(x.ts)}・${body}</div>${x.type === "signal" ? btLine(x) : ""}</div>`;
   }).join("") : '<p class="mut" style="padding:12px">目前沒有通知。符合策略的新訊號（止損 ≤ 10%）會出現在這裡。</p>');
   $("#feed-list").querySelectorAll(".fi[data-id]").forEach((d) => d.onclick = () => { $("#inbox").hidden = true; openSignal(d.dataset.id); });
 }
