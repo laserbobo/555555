@@ -249,8 +249,11 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             if not report_ok(rep) or "trades" not in rep:
                 return {"mode": mode, "market": market, "available": False, "summary": summarise([]),
                         "by_strategy": {}, "recent": [], "late_count": 0}
-            main_tf = {k: ("1h" if k == "adx_stochrsi" else "4h") for k in STRATEGY_NAMES}
+            from app.strategies import MAIN_TF
+            main_tf = {k: MAIN_TF.get(k, "1h" if k == "adx_stochrsi" else "4h") for k in STRATEGY_NAMES}
+            # 「全部策略合計」不含實驗（只回測）策略
             trades = [as_ret(dict(t, status="CLOSED")) for t in rep["trades"] if t["strategy"] not in RETIRED
+                      and (strategy or t["strategy"] not in EXPERIMENTAL)
                       and t["tf"] == main_tf.get(t["strategy"]) and (not market or t["market"] == market)
                       and (not strategy or t["strategy"] == strategy)]
             keys = [x["strategy"] for x in rep["summary"] if x["strategy"] not in RETIRED]
@@ -507,6 +510,38 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         return {**as_ret(s), "strategy_name": STRATEGY_NAMES.get(s["strategy"], s["strategy"]),
                 "market_name": MARKET_BY_KEY[s["market"]].name if s["market"] in MARKET_BY_KEY else s["market"],
                 "market_kind": MARKET_BY_KEY[s["market"]].kind if s["market"] in MARKET_BY_KEY else "radar", "candles": window}
+
+    @app.get("/api/chart/{market}")
+    async def chart(market: str, tf: str = Query("4h", pattern="^(1h|4h|1d)$"),
+                    bars: int = Query(180, ge=40, le=500)) -> dict:
+        """幣種圖表頁：K 線、成交量、MACD、歷史訊號與結果、目前訊號價位、綜合判斷摘要（全部用已收盤 K 線計算）。"""
+        from app.chart import chart_payload
+        if market not in MARKET_BY_KEY:
+            raise HTTPException(404, "unknown market")
+        m = MARKET_BY_KEY[market]
+        st = store.market_status().get(market) or {}
+        src = st.get("source")
+        if not src:
+            return {"market": market, "name": m.name, "tf": tf, "candles": [], "note": "還沒有行情資料"}
+        now = int(time.time())
+        c4 = store.load_candles(src, market, "4h", 3000)
+        c1 = []
+        if tf == "1h":
+            c1 = store.load_candles(src, market, "1h", 1200)
+            fresh_need = not c1 or now - c1[-1].ts > 2 * 3600 or len(c1) < 400
+            sources = state.get("sources") or {}
+            if fresh_need and src in sources and src in m.symbols:
+                try:  # 1H 平常只在評分確認時抓；看圖時補抓（小量、存起來）
+                    fresh = await sources[src].fetch_klines(m.symbols[src], "1h", 500)
+                    if fresh:
+                        store.upsert_candles(src, market, "1h", fresh)
+                        c1 = store.load_candles(src, market, "1h", 1200)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("chart 1h %s: %s", market, e)
+        sigs = store.signals(market=market, mode="live") + store.signals(market=market, mode="late")
+        return {"market": market, "name": m.name, "kind": m.kind, "source": src, "ticker": st.get("ticker"),
+                "panel": st.get("panel"),
+                **chart_payload(tf, c4, c1, sigs, bars, now, STRATEGY_NAMES)}
 
     @app.get("/")
     def index() -> HTMLResponse:

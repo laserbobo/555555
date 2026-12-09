@@ -62,10 +62,13 @@ def grade(direction: str, entry: float, stop: float, tp1: float, tp2: float | No
             if reached(c, lvl) and not (phase == 1 and hit_stop(c, cur_stop)):
                 o.best_tp = max(o.best_tp, idx)
         if phase == 1:
-            st, tp = hit_stop(c, cur_stop), reached(c, tp1)
+            tgt = tp2 if exit_plan == "full_at_tp2" else tp1  # full_at_tp2：TP1 只提示，到 TP2 全部出場（纏論原版）
+            st, tp = hit_stop(c, cur_stop), reached(c, tgt)
+            if exit_plan == "full_at_tp2" and reached(c, tp1) and not st:
+                o.tp1_hit = True
             if st and tp and sub_bars and c.ts in sub_bars:
                 for sc in sub_bars[c.ts]:
-                    s_hit, t_hit = hit_stop(sc, cur_stop), reached(sc, tp1)
+                    s_hit, t_hit = hit_stop(sc, cur_stop), reached(sc, tgt)
                     if s_hit:
                         tp = t_hit  # 同一根小 K 也碰到目標 → 仍分不出先後
                         break
@@ -80,8 +83,8 @@ def grade(direction: str, entry: float, stop: float, tp1: float, tp2: float | No
                 o.exit_reason = "STOP"
             elif tp:
                 o.tp1_hit = True
-                if exit_plan == "full_at_tp1":
-                    legs.append((remaining, tp1))
+                if exit_plan in ("full_at_tp1", "full_at_tp2"):
+                    legs.append((remaining, tgt))
                     remaining = 0
                     o.exit_reason = "TP"
                 else:

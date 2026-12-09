@@ -84,7 +84,7 @@ def test_retired_strategies_removed_everywhere():
     assert RETIRED == {"vegas", "model_e", "model_a", "model_b", "model_c", "adx_stochrsi", "model_d"}
     assert not RETIRED & set(STRATEGIES) and not RETIRED & {k for k, _ in BACKTEST_PLAN} and not RETIRED & set(ACTIVE_NAMES)
     from app.strategies import LIVE_1H
-    assert not EXPERIMENTAL
+    assert EXPERIMENTAL == {"chan", "chan_1h"}   # 纏論只回測、不上線
     assert set(STRATEGIES) == {"vegas_vol", "supertrend", "model_f", "macd_div"}
     assert not LIVE_1H
 
@@ -193,3 +193,27 @@ def test_engine_runs_4h_only_after_adx_removed(tmp_path):
     asyncio.run(e.scan_all())
     tfs = {(s["strategy"], s["tf"]) for s in st.signals()}
     assert tfs and all(tf == "4h" for k, tf in tfs)
+
+
+def test_full_at_tp2_exit():
+    bars = [c(i * TF, 100 + i, 101 + i, 99.5 + i, 101 + i) for i in range(1, 40)]
+    o = grade("LONG", 100, 90, 115, 125, None, "full_at_tp2", 1000, bars, TF, COSTS)
+    assert o.exit_reason == "TP" and o.tp1_hit and 2.4 < o.net_r < 2.5
+
+
+def test_chan_no_lookahead_and_backtest_only():
+    """纏論：只用到當下為止的 K 線 → 截掉後面的資料，前面已觸發的訊號完全一樣；而且不在即時策略裡。"""
+    from app.chan import detect_chan
+    from app.sources.demo import synthetic_series
+    from app.strategies import STRATEGIES
+    cs = synthetic_series("ETH", "4h", 1_780_000_000)[-2500:]
+    full = detect_chan(cs)
+    cut = 1800
+    part = detect_chan(cs[:cut])
+    key = lambda s: (s.direction, s.bar_index, round(s.entry, 8), round(s.stop, 8), round(s.tp2, 8))
+    early = [key(s) for s in full if s.bar_index < cut - 40]
+    assert early and set(early) <= {key(s) for s in part}
+    assert "chan" not in STRATEGIES and "chan_1h" not in STRATEGIES
+    for s in full:
+        sg = 1 if s.direction == "LONG" else -1
+        assert (s.entry - s.stop) * sg > 0 and (s.tp1 - s.entry) * sg > 0 and (s.tp2 - s.tp1) * sg > 0
