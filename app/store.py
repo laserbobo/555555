@@ -54,6 +54,9 @@ OUTCOME = ("status", "tp1_hit", "best_tp", "exit_ts", "exit_reason", "gross_r", 
            "cost_r", "ambiguous", "bars_held", "updated_at")
 
 
+MAX_STOP_PCT_HIDE = 10.0   # 止損 > 10% 的舊訊號：不算訊號，任何列表與統計都不出現
+
+
 class Store:
     def __init__(self, path: str):
         if path != ":memory:":
@@ -136,7 +139,7 @@ class Store:
             self.conn.execute("UPDATE signals SET notified=? WHERE id=?", (value, signal_id))
 
     def signals(self, market: str | None = None, strategy: str | None = None,
-                mode: str | None = None, status: str | None = None) -> list[dict]:
+                mode: str | None = None, status: str | None = None, include_hidden: bool = False) -> list[dict]:
         q, args = "SELECT * FROM signals WHERE 1=1", []
         for col, val in (("market", market), ("strategy", strategy), ("mode", mode),
                          ("status", status)):
@@ -144,7 +147,8 @@ class Store:
                 q += f" AND {col}=?"
                 args.append(val)
         q += " ORDER BY bar_ts DESC, id DESC"
-        return [self._row(r) for r in self._all(q, args) if r["strategy"] not in self.hidden_strategies]
+        return [self._row(r) for r in self._all(q, args) if include_hidden or r["strategy"] not in self.hidden_strategies
+                and not (r["entry"] and abs(r["entry"] - r["stop"]) / r["entry"] * 100 > MAX_STOP_PCT_HIDE)]
 
     def deleted_uids(self) -> set:
         return set(json.loads(self.get_meta("deleted_uids") or "[]"))

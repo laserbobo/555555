@@ -187,6 +187,8 @@ class Engine:
                 uid = f"{market.key}:{strat}:{sig.strategy_version}:{sig.direction}:{sig.bar_ts}"
                 if any(e["uid"] == uid for e in existing) or uid in deleted:
                     continue
+                if sig.entry and abs(sig.entry - sig.stop) / sig.entry * 100 > MAX_STOP_PCT:
+                    continue  # 使用者 2026-12-09：止損 > 10% 不算訊號，不記錄、不追蹤、不顯示
                 if self._blocked(existing, bar_close):
                     continue  # 同市場同策略已有尚未出場的訊號，一次只持有一筆
                 if bar_close < since:

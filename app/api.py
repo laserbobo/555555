@@ -569,7 +569,7 @@ def _bt_stats(store: Store) -> dict:
 def _one_time_cleanup(store: Store) -> None:
     """使用者 2026-12-09 要求刪除：ENA 空單（Vegas＋量能，進場 0.10615，止損 +16.2%，切換新規則前產生）。只執行一次。"""
     # v0.4.26：每次啟動都檢查（不再只跑一次），條件放寬：ENA、Vegas＋量能、空單、進場約 0.10615（±0.2%）、12/08～12/10
-    ids = [s["id"] for s in store.signals(strategy="vegas_vol")
+    ids = [s["id"] for s in store.signals(strategy="vegas_vol", include_hidden=True)
            if "ENA" in s["market"].upper() and s["direction"] == "SHORT"
            and abs(s["entry"] / 0.10615 - 1) < 0.002 and 1796659200 <= s["bar_close_ts"] <= 1796918400]
     n = store.delete_signals(ids)
