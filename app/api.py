@@ -24,7 +24,7 @@ from app.engine import Engine
 from app.flows import fetch_flow
 from app import radar
 from app.markets import MARKET_BY_KEY, MARKETS, set_watchlist
-from app.metrics import as_ret, ret_factor, summarise
+from app.metrics import as_ret, float_pnl, summarise
 from app.sources.binance import BinanceSource
 from app.sources.bybit import BybitSource
 from app.sources.demo import DemoSource
@@ -306,32 +306,61 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             rows = store.flows(market=market, limit=40)
         return {"flows": rows}
 
-    @app.get("/api/open")
-    def open_positions() -> dict:
-        """模擬持倉：上線後發布、尚未出場的訊號，用最新價算浮動 R（未扣成本）。"""
+    px_cache: dict[str, tuple[float, float]] = {}  # market -> (取得時間, 價格)
+
+    async def _live_prices(markets: set[str]) -> dict[str, tuple[float | None, float | None]]:
+        """持倉中標的的最新價：15 秒內取過就用快取，否則向該市場目前的資料來源即時要價；
+        要不到就退回排程掃描（每 5 分鐘）存下的報價。回傳 {market: (價格, 價格時間)}。"""
         st = store.market_status()
-        out = []
-        for sg in store.signals(status="OPEN"):
-            if sg["mode"] not in ("live", "late"):
-                continue
-            if not (sg.get("params") or {}).get("paper") or sg["detected_at"] < int(store.get_meta("paper_since") or 0):
+        srcs = state.get("sources") or {}
+        now = time.time()
+
+        async def one(mk: str):
+            hit = px_cache.get(mk)
+            if hit and now - hit[0] < 15:
+                return mk, (hit[1], hit[0])
+            m, ms = MARKET_BY_KEY.get(mk), st.get(mk) or {}
+            src = srcs.get(ms.get("source"))
+            if m and src and ms.get("source") in m.symbols:
+                try:
+                    sym = m.symbols[ms["source"]]
+                    if hasattr(src, "fetch_price"):
+                        p = await asyncio.wait_for(src.fetch_price(sym), 6)
+                    else:
+                        p = (await asyncio.wait_for(src.fetch_ticker(sym), 6)).get("price")
+                    if p:
+                        px_cache[mk] = (time.time(), float(p))
+                        return mk, (float(p), px_cache[mk][0])
+                except Exception as e:  # noqa: BLE001
+                    log.info("live price %s: %s", mk, e)
+            p = (ms.get("ticker") or {}).get("price")
+            return mk, (p, ms.get("checked_at") or ms.get("updated_at"))
+        return dict(await asyncio.gather(*(one(mk) for mk in markets)))
+
+    @app.get("/api/open")
+    async def open_positions() -> dict:
+        """模擬持倉：上線後發布、尚未出場的訊號，用即時價算浮動損益（已扣手續費、滑價、資金費率，
+        與結算規則一致；TP1 已出一半的單＝已實現一半＋剩下一半浮動）。
+        floats：所有進行中的即時訊號（含不開模擬單的）的浮動值，給「最近訊號」表用。"""
+        sigs = [sg for sg in store.signals(status="OPEN") if sg["mode"] in ("live", "late")]
+        prices = await _live_prices({sg["market"] for sg in sigs})
+        now = time.time()
+        since = int(store.get_meta("paper_since") or 0)
+        out, floats = [], {}
+        for sg in sigs:
+            price, pts = prices.get(sg["market"], (None, None))
+            fp = float_pnl(sg, price, now, settings.costs) or {"float_r": None, "float_gross": None,
+                                                                  "float_cost": None, "realized": None}
+            floats[sg["id"]] = {**fp, "price": price, "price_ts": pts}
+            if not (sg.get("params") or {}).get("paper") or sg["detected_at"] < since:
                 continue  # 觀察訊號與舊規則的單不算模擬持倉
-            price = ((st.get(sg["market"]) or {}).get("ticker") or {}).get("price")
-            risk = abs(sg["entry"] - sg["stop"])
-            sgn = 1 if sg["direction"] == "LONG" else -1
-            fr = sgn * (price - sg["entry"]) / risk if price and risk else None
-            if fr is not None and sg["tp1_hit"] and sg["exit_plan"] != "full_at_tp1":
-                tp1_r = sgn * (sg["tp1"] - sg["entry"]) / risk
-                fr = 0.5 * tp1_r + 0.5 * fr  # 已在 TP1 出一半
-            if fr is not None:
-                fr = fr * ret_factor(sg)   # R → 占倉位的報酬率
             m = MARKET_BY_KEY.get(sg["market"])
-            out.append({**_brief(as_ret(sg)), "market_name": m.name if m else sg["market"],
+            out.append({**_brief(as_ret(sg)), **fp, "market_name": m.name if m else sg["market"],
                         "strategy_name": STRATEGY_NAMES.get(sg["strategy"], sg["strategy"]),
-                        "price": price, "float_r": round(fr, 6) if fr is not None else None,
+                        "price": price, "price_ts": pts, "exit_plan": sg["exit_plan"],
                         "tp2": sg["tp2"], "tp3": sg["tp3"], "detected_at": sg["detected_at"]})
         out.sort(key=lambda x: x["detected_at"], reverse=True)
-        return {"positions": out}
+        return {"positions": out, "floats": floats, "at": int(now)}
 
     @app.get("/api/feed")
     def feed(limit: int = Query(60, ge=1, le=200)) -> dict:
