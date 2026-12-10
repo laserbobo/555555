@@ -388,6 +388,27 @@ STRATEGY_NAMES = {"vegas": "Vegas 隧道回踩", "macd_div": "MACD 柱背離",
                   "vegas_vol": "Vegas＋量能出場", "supertrend": "超級趨勢＋震盪過濾",
                   "adx_stochrsi": "ADX＋隨機 RSI（1H）"}
 EXIT_FLAGS = {"vegas_vol": vegas_exit_flags, "supertrend": supertrend_exit_flags}
+
+
+def macd_reversal_flags(candles: list[Candle]) -> tuple[list[bool], list[bool]]:
+    """MACD 反轉（只用於 TP1 出場比例回測對照）：多單在柱狀圖由正翻負那根收盤出場，空單在由負翻正那根出場。
+    背離進場時柱子還在另一側，所以要先翻到順向、再翻回來才算反轉。"""
+    h = macd_hist([c.close for c in candles], MACD_PARAMS["fast"], MACD_PARAMS["slow"], MACD_PARAMS["signal"])
+    n = len(candles)
+    lf, sf = [False] * n, [False] * n
+    for i in range(1, n):
+        if h[i] is None or h[i - 1] is None:
+            continue
+        lf[i] = h[i - 1] >= 0 > h[i]
+        sf[i] = h[i - 1] <= 0 < h[i]
+    return lf, sf
+
+
+# TP1 出場比例對照（只回測）：剩下部位「等反轉」用哪個出場訊號。
+# 有自己出場規則的（Vegas＋量能、超級趨勢）用原規則；MACD 用柱狀圖翻向；F 用超級趨勢翻向（趨勢延續型）。
+REVERSAL_FLAGS = {**EXIT_FLAGS, "macd_div": macd_reversal_flags, "model_f": supertrend_exit_flags}
+REVERSAL_NAMES = {"vegas_vol": "跌破／升破隧道（原出場規則）", "supertrend": "收盤穿越超級趨勢線（原出場規則）",
+                  "macd_div": "MACD 柱狀圖翻向", "model_f": "超級趨勢翻向"}
 # 回測用：策略 → 週期（ADX 策略只在 1 小時回測，暫不上線）
 BACKTEST_PLAN = [("vegas", "4h"), ("vegas_vol", "4h"), ("macd_div", "4h"), ("macd_div", "1d"),
                  ("supertrend", "4h"), ("adx_stochrsi", "1h")]

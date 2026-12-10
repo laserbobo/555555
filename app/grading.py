@@ -18,11 +18,13 @@ TP1_FRAC_LEGACY = 0.5   # 舊規則（50%），回測對照用
 
 
 def tp1_fraction(exit_plan: str | None, tp1_frac: float | None = None) -> float:
-    """這個出場方案在 TP1 出幾成（全部出場的方案回傳 1.0）。tp1_frac 只覆寫有 TP2 的方案（回測對照用）。"""
+    """這個出場方案在 TP1 出幾成（全部出場的方案回傳 1.0）。tp1_frac 覆寫分批出場的方案（只有回測對照會傳）。"""
     if exit_plan in ("full_at_tp1", "full_at_tp2"):
         return 1.0
+    if tp1_frac is not None:
+        return tp1_frac
     if exit_plan == "half_tp1_be_tp3":
-        return TP1_FRAC_WITH_TP2 if tp1_frac is None else tp1_frac
+        return TP1_FRAC_WITH_TP2
     return 0.5
 
 
@@ -45,11 +47,12 @@ def grade(direction: str, entry: float, stop: float, tp1: float, tp2: float | No
           bars_after: list[Candle], tf_sec: int, costs: CostModel,
           exit_flags: list[bool] | None = None,
           sub_bars: dict[int, list[Candle]] | None = None,
-          tp1_frac: float | None = None) -> Outcome:
+          tp1_frac: float | None = None, flags_after_tp1: bool = False) -> Outcome:
     """exit_flags：與 bars_after 對齊；某根為 True 且部位仍在時，於該根收盤出場（規則出場）。
     sub_bars：{K 線開盤時間: 該根內的小週期 K 線}；同一根同時碰到止損與 TP1 時，用小週期判斷誰先到，
     小週期也分不出來（同一根小 K 線兩個都碰到）才算止損。
-    tp1_frac：有 TP2 的方案在 TP1 出場的比例，預設 TP1_FRAC_WITH_TP2（70%）；回測傳 0.5 算舊規則對照。"""
+    tp1_frac：有 TP2 的方案在 TP1 出場的比例，預設 TP1_FRAC_WITH_TP2（70%）；回測傳 0.5 算舊規則對照。
+    flags_after_tp1：True → exit_flags（趨勢反轉出場）只在碰到 TP1 之後才生效（回測對照：原本沒有反轉出場的策略）。"""
     s = 1 if direction == "LONG" else -1
     risk = abs(entry - stop)
     o = Outcome()
@@ -109,6 +112,11 @@ def grade(direction: str, entry: float, stop: float, tp1: float, tp2: float | No
                     remaining = 1.0 - f
                     cur_stop = entry
                     phase = 2
+                    if f >= 1.0:
+                        o.exit_reason = "TP"
+                        remaining = 0
+                        o.exit_ts = c.ts + tf_sec
+                        break
                     if not (exit_flags is not None and n - 1 < len(exit_flags) and exit_flags[n - 1]):
                         continue  # 第二階段從下一根開始，避免同一根內順序不明
         else:
@@ -123,7 +131,8 @@ def grade(direction: str, entry: float, stop: float, tp1: float, tp2: float | No
                 legs.append((remaining, tp3))  # type: ignore[arg-type]
                 remaining = 0
                 o.exit_reason = "TP"
-        if remaining > 0 and exit_flags is not None and n - 1 < len(exit_flags) and exit_flags[n - 1]:
+        if remaining > 0 and exit_flags is not None and n - 1 < len(exit_flags) and exit_flags[n - 1] \
+                and (phase == 2 or not flags_after_tp1):
             legs.append((remaining, c.close))
             remaining = 0
             o.exit_reason = "RULE"

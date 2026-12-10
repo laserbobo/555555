@@ -110,10 +110,11 @@ def test_run_all_demo_report_structure():
     rep = run_all(hist, Settings(demo_mode=True))
     assert rep["summary"] and all(s["verdict"] in ("通過", "未通過", "樣本不足") for s in rep["summary"])
     assert any(r["market"] == "BTC" and "in_sample" in r for r in rep["rows"])
-    # TP1 70% vs 50% 對照：只列有 TP2 的策略；同一批交易，筆數相同
+    # TP1 出場比例對照：每個策略各比例同一批交易，筆數相同
     for r in rep["tp1_compare"]:
-        g = r["groups"]
-        assert g["TP1 出 70%（現行）"]["n"] == g["TP1 出 50%（舊規則）"]["n"] > 0
+        ns = {v["n"] for v in r["groups"].values()}
+        assert len(ns) == 1 and ns.pop() > 0
+        assert sum("現行" in k for k in r["groups"]) == 1
 
 
 # ---------------------------------------------------------------- watchlist
@@ -288,14 +289,32 @@ def test_round_level_scales_with_price():
     assert _round_level(27.2, True) == 28 and _round_level(0.00715, False) == 0.0071
 
 
-def test_tp1_compare_70_vs_50():
+def test_tp1_compare_all_strategies():
     from app.backtest import tp1_compare, BACKTEST_PLAN
-    key = next(k for k in BACKTEST_PLAN if k[0] == "model_f")
-    ts = [{"has_tp2": True, "tp1_hit": True, "net_r": 1.6, "net_r_50": 2.0, "risk_pct": 5.0},
-          {"has_tp2": True, "tp1_hit": False, "net_r": -1.0, "net_r_50": -1.0, "risk_pct": 5.0},
-          {"has_tp2": False, "tp1_hit": True, "net_r": 1.0, "net_r_50": 1.0, "risk_pct": 5.0}]
-    rows = tp1_compare({key: ts})
-    assert len(rows) == 1 and rows[0]["tp1_hits"] == 1
-    g = rows[0]["groups"]
-    assert g["TP1 出 70%（現行）"]["n"] == 2 and g["TP1 出 50%（舊規則）"]["n"] == 2
-    assert g["TP1 出 50%（舊規則）"]["total"] > g["TP1 出 70%（現行）"]["total"]
+    fk = next(k for k in BACKTEST_PLAN if k[0] == "model_f")
+    mk = next(k for k in BACKTEST_PLAN if k[0] == "macd_div")
+    v = lambda a, b, c, d: {"0": a, "50": b, "70": c, "100": d}
+    f_ts = [{"has_tp2": True, "tp1_hit": True, "net_r": 1.6, "tp1_var": v(2.5, 2.0, 1.6, 1.0), "risk_pct": 5.0, "bar_close_ts": 0},
+            {"has_tp2": False, "tp1_hit": False, "net_r": -1.0, "tp1_var": v(-1, -1, -1, -1), "risk_pct": 5.0, "bar_close_ts": 86400}]
+    m_ts = [{"has_tp2": False, "tp1_hit": True, "net_r": 1.0, "tp1_var": v(0.0, 0.5, 0.7, 1.0), "risk_pct": 5.0, "bar_close_ts": 0}]
+    rows = {r["strategy"]: r for r in tp1_compare({fk: f_ts, mk: m_ts})}
+    gf, gm = rows["model_f"]["groups"], rows["macd_div"]["groups"]
+    assert rows["model_f"]["n_tp2"] == 1 and len(gf) == 5 and len(gm) == 4
+    assert gm["TP1 全部出場（現行）"]["total"] > gm["TP1 出 50%"]["total"]
+    assert gf["TP1 不出（只移保本，全部等出場訊號）"]["total"] > gf["TP1 全部出場"]["total"]
+
+
+def test_grade_tp1_fraction_variants():
+    from app.grading import grade
+    from tests.test_audit import COSTS
+    from tests.helpers import TF, c
+    bars = [c(0, 100, 105, 95, 103), c(TF, 103, 111, 101, 110), c(2 * TF, 110, 120, 105, 118), c(3 * TF, 118, 119, 99, 100)]
+    full = grade("LONG", 100, 90, 110, None, None, "half_tp1_trail", 10, bars, TF, COSTS, tp1_frac=1.0)
+    none = grade("LONG", 100, 90, 110, None, None, "half_tp1_trail", 10, bars, TF, COSTS, tp1_frac=0.0)
+    # 反轉旗標只在 TP1 之後生效：第 1 根的旗標不理，第 3 根收盤出場（118）
+    flags = [True, False, True, False]
+    rev = grade("LONG", 100, 90, 110, None, None, "half_tp1_trail", 10, bars, TF, COSTS, tp1_frac=0.5,
+                exit_flags=flags, flags_after_tp1=True)
+    assert full.exit_reason == "TP" and abs(full.gross_r - 1.0) < 1e-9
+    assert none.exit_reason == "BE" and abs(none.gross_r) < 1e-9
+    assert rev.exit_reason == "RULE" and abs(rev.gross_r - (0.5 * 1.0 + 0.5 * 1.8)) < 1e-9

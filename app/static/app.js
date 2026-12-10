@@ -544,10 +544,11 @@ function renderValidation(rep, all, curve) {
 
 function renderTp1Compare(rows) {
   const t = $("#tp1cmp");
-  $("#tp1-hint").textContent = "2026-12-10 起，有 TP2 的單 TP1 固定出 70%、止損移到進場價、其餘 30% 等 TP2（原本出一半）。同一批交易、同一段 K 線，只有 TP1 出場比例不同；沒碰到 TP1 的單兩邊一樣。全部市場合計、每筆倉位 " + posU() + " U、已扣成本。沒有 TP2 的策略（Vegas、超級趨勢、MACD）不受影響，不列在這裡。";
-  if (!rows || !rows.length) { t.innerHTML = '<tbody><tr><td class="mut">這次回測沒有 TP1 比例對照（請再按一次「執行回測」）。</td></tr></tbody>'; return; }
-  t.innerHTML = "<thead><tr><th>策略・規則</th><th>筆數</th><th>勝率</th><th>平均每筆</th><th>合計</th></tr></thead><tbody>" +
-    rows.map((r) => `<tr><td colspan="5" class="sm"><b>${esc(r.strategy_name)}</b> <span class="mut">${r.tf.toUpperCase()}・有 TP2 的單，其中 ${r.tp1_hits} 筆到過 TP1</span></td></tr>` +
+  $("#tp1-hint").textContent = "只做回測對照，不影響上線規則。每個策略用同一批交易、同一段 K 線，只改「碰到 TP1 時出幾成」；碰到 TP1 後剩下的部位止損都移到進場價，再等 TP2 或出場訊號（每個策略下方有寫）。沒碰到 TP1 的單每一列都一樣。全部市場合計、每筆倉位 " + posU() + " U、已扣成本。粗體＝目前上線規則。超級趨勢上線時另有「1H 確認＋分數≥90」門檻，這裡用全部訊號比較。";
+  if (!rows || !rows.length || !rows[0].rest) { t.innerHTML = '<tbody><tr><td class="mut">這次回測沒有各策略的 TP1 比例對照（請再按一次「執行回測」）。</td></tr></tbody>'; return; }
+  const ym = (ts) => { const d = new Date(ts * 1000); return d.getFullYear() + "/" + String(d.getMonth() + 1).padStart(2, "0"); };
+  t.innerHTML = "<thead><tr><th>策略・TP1 出場比例</th><th>筆數</th><th>勝率</th><th>平均每筆</th><th>合計</th></tr></thead><tbody>" +
+    rows.map((r) => `<tr><td colspan="5" class="sm"><b>${esc(r.strategy_name)}</b> <span class="mut">${r.tf.toUpperCase()}・${ym(r.from)}–${ym(r.to)}・${r.markets} 個市場・${r.tp1_hits} 筆到過 TP1・${esc(r.rest)}</span></td></tr>` +
       Object.entries(r.groups).map(([k, v]) => `<tr${k.includes("現行") ? ' style="font-weight:600"' : ""}><td>${esc(k)}</td><td>${v.n}</td><td>${pct(v.win_rate)}</td><td class="${cls(v.avg)}">${uR(v.avg)}</td><td class="${cls(v.total)}">${v.n ? uR(v.total) : "—"}</td></tr>`).join("")).join("") + "</tbody>";
 }
 

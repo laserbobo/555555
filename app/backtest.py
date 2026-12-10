@@ -21,7 +21,7 @@ from datetime import datetime
 import httpx
 
 from app.config import Settings, load_settings
-from app.grading import grade, TP1_FRAC_LEGACY
+from app.grading import grade
 from app.indicators import Candle, atr
 from app.markets import MARKETS, set_watchlist
 from app.score import score_signal
@@ -29,7 +29,7 @@ from app.state import grade_signal
 from app.metrics import TAIPEI, as_ret, summarise
 from app.sources.base import TF_SECONDS, SourceError
 from app.store import Store
-from app.strategies import ALL_DETECTORS, BACKTEST_PLAN, EXIT_FLAGS, STRATEGY_NAMES
+from app.strategies import ALL_DETECTORS, BACKTEST_PLAN, EXIT_FLAGS, REVERSAL_FLAGS, REVERSAL_NAMES, STRATEGY_NAMES
 
 # 約 2020 年起（2026 年底往回約 7 年）；上市較晚的幣自然較短
 HISTORY = {"1h": 61000, "4h": 15300, "1d": 2600}
@@ -137,6 +137,38 @@ def confirm_1h_trade(s, h1: list, k: int, candles: list, idx_of: dict, flags, se
     return {"net_r": o.net_r, "risk_pct": round(abs(entry - s.stop) / entry * 100, 4), "tp1_hit": o.tp1_hit}
 
 
+TP1_FRACS = (0.0, 0.5, 0.7, 1.0)   # TP1 出場比例對照（只回測，不影響即時）
+
+
+def tp1_variants(s, o, candles, tf_sec, settings, ef, sub_bars, rev, strategy) -> dict | None:
+    """同一筆交易、同一段 K 線，只改 TP1 出場比例：{"0": 淨R, "50": …, "70": …, "100": …}。
+    - 碰到 TP1 之後，剩下的部位止損移到進場價；有 TP2 的單等 TP2，沒有 TP2 的單等「反轉」
+      （Vegas＋量能、超級趨勢用原本的出場規則；MACD、F 用 REVERSAL_FLAGS，且只在碰到 TP1 之後才生效）。
+    - 0%：碰到 TP1 什麼都不賣，只把止損移到進場價。100%：TP1 全部出場。
+    - 沒碰到 TP1 的交易每一種比例都一樣（照原規則止損／規則出場／到期）。
+    任一比例在資料尾端還沒結束 → None（整筆不列入對照，保持同一批交易）。"""
+    if rev is None:
+        return None
+    if not o.tp1_hit:
+        return {str(round(f * 100)): o.net_r for f in TP1_FRACS}
+    own = strategy in EXIT_FLAGS
+    out = {}
+    for f in TP1_FRACS:
+        if s.exit_plan == "half_tp1_be_tp3":
+            plan, flags_v, after = s.exit_plan, ef, False
+        else:
+            plan = "half_tp1_trail"
+            flags_v = ef if own else (rev[0] if s.direction == "LONG" else rev[1])[s.bar_index + 1:]
+            after = not own
+        v = grade(s.direction, s.entry, s.stop, s.tp1, s.tp2, s.tp3, plan, s.max_hold_bars,
+                  candles[s.bar_index + 1:], tf_sec, settings.costs, exit_flags=flags_v, sub_bars=sub_bars,
+                  tp1_frac=f, flags_after_tp1=after)
+        if v.status != "CLOSED":
+            return None
+        out[str(round(f * 100))] = v.net_r
+    return out
+
+
 def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
              sub_bars: dict | None = None, market_key: str = "", variant: str = "現行", sigs=None, flags=None,
              with_grade: bool = True, btc_close: dict | None = None, h1: list | None = None) -> list[dict]:
@@ -148,6 +180,9 @@ def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
     if flags is None:
         flags = EXIT_FLAGS[strategy](candles) if strategy in EXIT_FLAGS else None
     atr_v = atr(candles, 14) if "緊" in variant else None
+    rev = None
+    if variant == "現行" and strategy in REVERSAL_FLAGS:
+        rev = flags if strategy in EXIT_FLAGS else REVERSAL_FLAGS[strategy](candles)
     trades: list[dict] = []
     busy_until = 0
     for s in sigs:
@@ -170,16 +205,11 @@ def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
         if o.status != "CLOSED":
             break  # 資料尾端尚未結束的部位不計入
         busy_until = o.exit_ts or bar_close
-        net_50 = o.net_r
-        if s.exit_plan == "half_tp1_be_tp3" and o.tp1_hit:
-            # 舊規則（TP1 出 50%）對照：同一筆、同一段 K 線，只有 TP1 出場比例不同（出場時間一樣）
-            net_50 = grade(s.direction, s.entry, s.stop, s.tp1, s.tp2, s.tp3, s.exit_plan, s.max_hold_bars,
-                           candles[s.bar_index + 1:], tf_sec, settings.costs, exit_flags=ef, sub_bars=sub_bars,
-                           tp1_frac=TP1_FRAC_LEGACY).net_r
+        tp1_var = tp1_variants(s, o, candles, tf_sec, settings, ef, sub_bars, rev, strategy)
         if not with_grade:
             trades.append({"bar_close_ts": bar_close, "direction": s.direction, "status": "CLOSED",
                            "exit_ts": o.exit_ts, "net_r": o.net_r, "gross_r": o.gross_r, "tp1_hit": o.tp1_hit,
-                           "has_tp2": s.exit_plan == "half_tp1_be_tp3", "net_r_50": net_50,
+                           "has_tp2": s.exit_plan == "half_tp1_be_tp3", "tp1_var": tp1_var,
                            "best_tp": o.best_tp, "ambiguous": o.ambiguous, "exit_reason": o.exit_reason,
                            "risk_pct": round(abs(s.entry - s.stop) / s.entry * 100, 4) if s.entry else None})
             continue
@@ -200,7 +230,7 @@ def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
                        "grade": g["grade"], "grade_v1": g["grade_v1"], "grade_v2": g["grade_v2"],
                        "v2_turning": g["v2_turning"], "v2_loc_wide": g["v2_loc_wide"],
                        "exit_ts": o.exit_ts, "net_r": o.net_r, "gross_r": o.gross_r,
-                       "has_tp2": s.exit_plan == "half_tp1_be_tp3", "net_r_50": net_50,
+                       "has_tp2": s.exit_plan == "half_tp1_be_tp3", "tp1_var": tp1_var,
                        "tp1_hit": o.tp1_hit, "best_tp": o.best_tp, "ambiguous": o.ambiguous,
                        "exit_reason": o.exit_reason,
                        "risk_pct": round(abs(s.entry - s.stop) / s.entry * 100, 4) if s.entry else None,
@@ -526,18 +556,43 @@ def score_compare(pooled: dict) -> list[dict]:
     return out
 
 
+LIVE_TP1 = {"vegas_vol": "50", "supertrend": "50", "macd_div": "100"}   # 目前上線規則（F 依有無 TP2 而不同）
+
+
+def tp1_label(k: str) -> str:
+    return {"0": "TP1 不出（只移保本，全部等出場訊號）", "50": "TP1 出 50%", "70": "TP1 出 70%",
+            "100": "TP1 全部出場"}[k]
+
+
 def tp1_compare(pooled: dict) -> list[dict]:
-    """TP1 出場比例對照（使用者 2026-12-10 改成「有 TP2 的單 TP1 出 70%」）：同一批交易，
-    現行 70% vs 舊規則 50%。只列有 TP2 的交易；沒碰到 TP1 的交易兩邊一樣（全部止損或到期）。"""
+    """TP1 出場比例對照（使用者 2026-12-10）：每個策略、同一批交易、同一段 K 線，只改 TP1 出場比例
+    （0%／50%／70%／100%），其餘部位止損移到進場價後等 TP2 或反轉出場。只回測，不影響即時規則。"""
     out = []
     for strategy, tf in BACKTEST_PLAN:
-        ts = [t for t in pooled.get((strategy, tf), []) if t.get("has_tp2") and t.get("net_r") is not None]
+        ts = [t for t in pooled.get((strategy, tf), []) if t.get("tp1_var") and t.get("net_r") is not None]
         if not ts:
             continue
-        old = [dict(t, net_r=t.get("net_r_50", t["net_r"])) for t in ts]
+        groups = {}
+        live = LIVE_TP1.get(strategy)
+        if live is None:   # F：有 TP2 的單出 70%，沒有 TP2 的單 TP1 全出 → 單獨列一行「現行」
+            live = "現行"
+            groups["現行（有 TP2 的單 TP1 出 70%、其餘 TP1 全出）"] = _grp(ts)
+        for f in TP1_FRACS:
+            k = str(round(f * 100))
+            groups[tp1_label(k) + ("（現行）" if k == live else "")] = _grp([dict(t, net_r=t["tp1_var"][k]) for t in ts])
+        n_tp2 = sum(1 for t in ts if t.get("has_tp2"))
+        if strategy in EXIT_FLAGS:
+            rest = f"其餘止損移到進場價，等{REVERSAL_NAMES[strategy]}或到期"
+        elif n_tp2:
+            rest = f"其餘止損移到進場價；有 TP2 的 {n_tp2} 筆等 TP2，其他等{REVERSAL_NAMES.get(strategy, '反轉')}或到期"
+        else:
+            rest = f"其餘止損移到進場價，等{REVERSAL_NAMES.get(strategy, '反轉')}或到期"
+        months = _months(ts)
         out.append({"strategy": strategy, "strategy_name": STRATEGY_NAMES[strategy], "tf": tf,
-                    "tp1_hits": sum(1 for t in ts if t.get("tp1_hit")),
-                    "groups": {"TP1 出 70%（現行）": _grp(ts), "TP1 出 50%（舊規則）": _grp(old)}})
+                    "tp1_hits": sum(1 for t in ts if t.get("tp1_hit")), "n_tp2": n_tp2, "rest": rest,
+                    "from": min(t["bar_close_ts"] for t in ts), "to": max(t["bar_close_ts"] for t in ts),
+                    "months": round(months, 1) if months else None, "markets": len({t.get("market") for t in ts}),
+                    "groups": groups})
     return out
 
 
