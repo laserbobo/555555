@@ -340,7 +340,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     @app.get("/api/open")
     async def open_positions() -> dict:
         """模擬持倉：上線後發布、尚未出場的訊號，用即時價算浮動損益（已扣手續費、滑價、資金費率，
-        與結算規則一致；TP1 已出一半的單＝已實現一半＋剩下一半浮動）。
+        與結算規則一致；TP1 已分批出場的單＝已實現部分（有 TP2 70%、無 TP2 50%）＋其餘浮動）。
         floats：所有進行中的即時訊號（含不開模擬單的）的浮動值，給「最近訊號」表用。"""
         sigs = [sg for sg in store.signals(status="OPEN") if sg["mode"] in ("live", "late")]
         prices = await _live_prices({sg["market"] for sg in sigs})
@@ -350,7 +350,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         for sg in sigs:
             price, pts = prices.get(sg["market"], (None, None))
             fp = float_pnl(sg, price, now, settings.costs) or {"float_r": None, "float_gross": None,
-                                                                  "float_cost": None, "realized": None}
+                                                                  "float_cost": None, "realized": None, "tp1_frac": None}
             floats[sg["id"]] = {**fp, "price": price, "price_ts": pts}
             if not (sg.get("params") or {}).get("paper") or sg["detected_at"] < since:
                 continue  # 觀察訊號與舊規則的單不算模擬持倉

@@ -14,7 +14,7 @@ def test_model_second_target_in_tp3_shown_as_tp2():
     s = _sig(strategy="model_f", tp3=110.0, exit_plan="half_tp1_be_tp3", max_hold_bars=60)
     assert targets(s) == [("TP1", 105.5), ("TP2", 110.0)]
     t = format_alert(s, "BTC")
-    assert "TP2：110.00（+10.0%）" in t and "其餘到 TP2" in t and "TP3" not in t
+    assert "TP2：110.00（+10.0%）" in t and "TP1 出 70%" in t and "其餘 30% 到 TP2" in t and "TP3" not in t
 
 
 def test_short_pct_is_pnl_direction():

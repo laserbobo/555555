@@ -34,9 +34,13 @@ def test_costs_match_settlement_formula():
 
 
 def test_tp1_half_realized_plus_half_floating():
+    # 有 TP2 的單（2026-12-10 起）：TP1 已出 70%，其餘 30% 浮動
     f = float_pnl(sig(tp1_hit=True), 104.0, T0, ZERO)
-    assert abs(f["float_r"] - (0.5 * 0.10 + 0.5 * 0.04)) < 1e-9
-    assert abs(f["realized"] - 0.05) < 1e-9
+    assert abs(f["float_r"] - (0.7 * 0.10 + 0.3 * 0.04)) < 1e-9
+    assert abs(f["realized"] - 0.07) < 1e-9 and f["tp1_frac"] == 0.7
+    # 沒有 TP2 的方案仍是一半
+    f3 = float_pnl(sig(tp1_hit=True, exit_plan="half_tp1_trail"), 104.0, T0, ZERO)
+    assert abs(f3["float_r"] - (0.5 * 0.10 + 0.5 * 0.04)) < 1e-9 and f3["tp1_frac"] == 0.5
     # 全部在 TP 出場的方案不會有「已出一半」
     f2 = float_pnl(sig(tp1_hit=True, exit_plan="full_at_tp2"), 104.0, T0, ZERO)
     assert abs(f2["float_r"] - 0.04) < 1e-9 and f2["realized"] is None

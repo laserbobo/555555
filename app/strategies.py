@@ -35,7 +35,7 @@ def detect_vegas(candles: list[Candle]) -> list[Signal]:
     多頭排列：隧道（EMA144/169）整體在大方向線（EMA576/676）之上，且 EMA12 在隧道之上。
     觸發：K 線最低價回到隧道上緣以下，但收盤站回隧道上緣之上（回踩不破）。
     同一段趨勢最多進場 2 次。空頭完全對稱。
-    出場：1R 出一半、止損移到進場價，其餘在 3R 或保本或 60 根 K 線到期時出場。
+    出場：1R 出 70%、止損移到進場價，其餘 30% 在 3R 或保本或 60 根 K 線到期時出場。
     """
     p = VEGAS_PARAMS
     closes = [c.close for c in candles]
@@ -90,7 +90,7 @@ def detect_vegas(candles: list[Candle]) -> list[Signal]:
                      f"位置：價格回踩隧道後收盤{'站回' if regime == 'LONG' else '跌回'}隧道"
                      f"{'上緣之上' if regime == 'LONG' else '下緣之下'}（本段趨勢第 {entries_in_regime} 次）",
                      f"止損：{stop_note}（ATR14 = {av:.6g}）",
-                     "出場：1R 出一半並將止損移到進場價，其餘在 3R、保本或 60 根 K 線到期時出場"],
+                     "出場：1R 出 70% 並將止損移到進場價，其餘 30% 在 3R、保本或 60 根 K 線到期時出場"],
             params={**p, "tunnel": list(p["tunnel"]), "trend": list(p["trend"]),
                     "tp_r": list(p["tp_r"])}))
     return out
@@ -329,7 +329,7 @@ def detect_adx_stochrsi(candles: list[Candle]) -> list[Signal]:
 
     做多：價格在 4 小時 EMA200 之上（只用已收盤的 4 小時 K 線），ADX ≥ 50（標準 Wilder 算法，
     原文的社群版數值可能不同），隨機 RSI 在 20 以下金叉 → 收盤進場。
-    止損：ATR 分檔（原文未定義）；1R 出一半並保本，其餘在 2R 出場。空單對稱（EMA200 之下、80 以上死叉）。"""
+    止損：ATR 分檔（原文未定義）；1R 出 70% 並保本，其餘 30% 在 2R 出場。空單對稱（EMA200 之下、80 以上死叉）。"""
     p = ADX_PARAMS
     closes = [c.close for c in candles]
     a_dx = adx(candles, p["adx"])
@@ -377,7 +377,7 @@ def detect_adx_stochrsi(candles: list[Candle]) -> list[Signal]:
             reasons=[f"方向：價格在 4 小時 EMA200 之{'上' if sgn > 0 else '下'}，ADX = {adx_v:.1f}（≥ 50，強趨勢）",
                      f"進場：隨機 RSI 在{'超賣 20 以下金叉' if sgn > 0 else '超買 80 以上死叉'}（回調結束）",
                      f"止損：{note}",
-                     "出場：1R 出一半並保本，其餘在 2R 出場"],
+                     "出場：1R 出 70% 並保本，其餘 30% 在 2R 出場"],
             params={**p, "tp_r": list(p["tp_r"])}))
     return out
 

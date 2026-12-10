@@ -21,7 +21,7 @@ from datetime import datetime
 import httpx
 
 from app.config import Settings, load_settings
-from app.grading import grade
+from app.grading import grade, TP1_FRAC_LEGACY
 from app.indicators import Candle, atr
 from app.markets import MARKETS, set_watchlist
 from app.score import score_signal
@@ -39,7 +39,7 @@ MIN_OOS = 15          # 單一市場
 # 報告對應的程式版本：策略、評分或驗證規則改了就升，主機會自動重跑驗證
 # 規則（策略、評分、驗證、模型版本）改了就手動升版；策略名單「新增」由 report_ok() 自動判斷（缺策略＝要重跑），
 # 「移除」策略不影響其他策略的結果，所以舊執行照樣有效。
-CODE_VERSION = "bt-2026-12-09m-chan"
+CODE_VERSION = "bt-2026-12-10a-tp1-70"   # 2026-12-10：有 TP2 的單 TP1 出 70%（原 50%）
 
 
 USER_MIN_N = 30
@@ -170,9 +170,16 @@ def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
         if o.status != "CLOSED":
             break  # 資料尾端尚未結束的部位不計入
         busy_until = o.exit_ts or bar_close
+        net_50 = o.net_r
+        if s.exit_plan == "half_tp1_be_tp3" and o.tp1_hit:
+            # 舊規則（TP1 出 50%）對照：同一筆、同一段 K 線，只有 TP1 出場比例不同（出場時間一樣）
+            net_50 = grade(s.direction, s.entry, s.stop, s.tp1, s.tp2, s.tp3, s.exit_plan, s.max_hold_bars,
+                           candles[s.bar_index + 1:], tf_sec, settings.costs, exit_flags=ef, sub_bars=sub_bars,
+                           tp1_frac=TP1_FRAC_LEGACY).net_r
         if not with_grade:
             trades.append({"bar_close_ts": bar_close, "direction": s.direction, "status": "CLOSED",
                            "exit_ts": o.exit_ts, "net_r": o.net_r, "gross_r": o.gross_r, "tp1_hit": o.tp1_hit,
+                           "has_tp2": s.exit_plan == "half_tp1_be_tp3", "net_r_50": net_50,
                            "best_tp": o.best_tp, "ambiguous": o.ambiguous, "exit_reason": o.exit_reason,
                            "risk_pct": round(abs(s.entry - s.stop) / s.entry * 100, 4) if s.entry else None})
             continue
@@ -193,6 +200,7 @@ def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
                        "grade": g["grade"], "grade_v1": g["grade_v1"], "grade_v2": g["grade_v2"],
                        "v2_turning": g["v2_turning"], "v2_loc_wide": g["v2_loc_wide"],
                        "exit_ts": o.exit_ts, "net_r": o.net_r, "gross_r": o.gross_r,
+                       "has_tp2": s.exit_plan == "half_tp1_be_tp3", "net_r_50": net_50,
                        "tp1_hit": o.tp1_hit, "best_tp": o.best_tp, "ambiguous": o.ambiguous,
                        "exit_reason": o.exit_reason,
                        "risk_pct": round(abs(s.entry - s.stop) / s.entry * 100, 4) if s.entry else None,
@@ -518,6 +526,21 @@ def score_compare(pooled: dict) -> list[dict]:
     return out
 
 
+def tp1_compare(pooled: dict) -> list[dict]:
+    """TP1 出場比例對照（使用者 2026-12-10 改成「有 TP2 的單 TP1 出 70%」）：同一批交易，
+    現行 70% vs 舊規則 50%。只列有 TP2 的交易；沒碰到 TP1 的交易兩邊一樣（全部止損或到期）。"""
+    out = []
+    for strategy, tf in BACKTEST_PLAN:
+        ts = [t for t in pooled.get((strategy, tf), []) if t.get("has_tp2") and t.get("net_r") is not None]
+        if not ts:
+            continue
+        old = [dict(t, net_r=t.get("net_r_50", t["net_r"])) for t in ts]
+        out.append({"strategy": strategy, "strategy_name": STRATEGY_NAMES[strategy], "tf": tf,
+                    "tp1_hits": sum(1 for t in ts if t.get("tp1_hit")),
+                    "groups": {"TP1 出 70%（現行）": _grp(ts), "TP1 出 50%（舊規則）": _grp(old)}})
+    return out
+
+
 def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
     variants = {k: v for k, v in pooled.items() if len(k) == 3}
     pooled = {k: v for k, v in pooled.items() if len(k) == 2}
@@ -555,6 +578,7 @@ def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
             "prelaunch": prelaunch([t for ts in pooled.values() for t in ts]),
             "stop_compare": stops,
             "score_compare": score_compare(pooled),
+            "tp1_compare": tp1_compare(pooled),
             "trades": [_slim(t) for ts in pooled.values() for t in ts]}
 
 

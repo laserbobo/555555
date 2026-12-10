@@ -6,7 +6,7 @@
   收針（影線 ≥ 2 倍實體、且 ≥ 全長一半）／吞沒（實體包住前一根反向實體）／假突破收回（刺穿 ≥ 0.1 ATR 後收回）。
 - 止損＝關鍵位或反應 K 線極值外側，再加 SL_BUFFER_ATR×ATR 緩衝；風險 > MAX_RISK_ATR×ATR 不做（追價風險）。
 - 止盈＝依手冊找「前高／前低／下一個關鍵位／型態推算」，由近到遠排序，不足 MIN_R 倍風險的目標丟掉；
-  第一個為 TP1，第二個為 TP2。有 TP2：TP1 出一半、止損移到進場價、其餘到 TP2；只有 TP1：全部在 TP1 出場；
+  第一個為 TP1，第二個為 TP2。有 TP2：TP1 出 70%（2026-12-10 起，原一半）、止損移到進場價、其餘 30% 到 TP2；只有 TP1：全部在 TP1 出場；
   一個合格目標都沒有：本次不進場（報酬風險比不夠）。
 - 持有超過 MAX_HOLD 根 K 線以收盤出場。同模型同方向訊號之間至少間隔 COOLDOWN 根。
 所有參數都在 PARAMS，可調整後重新回測；改了規則要升版本號（績效按版本分開）。
@@ -133,7 +133,7 @@ def make_signal(key: str, direction: str, i: int, c: Candle, stop: float, tps: l
             f"TP1：{tp1:.6g}（{tps[0][1]}，{r1:.1f}R）"]
     if tp2 is not None:
         tail.append(f"TP2：{tp2:.6g}（{tps[1][1]}，{abs(tp2 - entry) / risk:.1f}R）")
-        tail.append("出場：TP1 出一半並把止損移到進場價，其餘到 TP2")
+        tail.append("出場：TP1 出 70% 並把止損移到進場價，其餘 30% 到 TP2")
     else:
         tail.append("出場：TP1 全部出場")
     return Signal(strategy=key, strategy_version=VERSION, direction=direction, bar_index=i,

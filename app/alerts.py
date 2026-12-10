@@ -66,7 +66,7 @@ def exit_rule(sig: dict) -> str:
     if plan == "full_at_tp1":
         return f"沒有 TP2：到 TP1 全部出場{tail}{'（到期按收盤出場）' if hold else ''}"
     if plan == "half_tp1_be_tp3":
-        return f"TP1 出一半、止損移到進場價，其餘到 {targets(sig)[-1][0]}{tail}"
+        return f"TP1 出 70%、止損移到進場價，其餘 30% 到 {targets(sig)[-1][0]}{tail}"
     if plan == "full_at_tp2":
         return f"TP1 只提示，到 TP2 全部出場{tail}"
     return ""

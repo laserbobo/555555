@@ -240,7 +240,7 @@ function exitRule(x, short) {
   }
   if (p === "full_at_tp1") return short ? "無 TP2・TP1 全部出場" : `沒有 TP2：到 TP1 全部出場${hold ? "，" + hold + "（到期按收盤出場）" : ""}`;
   const last = targets(x).slice(-1)[0];
-  if (p === "half_tp1_be_tp3") return short ? "" : `TP1 出一半、止損移到進場價，其餘到 ${last ? last[0] : "最後目標"}${hold ? "，" + hold : ""}`;
+  if (p === "half_tp1_be_tp3") return short ? "" : `TP1 出 70%、止損移到進場價，其餘 30% 到 ${last ? last[0] : "最後目標"}${hold ? "，" + hold : ""}`;
   if (p === "full_at_tp2") return short ? "" : `TP1 只提示，到 TP2 全部出場${hold ? "，" + hold : ""}`;
   return "";
 }
@@ -274,7 +274,7 @@ function renderOpen(rows) {
   const list = rows.filter((x) => !state.market || state.market === "RADAR" ? true : x.market === state.market);
   $("#open").innerHTML = "<thead><tr><th>開單</th><th>標的／策略</th><th>計畫（進場・止損・目標）</th><th>現價</th><th>浮動損益（U／%）</th></tr></thead><tbody>" +
     (list.length ? list.map((x) => `<tr data-id="${x.id}"><td>${tw(x.detected_at)}</td>
-      <td><span class="${x.direction === "LONG" ? "pos" : "neg"}">${x.direction === "LONG" ? "多" : "空"}</span> ${esc(x.market_name)}<div class="sm">${esc(x.strategy_name)} ${gradeTag(x.grade, x)}${x.trial ? ' <span class="tag to">試驗組</span>' : ""}${x.realized !== null && x.realized !== undefined ? ' <span class="tag tp1">TP1 已出一半</span>' : ""}</div></td>
+      <td><span class="${x.direction === "LONG" ? "pos" : "neg"}">${x.direction === "LONG" ? "多" : "空"}</span> ${esc(x.market_name)}<div class="sm">${esc(x.strategy_name)} ${gradeTag(x.grade, x)}${x.trial ? ' <span class="tag to">試驗組</span>' : ""}${x.realized !== null && x.realized !== undefined ? ` <span class="tag tp1">TP1 已出 ${x.tp1_frac ? Math.round(x.tp1_frac * 100) + "%" : "一半"}</span>` : ""}</div></td>
       <td class="sm">${planText(x)}</td><td>${num(x.price)}${x.price_ts ? `<div class="sm">${tw(x.price_ts).slice(-5)}</div>` : ""}</td><td>${floatCell(x)}</td></tr>`).join("")
       : '<tr><td colspan="5" class="mut">目前沒有持倉中的模擬單（符合模擬單規則的即時訊號才會自動開單）</td></tr>') + "</tbody>";
   $("#open").querySelectorAll("tr[data-id]").forEach((tr) => { tr.style.cursor = "pointer"; tr.onclick = () => openSignal(tr.dataset.id); });
@@ -539,6 +539,16 @@ function renderValidation(rep, all, curve) {
   const cs = curve ? curve.summary : { equity: [], monthly: [] };
   renderEquity(cs.equity || [], "#bt-equity");
   renderScoreCompare(rep.score_compare);
+  renderTp1Compare(rep.tp1_compare);
+}
+
+function renderTp1Compare(rows) {
+  const t = $("#tp1cmp");
+  $("#tp1-hint").textContent = "2026-12-10 起，有 TP2 的單 TP1 固定出 70%、止損移到進場價、其餘 30% 等 TP2（原本出一半）。同一批交易、同一段 K 線，只有 TP1 出場比例不同；沒碰到 TP1 的單兩邊一樣。全部市場合計、每筆倉位 " + posU() + " U、已扣成本。沒有 TP2 的策略（Vegas、超級趨勢、MACD）不受影響，不列在這裡。";
+  if (!rows || !rows.length) { t.innerHTML = '<tbody><tr><td class="mut">這次回測沒有 TP1 比例對照（請再按一次「執行回測」）。</td></tr></tbody>'; return; }
+  t.innerHTML = "<thead><tr><th>策略・規則</th><th>筆數</th><th>勝率</th><th>平均每筆</th><th>合計</th></tr></thead><tbody>" +
+    rows.map((r) => `<tr><td colspan="5" class="sm"><b>${esc(r.strategy_name)}</b> <span class="mut">${r.tf.toUpperCase()}・有 TP2 的單，其中 ${r.tp1_hits} 筆到過 TP1</span></td></tr>` +
+      Object.entries(r.groups).map(([k, v]) => `<tr${k.includes("現行") ? ' style="font-weight:600"' : ""}><td>${esc(k)}</td><td>${v.n}</td><td>${pct(v.win_rate)}</td><td class="${cls(v.avg)}">${uR(v.avg)}</td><td class="${cls(v.total)}">${v.n ? uR(v.total) : "—"}</td></tr>`).join("")).join("") + "</tbody>";
 }
 
 
@@ -743,15 +753,15 @@ function renderStatic() {
   $("#rules").innerHTML = `
     <h3>策略（每個指標只負責一件事）</h3>
     <ul>
-      <li><b>Vegas 隧道回踩</b>：方向看 EMA144/169 隧道與 EMA576/676 的排列；位置是價格回踩隧道後收盤站回；止損依訊號 K 線長度用 1 或 2 倍 ATR（超過 2 ATR 不進場）；獲利達到 1 倍風險（例如風險 10 U 時賺 10 U）先出一半、止損移到進場價，其餘在 3 倍風險、保本或 60 根 K 線到期出場；同段趨勢最多 2 次。</li>
+      <li><b>Vegas 隧道回踩</b>：方向看 EMA144/169 隧道與 EMA576/676 的排列；位置是價格回踩隧道後收盤站回；止損依訊號 K 線長度用 1 或 2 倍 ATR（超過 2 ATR 不進場）；獲利達到 1 倍風險（例如風險 10 U 時賺 10 U）先出 70%、止損移到進場價，其餘 30% 在 3 倍風險、保本或 60 根 K 線到期出場；同段趨勢最多 2 次。</li>
       <li><b>MACD 柱背離</b>：零軸下柱子波谷一次比一次淺（每次至少縮小 20%）且價格創新低（頂背離相反），波谷後第 2 根縮短的柱子收盤確認；止損為確認 K 線極值外加 1 ATR；獲利達 1.1 倍風險時全部出場。</li>
       <li><b>Vegas＋量能出場</b>：進場同 Vegas；收盤跌破（做空為站上）隧道時，若成交量 ≥ 20 根均量 3 倍立即出場，否則給 6 根 K 線緩衝再出場。</li>
       <li><b>SuperTrend 趨勢</b>：ATR10×2.5 翻轉、翻轉 K 線本身同向、震盪指數 ≤ 61.8（不在盤整）才進場；止損為 SuperTrend 線，反向翻轉時收盤出場。</li>
-      <li><b>ADX＋隨機 RSI（1 小時，只做回測）</b>：4 小時 EMA200 定方向、ADX ≥ 50、隨機 RSI 從 20 以下金叉（做空相反）；獲利 1 倍風險出一半、2 倍風險出完。</li>
+      <li><b>ADX＋隨機 RSI（1 小時，只做回測）</b>：4 小時 EMA200 定方向、ADX ≥ 50、隨機 RSI 從 20 以下金叉（做空相反）；獲利 1 倍風險出 70%、2 倍風險出完。</li>
     </ul>
     <h3>你的六大交易模型（A～F，R009）</h3>
     <ul>
-      <li>共同規則：擺動點要等右邊 3 根 K 線收完才算數；「有效反應」＝碰到關鍵位（0.25 ATR 內）後收盤回到內側，且是收針（影線 ≥ 2 倍實體）、吞沒或假突破收回；止損在關鍵位或反應 K 線外側再加 0.2 ATR；風險超過 3 ATR 不做；最近的目標（前高／前低、下一個關鍵位、型態推算）獲利不到 1 倍風險就不進場；有兩個目標時 TP1 出一半、止損移到進場價。</li>
+      <li>共同規則：擺動點要等右邊 3 根 K 線收完才算數；「有效反應」＝碰到關鍵位（0.25 ATR 內）後收盤回到內側，且是收針（影線 ≥ 2 倍實體）、吞沒或假突破收回；止損在關鍵位或反應 K 線外側再加 0.2 ATR；風險超過 3 ATR 不做；最近的目標（前高／前低、下一個關鍵位、型態推算）獲利不到 1 倍風險就不進場；有兩個目標時 TP1 出 70%、止損移到進場價，其餘 30% 到 TP2（2026-12-10 起，原為一半）。</li>
       <li><b>A 日線支撐阻力</b>：日線擺動高低點當關鍵位，4 小時 K 線碰到並有效反應。</li>
       <li><b>B 趨勢線第三點</b>：最近兩個墊高的低點（或降低的高點）連線、之後收盤未破線，第三次碰線並有效反應。</li>
       <li><b>C 水平二測</b>：5～60 根前的擺動高／低點，中間至少回落 1 ATR，再次測試同一水平（0.3 ATR 內）並受阻或假突破收回。</li>

@@ -17,19 +17,22 @@ def test_full_exit_cost_by_hand():
 
 
 def test_half_then_target_cost_by_hand():
-    # 第 1 根到 110 出一半（+1 倍風險×0.5），第 2 根到 130 出另一半（+3 倍風險×0.5）→ 未扣成本 2.0
-    # 成本 = 100×0.07% + 0.5×110×0.07% + 0.5×130×0.07% + 100×0.01%×(8h/8h) = 0.164 → 0.0164
+    # 有 TP2 的單 TP1 出 70%（2026-12-10）：第 1 根到 110 出 70%（+1R×0.7），第 2 根到 130 出 30%（+3R×0.3）→ 未扣成本 1.6
+    # 成本 = 100×0.07% + 0.7×110×0.07% + 0.3×130×0.07% + 100×0.01%×(8h/8h) = 0.1612 → 0.01612
     bars = [c(0, 100, 111, 99, 109), c(TF, 109, 131, 108, 129)]
     o = grade("LONG", 100, 90, 110, None, 130, "half_tp1_be_tp3", 10, bars, TF, COSTS)
-    assert o.exit_reason == "TP" and abs(o.gross_r - 2.0) < 1e-12
-    assert abs(o.net_r - (2.0 - 0.0164)) < 1e-12
+    assert o.exit_reason == "TP" and abs(o.gross_r - 1.6) < 1e-12
+    assert abs(o.net_r - (1.6 - 0.01612)) < 1e-12
+    # 舊規則（50%）對照仍可算：0.5×1R + 0.5×3R = 2.0，成本 0.0164
+    o50 = grade("LONG", 100, 90, 110, None, 130, "half_tp1_be_tp3", 10, bars, TF, COSTS, tp1_frac=0.5)
+    assert abs(o50.gross_r - 2.0) < 1e-12 and abs(o50.net_r - (2.0 - 0.0164)) < 1e-12
 
 
 def test_half_then_breakeven_by_hand():
-    # 出一半後回到進場價 → 另一半 0；未扣成本 0.5
+    # TP1 出 70% 後回到進場價 → 其餘 30% 為 0；未扣成本 0.7
     bars = [c(0, 100, 111, 99, 109), c(TF, 109, 109, 99.5, 100)]
     o = grade("LONG", 100, 90, 110, None, 130, "half_tp1_be_tp3", 10, bars, TF, COSTS)
-    assert o.exit_reason == "BE" and abs(o.gross_r - 0.5) < 1e-12 and o.net_r < 0.5
+    assert o.exit_reason == "BE" and abs(o.gross_r - 0.7) < 1e-12 and o.net_r < 0.7
 
 
 def test_short_sign_by_hand():

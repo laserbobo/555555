@@ -47,14 +47,21 @@ def test_half_at_tp1_then_breakeven():
             c(TF, 110, 112, 99, 100)]  # 回到進場價 → 保本
     o = g("LONG", bars, plan="half_tp1_be_tp3", tp1=110.0, tp2=120.0, tp3=130.0, hold=60)
     assert o.exit_reason == "BE" and o.tp1_hit and o.best_tp == 1
-    assert abs(o.gross_r - 0.5) < 1e-9
+    assert abs(o.gross_r - 0.7) < 1e-9  # 有 TP2：TP1 出 70%
 
 
 def test_half_at_tp1_then_tp3():
     bars = [c(0, 100, 111, 99, 110), c(TF, 110, 125, 105, 124), c(2 * TF, 124, 131, 120, 130)]
     o = g("LONG", bars, plan="half_tp1_be_tp3", tp1=110.0, tp2=120.0, tp3=130.0, hold=60)
     assert o.exit_reason == "TP" and o.best_tp == 3
-    assert abs(o.gross_r - 2.0) < 1e-9  # 0.5×1R + 0.5×3R
+    assert abs(o.gross_r - 1.6) < 1e-9  # 0.7×1R + 0.3×3R（2026-12-10 起有 TP2 的單 TP1 出 70%）
+
+
+def test_trail_plan_still_half():
+    """沒有 TP2 的方案（Vegas、超級趨勢）仍是 TP1 出一半。"""
+    bars = [c(0, 100, 111, 99, 110), c(TF, 110, 112, 99, 100)]
+    o = g("LONG", bars, plan="half_tp1_trail", tp1=110.0, tp2=None, tp3=None, hold=60)
+    assert o.exit_reason == "BE" and abs(o.gross_r - 0.5) < 1e-9
 
 
 def test_costs_reduce_r():

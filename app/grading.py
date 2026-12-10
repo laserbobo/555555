@@ -11,6 +11,20 @@ from dataclasses import dataclass
 from app.config import CostModel
 from app.indicators import Candle
 
+# TP1 出場比例（使用者 2026-12-10：「有 TP2 的單，TP1 一律固定出 70%」，剩下 30% 保本後等 TP2）。
+# 只影響有 TP2 的方案 half_tp1_be_tp3；沒有 TP2 的 half_tp1_trail（Vegas、超級趨勢）仍出一半。
+TP1_FRAC_WITH_TP2 = 0.7
+TP1_FRAC_LEGACY = 0.5   # 舊規則（50%），回測對照用
+
+
+def tp1_fraction(exit_plan: str | None, tp1_frac: float | None = None) -> float:
+    """這個出場方案在 TP1 出幾成（全部出場的方案回傳 1.0）。tp1_frac 只覆寫有 TP2 的方案（回測對照用）。"""
+    if exit_plan in ("full_at_tp1", "full_at_tp2"):
+        return 1.0
+    if exit_plan == "half_tp1_be_tp3":
+        return TP1_FRAC_WITH_TP2 if tp1_frac is None else tp1_frac
+    return 0.5
+
 
 @dataclass
 class Outcome:
@@ -30,10 +44,12 @@ def grade(direction: str, entry: float, stop: float, tp1: float, tp2: float | No
           tp3: float | None, exit_plan: str, max_hold_bars: int,
           bars_after: list[Candle], tf_sec: int, costs: CostModel,
           exit_flags: list[bool] | None = None,
-          sub_bars: dict[int, list[Candle]] | None = None) -> Outcome:
+          sub_bars: dict[int, list[Candle]] | None = None,
+          tp1_frac: float | None = None) -> Outcome:
     """exit_flags：與 bars_after 對齊；某根為 True 且部位仍在時，於該根收盤出場（規則出場）。
     sub_bars：{K 線開盤時間: 該根內的小週期 K 線}；同一根同時碰到止損與 TP1 時，用小週期判斷誰先到，
-    小週期也分不出來（同一根小 K 線兩個都碰到）才算止損。"""
+    小週期也分不出來（同一根小 K 線兩個都碰到）才算止損。
+    tp1_frac：有 TP2 的方案在 TP1 出場的比例，預設 TP1_FRAC_WITH_TP2（70%）；回測傳 0.5 算舊規則對照。"""
     s = 1 if direction == "LONG" else -1
     risk = abs(entry - stop)
     o = Outcome()
@@ -88,8 +104,9 @@ def grade(direction: str, entry: float, stop: float, tp1: float, tp2: float | No
                     remaining = 0
                     o.exit_reason = "TP"
                 else:
-                    legs.append((0.5, tp1))
-                    remaining = 0.5
+                    f = tp1_fraction(exit_plan, tp1_frac)
+                    legs.append((f, tp1))
+                    remaining = 1.0 - f
                     cur_stop = entry
                     phase = 2
                     if not (exit_flags is not None and n - 1 < len(exit_flags) and exit_flags[n - 1]):
