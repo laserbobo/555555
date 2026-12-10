@@ -206,14 +206,19 @@ function sizeText(x) {
   const qty = posU() / x.entry;
   return `數量 ${num(qty)}・名目 ${posU().toLocaleString("en-US")} U・打到止損約虧 ${(posU() * risk / x.entry).toFixed(2)} U`;
 }
-function pctFrom(entry, p) { const v = (p / entry - 1) * 100; return (v > 0 ? "+" : "") + v.toFixed(Math.abs(v) < 10 ? 2 : 1) + "%"; }
+// 使用者 2026-12-10：括號內 % 一律用「盈虧方向」，不是價格漲跌。目標（TP）顯示 +、止損顯示 −，做多做空一致。
+// 只改顯示，價位本身與計算不變。x 需有 entry、direction。
+function pctFrom(x, p) {
+  const v = (p / x.entry - 1) * 100 * (x.direction === "SHORT" ? -1 : 1);
+  return (v > 0 ? "+" : v < 0 ? "-" : "") + Math.abs(v).toFixed(Math.abs(v) < 10 ? 2 : 1) + "%";
+}
 function targets(x) {  // 第二目標：模型放在 tp3、其他策略放在 tp2
   const t2 = x.tp2 || x.tp3;
   return [["TP1", x.tp1], ["TP2", t2]].filter(([, v]) => v);
 }
 function planText(x) {
-  return `進場 ${num(x.entry)}・SL ${num(x.stop)}（${pctFrom(x.entry, x.stop)}）・` +
-    targets(x).map(([k, v]) => `${k} ${num(v)}（${pctFrom(x.entry, v)}）`).join("・");
+  return `進場 ${num(x.entry)}・SL ${num(x.stop)}（${pctFrom(x, x.stop)}）・` +
+    targets(x).map(([k, v]) => `${k} ${num(v)}（${pctFrom(x, v)}）`).join("・");
 }
 function adopted(k) { return ((state.overview && state.overview.paper_strategies) || []).includes(k); }
 function evidenceTag(v, k) {
@@ -301,7 +306,7 @@ function renderRecent(rows) {
   t.innerHTML = "<thead><tr><th>時間</th><th>標的</th><th>方向</th><th>策略</th><th>SL／TP</th><th>結果</th><th>損益</th></tr></thead><tbody>" +
     (rows.length ? rows.map((s) => `<tr data-id="${s.id}"><td>${tw(s.bar_close_ts)}</td><td>${esc(marketName(s.market))}</td>
       <td class="${s.direction === "LONG" ? "pos" : "neg"}">${s.direction === "LONG" ? "多" : "空"}</td>
-      <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}${s.grade ? " " + gradeTag(s.grade, s) : ""} ${confTag(s)} ${paperTag(s)}</td><td class="sm">進場 ${num(s.entry)}<br><span class="neg">SL ${pctFrom(s.entry, s.stop)}</span>・${targets(s).map(([k, v]) => `<span class="pos">${k} ${pctFrom(s.entry, v)}</span>`).join("・")}</td><td>${resultTag(s)}</td>
+      <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}${s.grade ? " " + gradeTag(s.grade, s) : ""} ${confTag(s)} ${paperTag(s)}</td><td class="sm">進場 ${num(s.entry)}<br><span class="neg">SL ${pctFrom(s, s.stop)}</span>・${targets(s).map(([k, v]) => `<span class="pos">${k} ${pctFrom(s, v)}</span>`).join("・")}</td><td>${resultTag(s)}</td>
       <td class="${cls(s.net_r)}">${s.net_r === null ? "" : uR(s.net_r)}</td></tr>`).join("")
       : '<tr><td colspan="7" class="mut">尚無訊號</td></tr>') + "</tbody>";
   t.querySelectorAll("tbody tr[data-id]").forEach((tr) => tr.onclick = () => openSignal(tr.dataset.id));
@@ -341,8 +346,8 @@ async function openSignal(id) {
       <div>訊號時間</div><div>${tw(s.bar_close_ts, true)}（K 線收盤）</div>
       <div>發布時間</div><div>${s.mode === "backtest" ? "回測（未即時發布）" : tw(s.detected_at, true)}</div>
       <div>進場參考</div><div>${num(s.entry)}</div>
-      <div>SL 止損</div><div class="neg">${num(s.stop)}（${pctFrom(s.entry, s.stop)}）</div>
-      ${targets(s).map(([k, v]) => `<div>${k}</div><div class="pos">${num(v)}（${pctFrom(s.entry, v)}，報酬風險比 ${rr(Math.abs(v - s.entry) / Math.abs(s.entry - s.stop))}）</div>`).join("")}
+      <div>SL 止損</div><div class="neg">${num(s.stop)}（${pctFrom(s, s.stop)}）</div>
+      ${targets(s).map(([k, v]) => `<div>${k}</div><div class="pos">${num(v)}（${pctFrom(s, v)}，報酬風險比 ${rr(Math.abs(v - s.entry) / Math.abs(s.entry - s.stop))}）</div>`).join("")}
       ${s.params && s.params.wb && s.params.wb.score !== null && s.params.wb.score !== undefined ? `<div>評分（試算）</div><div>${s.params.wb.score} 分 <span class="sm mut">方向 ${s.params.wb.direction_score}・品質 ${s.params.wb.quality}${(s.params.wb.caps || []).length ? "・被壓：" + esc(s.params.wb.caps.join("、")) : ""}</span></div>` : ""}
       ${s.params && s.params.grade ? `<div>分級</div><div>${gradeTag(s.params.grade, { entry: s.entry, stop: s.stop, checks_n: (s.params.checks || []).length })} ${esc(s.params.trend || "")}；${esc(s.params.location || "")}</div>` : ""}
       <div>結果</div><div>${resultTag(s)} ${exitText}${s.exit_ts ? "・" + tw(s.exit_ts) : ""}${s.ambiguous ? "・同 K 線先後不明（算止損）" : ""}</div>
@@ -862,7 +867,7 @@ function renderChart() {
       let ly = Math.min(H - 14, Math.max(PT + 14, y));
       used.forEach((u) => { if (Math.abs(u - ly) < 26) ly = u + (ly >= u ? 26 : -26); });
       used.push(ly);
-      g += `<g><rect x="${W - PR - LW - 4}" y="${ly - 12}" width="${LW}" height="22" rx="4" fill="#0e141b" stroke="${col}"/><text x="${W - PR - LW + 2}" y="${ly + 4}" fill="${col}" font-size="${FS + 1}">${name} ${fmtP(v)}（${pctFrom(sel.entry, v)}）</text></g>`;
+      g += `<g><rect x="${W - PR - LW - 4}" y="${ly - 12}" width="${LW}" height="22" rx="4" fill="#0e141b" stroke="${col}"/><text x="${W - PR - LW + 2}" y="${ly + 4}" fill="${col}" font-size="${FS + 1}">${name} ${fmtP(v)}（${pctFrom(sel, v)}）</text></g>`;
     });
   }
   if (CV.hover !== null && CV.hover < n) {
