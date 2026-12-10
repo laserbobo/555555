@@ -29,7 +29,7 @@ from app.state import grade_signal
 from app.metrics import TAIPEI, as_ret, summarise
 from app.sources.base import TF_SECONDS, SourceError
 from app.store import Store
-from app.strategies import ALL_DETECTORS, BACKTEST_PLAN, EXIT_FLAGS, REVERSAL_FLAGS, REVERSAL_NAMES, STRATEGY_NAMES
+from app.strategies import MACD_PARAMS, ALL_DETECTORS, BACKTEST_PLAN, EXIT_FLAGS, REVERSAL_FLAGS, REVERSAL_NAMES, STRATEGY_NAMES
 
 # 約 2020 年起（2026 年底往回約 7 年）；上市較晚的幣自然較短
 HISTORY = {"1h": 61000, "4h": 15300, "1d": 2600}
@@ -167,6 +167,42 @@ def tp1_variants(s, o, candles, tf_sec, settings, ef, sub_bars, rev, strategy) -
             return None
         out[str(round(f * 100))] = v.net_r
     return out
+
+
+HOLD_COMPARE = {"macd_div": (30, 60, 90)}   # 最長持有根數對照（只回測，不影響即時；使用者 2026-12-10）
+
+
+def hold_trades(strategy: str, candles: list[Candle], tf: str, settings: Settings, sub_bars, sigs,
+                hold: int, one_at_a_time: bool) -> tuple[list[dict], int]:
+    """同一批訊號、只改最長持有根數重算（其餘規則與即時相同：止損 > 10% 不做、TP1 全出、到期以最後一根收盤平倉）。
+    one_at_a_time=True：同標的同策略一次只持有一筆（與主回測、即時相同），持有越久越多訊號被前一筆擋掉；
+    False：每個訊號都各自算（不管重疊），是「完全同一批訊號」的比較。回傳 (交易, 被前一筆擋掉的訊號數)。"""
+    import copy
+    tf_sec = TF_SECONDS[tf]
+    out: list[dict] = []
+    busy_until, blocked = 0, 0
+    for s in sigs:
+        if s.bar_index < WARMUP[tf] - 1:
+            continue
+        if s.entry and abs(s.entry - s.stop) / s.entry * 100 > STOP_CAP_PCT:
+            continue
+        bar_close = s.bar_ts + tf_sec
+        if one_at_a_time and bar_close < busy_until:
+            blocked += 1
+            continue
+        t = copy.copy(s)
+        t.max_hold_bars = hold
+        o = grade(t.direction, t.entry, t.stop, t.tp1, t.tp2, t.tp3, t.exit_plan, hold,
+                  candles[t.bar_index + 1:], tf_sec, settings.costs, sub_bars=sub_bars)
+        if o.status != "CLOSED":
+            if one_at_a_time:
+                break
+            continue
+        busy_until = o.exit_ts or bar_close
+        out.append({"bar_close_ts": bar_close, "net_r": o.net_r, "exit_reason": o.exit_reason,
+                    "risk_pct": round(abs(t.entry - t.stop) / t.entry * 100, 4) if t.entry else None,
+                    "hold_h": round(((o.exit_ts or bar_close) - bar_close) / 3600, 1)})
+    return out, blocked
 
 
 def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
@@ -393,6 +429,12 @@ def market_rows(m, hist: dict, settings: Settings, btc_close: dict | None = None
         rows.append(row)
         pooled[(strategy, tf)] = [{**t, "oos": t["bar_close_ts"] >= cut, "market": m.key,
                                    "strategy": strategy, "tf": tf} for t in trades]
+        if tf == "4h" and strategy in HOLD_COMPARE:
+            for hold in HOLD_COMPARE[strategy]:
+                for mode in ("one", "all"):
+                    ht, blocked = hold_trades(strategy, candles, tf, settings, sub, sigs, hold, mode == "one")
+                    pooled[("hold", strategy, mode, hold)] = [{**t, "market": m.key} for t in ht] + \
+                        [{"blocked": blocked, "market": m.key}]
     pooled.update(variants)  # 鍵 (策略, 週期, 方案)：止損方案對照用，不進主結果
     return rows, pooled
 
@@ -596,7 +638,33 @@ def tp1_compare(pooled: dict) -> list[dict]:
     return out
 
 
+def hold_compare(holds: dict) -> list[dict]:
+    """最長持有根數對照：每個策略、兩種口徑（同標的一次一筆／全部訊號各自算）× 每個持有根數：
+    筆數、勝率、平均、合計（占倉位報酬率，網頁乘倉位）、到期平倉筆數、被前一筆擋掉的訊號數、平均持有小時。"""
+    out = []
+    for strategy, lens in HOLD_COMPARE.items():
+        modes = {}
+        for mode in ("one", "all"):
+            rows = []
+            for hold in lens:
+                items = holds.get(("hold", strategy, mode, hold), [])
+                ts = [t for t in items if "net_r" in t]
+                g = _grp(ts)
+                g.update({"hold": hold, "days": round(hold * 4 / 24, 1),
+                          "timeout": sum(1 for t in ts if t["exit_reason"] == "TIMEOUT"),
+                          "blocked": sum(t["blocked"] for t in items if "blocked" in t),
+                          "avg_hold_h": round(sum(t["hold_h"] for t in ts) / len(ts), 1) if ts else None})
+                rows.append(g)
+            modes[mode] = rows
+        if any(r["n"] for r in modes["one"]):
+            out.append({"strategy": strategy, "strategy_name": STRATEGY_NAMES[strategy], "tf": "4h",
+                        "live_hold": MACD_PARAMS["max_hold_bars"] if strategy == "macd_div" else None, "modes": modes})
+    return out
+
+
 def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
+    holds = {k: v for k, v in pooled.items() if len(k) == 4 and k[0] == "hold"}
+    pooled = {k: v for k, v in pooled.items() if not (len(k) == 4 and k[0] == "hold")}
     variants = {k: v for k, v in pooled.items() if len(k) == 3}
     pooled = {k: v for k, v in pooled.items() if len(k) == 2}
     stops = stop_compare({**pooled, **variants}) if variants else []
@@ -634,6 +702,7 @@ def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
             "stop_compare": stops,
             "score_compare": score_compare(pooled),
             "tp1_compare": tp1_compare(pooled),
+            "hold_compare": hold_compare(holds),
             "trades": [_slim(t) for ts in pooled.values() for t in ts]}
 
 

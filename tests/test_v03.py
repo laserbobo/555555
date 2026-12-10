@@ -115,6 +115,15 @@ def test_run_all_demo_report_structure():
         ns = {v["n"] for v in r["groups"].values()}
         assert len(ns) == 1 and ns.pop() > 0
         assert sum("現行" in k for k in r["groups"]) == 1
+    # 最長持有對照：30 根「一次一筆」＝主回測的 MACD；「全部各自算」各長度筆數相同
+    hc = {r["strategy"]: r for r in rep["hold_compare"]}
+    if "macd_div" in hc:
+        m = hc["macd_div"]
+        main = [s for s in rep["summary"] if s["strategy"] == "macd_div" and s["tf"] == "4h"][0]
+        n_main = main["in_sample"]["closed"] + main["out_of_sample"]["closed"]
+        assert [v["hold"] for v in m["modes"]["one"]] == [30, 60, 90]
+        assert m["modes"]["one"][0]["n"] == n_main
+        assert len({v["n"] for v in m["modes"]["all"]}) <= 2
 
 
 # ---------------------------------------------------------------- watchlist

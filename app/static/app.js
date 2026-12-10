@@ -540,6 +540,18 @@ function renderValidation(rep, all, curve) {
   renderEquity(cs.equity || [], "#bt-equity");
   renderScoreCompare(rep.score_compare);
   renderTp1Compare(rep.tp1_compare);
+  renderHoldCompare(rep.hold_compare);
+}
+
+function renderHoldCompare(rows) {
+  const t = $("#holdcmp");
+  $("#hold-hint").textContent = "只做回測對照，不影響上線規則。同一批訊號（止損 > 10% 的不算）、全部市場合計、每筆倉位 " + posU() + " U、已扣成本（含資金費率，持有越久越多）；只改「最長持有幾根 4H」，到期以最後一根收盤價平倉，TP1 一樣全部出場。「同標的一次一筆」＝與上線相同：前一筆還沒出場，同市場的新訊號不做，所以持有越久，被擋掉的訊號越多、筆數越少；「全部訊號各自算」＝不管重疊、每個訊號都算，才是完全同一批訊號的比較。";
+  if (!rows || !rows.length) { t.innerHTML = '<tbody><tr><td class="mut">這次回測沒有持有時間對照（請再按一次「執行回測」）。</td></tr></tbody>'; return; }
+  const mn = { one: "同標的一次一筆（與上線相同）", all: "全部訊號各自算（不管重疊）" };
+  t.innerHTML = "<thead><tr><th>最長持有</th><th>筆數</th><th>勝率</th><th>平均每筆</th><th>合計</th><th>到期平倉</th><th>被擋掉</th><th>平均持有</th></tr></thead><tbody>" +
+    rows.map((r) => `<tr><td colspan="8" class="sm"><b>${esc(r.strategy_name)}</b> <span class="mut">${r.tf.toUpperCase()}</span></td></tr>` +
+      ["one", "all"].map((m) => `<tr><td colspan="8" class="sm mut">${mn[m]}</td></tr>` +
+        r.modes[m].map((v) => `<tr${v.hold === r.live_hold ? ' style="font-weight:600"' : ""}><td>${v.hold} 根（約 ${v.days} 天）${v.hold === r.live_hold ? "（現行）" : ""}</td><td>${v.n}</td><td>${pct(v.win_rate)}</td><td class="${cls(v.avg)}">${uR(v.avg)}</td><td class="${cls(v.total)}">${v.n ? uR(v.total) : "—"}</td><td>${v.timeout}</td><td>${m === "one" ? v.blocked : "—"}</td><td>${v.avg_hold_h === null ? "—" : (v.avg_hold_h / 24).toFixed(1) + " 天"}</td></tr>`).join("")).join("")).join("") + "</tbody>";
 }
 
 function renderTp1Compare(rows) {
