@@ -1,0 +1,72 @@
+"""v0.4.45：持倉中訊號的即時浮動損益（與結算規則一致：分批出場、手續費、滑價、資金費率）。"""
+from app.config import CostModel
+from app.metrics import float_pnl
+
+C = CostModel(fee_rate=0.0005, slippage_rate=0.0002, funding_rate_8h=0.0001)
+ZERO = CostModel(fee_rate=0, slippage_rate=0, funding_rate_8h=0)
+T0 = 1_780_000_000
+
+
+def sig(**kw):
+    base = {"direction": "LONG", "entry": 100.0, "stop": 95.0, "tp1": 110.0, "tp1_hit": False,
+            "exit_plan": "half_tp1_be_tp3", "bar_close_ts": T0}
+    base.update(kw)
+    return base
+
+
+def test_long_and_short_sign():
+    assert abs(float_pnl(sig(), 102.0, T0, ZERO)["float_r"] - 0.02) < 1e-9
+    assert abs(float_pnl(sig(), 97.0, T0, ZERO)["float_r"] + 0.03) < 1e-9
+    s = sig(direction="SHORT", stop=105.0, tp1=90.0)
+    assert abs(float_pnl(s, 97.0, T0, ZERO)["float_r"] - 0.03) < 1e-9   # 做空價格跌＝賺
+    assert abs(float_pnl(s, 101.0, T0, ZERO)["float_r"] + 0.01) < 1e-9
+
+
+def test_costs_match_settlement_formula():
+    f = float_pnl(sig(), 102.0, T0 + 16 * 3600, C)   # 持有 16 小時＝2 次資金費率
+    side = 0.0007
+    expect_cost = (100 * side + 102 * side + 100 * 0.0001 * 2) / 100
+    assert abs(f["float_cost"] - expect_cost) < 1e-9
+    assert abs(f["float_r"] - (0.02 - expect_cost)) < 1e-9
+    assert f["realized"] is None
+    # 現價＝進場價：浮動是負的（成本）
+    assert float_pnl(sig(), 100.0, T0, C)["float_r"] < 0
+
+
+def test_tp1_half_realized_plus_half_floating():
+    f = float_pnl(sig(tp1_hit=True), 104.0, T0, ZERO)
+    assert abs(f["float_r"] - (0.5 * 0.10 + 0.5 * 0.04)) < 1e-9
+    assert abs(f["realized"] - 0.05) < 1e-9
+    # 全部在 TP 出場的方案不會有「已出一半」
+    f2 = float_pnl(sig(tp1_hit=True, exit_plan="full_at_tp2"), 104.0, T0, ZERO)
+    assert abs(f2["float_r"] - 0.04) < 1e-9 and f2["realized"] is None
+
+
+def test_no_price():
+    assert float_pnl(sig(), None, T0, C) is None
+
+
+def test_api_open_returns_live_float(tmp_path):
+    import time
+    from fastapi.testclient import TestClient
+    from app.api import create_app
+    from app.config import Settings
+    from app.store import Store
+    s = Settings(data_dir=str(tmp_path), demo_mode=True, sources=("demo",))
+    app = create_app(s, start_scheduler=False)
+    store: Store = app.state.store
+    now = int(time.time())
+    store.set_market_status("BTC", {"source": "demo", "ticker": {"price": 50000.0}, "checked_at": now}, now)
+    for i, (paper, d) in enumerate(((True, "LONG"), (False, "SHORT"))):
+        store.insert_signal({"uid": f"t{i}", "market": "BTC", "strategy": "supertrend", "strategy_version": "x",
+                             "direction": d, "tf": "4h", "source": "demo", "bar_ts": now - 14400 * (i + 1),
+                             "bar_close_ts": now - 3600, "detected_at": now + 10, "mode": "live",
+                             "entry": 49000.0, "stop": 48000.0 if d == "LONG" else 50000.0, "tp1": 51000.0, "tp2": None,
+                             "tp3": None, "exit_plan": "half_tp1_be_tp3", "max_hold_bars": 30, "reasons": [],
+                             "params": {"paper": paper}, "costs": {}})
+    with TestClient(app) as cl:
+        d = cl.get("/api/open").json()
+    assert len(d["positions"]) == 1                     # 只有模擬單進持倉表
+    assert len(d["floats"]) == 2                        # 最近訊號表：所有進行中訊號都有浮動值
+    p = d["positions"][0]
+    assert p["price"] and p["float_r"] is not None and p["float_cost"] > 0

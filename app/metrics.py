@@ -70,3 +70,31 @@ def as_ret(row: dict) -> dict:
         if out.get(k) is not None:
             out[k] = out[k] * f
     return out
+
+
+# ---- 持倉中的即時浮動損益（v0.4.45）----
+def float_pnl(sg: dict, price: float | None, now: float, costs) -> dict | None:
+    """進行中訊號用「現價」假設平倉，算浮動損益（占倉位的報酬率，小數；網頁再乘每筆倉位 U）。
+
+    與結算規則（app/grading.py）一致：
+    - 已在 TP1 出一半（分批出場的方案）：一半按 TP1 價已實現，另一半按現價浮動，兩者合併。
+    - 成本：進場一次、每段出場各一次（手續費＋滑價），持有期間每 8 小時一次資金費率（從訊號 K 線收盤起算）。
+    """
+    entry = sg.get("entry")
+    if not price or not entry:
+        return None
+    s = 1 if sg["direction"] == "LONG" else -1
+    partial = bool(sg.get("tp1_hit")) and sg.get("tp1") and \
+        sg.get("exit_plan") not in ("full_at_tp1", "full_at_tp2")
+    legs = [(0.5, sg["tp1"]), (0.5, price)] if partial else [(1.0, price)]
+    side = costs.fee_rate + costs.slippage_rate
+    hours = max(0.0, now - (sg.get("bar_close_ts") or now)) / 3600
+    gross = sum(w * s * (px - entry) for w, px in legs) / entry
+    cost = (entry * side + sum(w * px * side for w, px in legs)
+            + entry * costs.funding_rate_8h * hours / 8) / entry
+    out = {"float_r": round(gross - cost, 6), "float_gross": round(gross, 6),
+           "float_cost": round(cost, 6), "realized": None}
+    if partial:
+        # 已實現的那一半：TP1 價差，扣掉一半進場成本與那一段的出場成本
+        out["realized"] = round(0.5 * (s * (sg["tp1"] - entry) - (entry + sg["tp1"]) * side) / entry, 6)
+    return out

@@ -1,5 +1,5 @@
 "use strict";
-const state = { market: "", mode: "live", strategy: "", overview: null, bt: null };
+const state = { market: "", mode: "live", strategy: "", overview: null, bt: null, floats: {}, recent: null };
 const $ = (s) => document.querySelector(s);
 const TZ = "Asia/Taipei";
 
@@ -233,14 +233,28 @@ function gradeTag(g, x) {
   return `<span class="tag ${NOTIFY_GRADES.has(g) ? "tp2" : "be"}" title="四道門等級（只當參考標籤）">四道門 ${GRADE_WORD[g] || g}</span>`;
 }
 
+// 浮動損益：U 金額＋占倉位百分比（賺 +、虧 -，已扣手續費、滑價、資金費率）
+function fpct(x) { return x === null || x === undefined ? "—" : (x > 0 ? "+" : "") + (x * 100).toFixed(2) + "%"; }
+function floatCell(f, compact) {
+  if (!f || f.float_r === null || f.float_r === undefined) return '<span class="mut">等待報價</span>';
+  const tip = `毛損益 ${money(f.float_gross)}，成本 -${(f.float_cost * posU()).toFixed(2)} U（手續費＋滑價＋資金費率）${f.price_ts ? "，價格時間 " + tw(f.price_ts) : ""}`;
+  return `<span class="${cls(f.float_r)}" title="${esc(tip)}">${money(f.float_r)}</span> <span class="tag open">浮動</span>` +
+    `<div class="sm"><span class="${cls(f.float_r)}">${fpct(f.float_r)}</span>${f.realized !== null && f.realized !== undefined ? `・含 TP1 已實現 <span class="${cls(f.realized)}">${money(f.realized)}</span>` : ""}${compact ? "" : "・已扣成本"}</div>`;
+}
 function renderOpen(rows) {
   const list = rows.filter((x) => !state.market || state.market === "RADAR" ? true : x.market === state.market);
-  $("#open").innerHTML = "<thead><tr><th>開單</th><th>標的／策略</th><th>計畫（進場・止損・目標）</th><th>現價</th><th>浮動損益</th></tr></thead><tbody>" +
+  $("#open").innerHTML = "<thead><tr><th>開單</th><th>標的／策略</th><th>計畫（進場・止損・目標）</th><th>現價</th><th>浮動損益（U／%）</th></tr></thead><tbody>" +
     (list.length ? list.map((x) => `<tr data-id="${x.id}"><td>${tw(x.detected_at)}</td>
-      <td><span class="${x.direction === "LONG" ? "pos" : "neg"}">${x.direction === "LONG" ? "多" : "空"}</span> ${esc(x.market_name)}<div class="sm">${esc(x.strategy_name)} ${gradeTag(x.grade, x)}${x.trial ? ' <span class="tag to">試驗組</span>' : ""}${x.tp1_hit ? ' <span class="tag tp1">TP1 已出一半</span>' : ""}</div></td>
-      <td class="sm">${planText(x)}</td><td>${num(x.price)}</td><td class="${cls(x.float_r)}">${x.float_r === null ? "—" : uR(x.float_r)}</td></tr>`).join("")
+      <td><span class="${x.direction === "LONG" ? "pos" : "neg"}">${x.direction === "LONG" ? "多" : "空"}</span> ${esc(x.market_name)}<div class="sm">${esc(x.strategy_name)} ${gradeTag(x.grade, x)}${x.trial ? ' <span class="tag to">試驗組</span>' : ""}${x.realized !== null && x.realized !== undefined ? ' <span class="tag tp1">TP1 已出一半</span>' : ""}</div></td>
+      <td class="sm">${planText(x)}</td><td>${num(x.price)}${x.price_ts ? `<div class="sm">${tw(x.price_ts).slice(-5)}</div>` : ""}</td><td>${floatCell(x)}</td></tr>`).join("")
       : '<tr><td colspan="5" class="mut">目前沒有持倉中的模擬單（符合模擬單規則的即時訊號才會自動開單）</td></tr>') + "</tbody>";
   $("#open").querySelectorAll("tr[data-id]").forEach((tr) => { tr.style.cursor = "pointer"; tr.onclick = () => openSignal(tr.dataset.id); });
+}
+async function refreshOpen() {
+  const d = await getJSON("/api/open");
+  state.floats = d.floats || {};
+  renderOpen(d.positions);
+  if (state.recent) renderRecent(state.recent);
 }
 
 function confTag(x) {
@@ -302,12 +316,13 @@ function renderEquity(pts, sel = "#equity") {
 
 
 function renderRecent(rows) {
+  state.recent = rows;
   const t = $("#recent");
   t.innerHTML = "<thead><tr><th>時間</th><th>標的</th><th>方向</th><th>策略</th><th>SL／TP</th><th>結果</th><th>損益</th></tr></thead><tbody>" +
     (rows.length ? rows.map((s) => `<tr data-id="${s.id}"><td>${tw(s.bar_close_ts)}</td><td>${esc(marketName(s.market))}</td>
       <td class="${s.direction === "LONG" ? "pos" : "neg"}">${s.direction === "LONG" ? "多" : "空"}</td>
       <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}${s.grade ? " " + gradeTag(s.grade, s) : ""} ${confTag(s)} ${paperTag(s)}</td><td class="sm">進場 ${num(s.entry)}<br><span class="neg">SL ${pctFrom(s, s.stop)}</span>・${targets(s).map(([k, v]) => `<span class="pos">${k} ${pctFrom(s, v)}</span>`).join("・")}</td><td>${resultTag(s)}</td>
-      <td class="${cls(s.net_r)}">${s.net_r === null ? "" : uR(s.net_r)}</td></tr>`).join("")
+      <td class="${cls(s.net_r)}">${s.status === "OPEN" && state.floats[s.id] ? floatCell(state.floats[s.id], true) : s.net_r === null ? "" : uR(s.net_r)}</td></tr>`).join("")
       : '<tr><td colspan="7" class="mut">尚無訊號</td></tr>') + "</tbody>";
   t.querySelectorAll("tbody tr[data-id]").forEach((tr) => tr.onclick = () => openSignal(tr.dataset.id));
 }
@@ -746,7 +761,7 @@ async function refresh() {
     getJSON("/api/flows" + (state.market ? "?market=" + state.market : "")).then((d) => renderFlows(d.flows)).catch(() => {});
     if (radarMode) { getJSON("/api/radar").then(renderRadar).catch(() => {}); return; }
     renderStrip(); renderStrategySeg(); renderStates();
-    getJSON("/api/open").then((d) => renderOpen(d.positions)).catch(() => {});
+    refreshOpen().catch(() => {});
     loadBacktest().catch(() => {});
     getJSON("/api/backtest/runs").then((d) => renderRuns(d.runs)).catch(() => {});
     const q = new URLSearchParams({ mode: "live" });
@@ -760,6 +775,7 @@ async function refresh() {
 
 pollBt().then(() => refresh()).then(() => { const m = location.hash.match(/^#signal-(\d+)$/); if (m) openSignal(m[1]); const cm = location.hash.match(/^#chart-(.+)$/); if (cm) openChart(decodeURIComponent(cm[1])); pollFeed(); });
 setInterval(refresh, 60000);
+setInterval(() => { if (!document.hidden) refreshOpen().catch(() => {}); }, 15000);  // 持倉浮動損益 15 秒更新一次
 setInterval(pollFeed, 60000);
 
 // ---------------------------------------------------------------- 幣種圖表頁

@@ -47,6 +47,11 @@ class BinanceSource:
             await asyncio.sleep(0.25)  # 長歷史分頁下載：放慢一點，避免超過交易所頻率限制
         return normalise(out)
 
+    async def fetch_price(self, symbol: str) -> float:
+        """只要最新成交價（持倉浮動損益用，比 fetch_ticker 少兩次請求）。"""
+        t = await get_json(self.client, f"{BASE}/fapi/v1/ticker/price", {"symbol": symbol})
+        return float(t["price"])
+
     async def fetch_ticker(self, symbol: str) -> dict[str, Any]:
         t = await get_json(self.client, f"{BASE}/fapi/v1/ticker/24hr", {"symbol": symbol})
         price = float(t["lastPrice"])
