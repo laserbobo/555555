@@ -103,12 +103,15 @@
       <h3 class="h3">評分與 1H 確認對照 <small class="mut">（衛寶加密版；粗體＝目前上線規則）</small></h3>
       <p class="hint" id="sc-hint"></p>
       <div class="panel"><table class="tbl" id="scorecmp"></table></div>
+      <!-- 已定案的一次性對照表：預設隱藏，改 app.js 的 SHOW_DONE_COMPARES 可再打開 -->
+      <div id="done-compares" hidden>
       <h3 class="h3">TP1 出場比例對照 <small class="mut">（各策略 0%／50%／70%／100%；粗體＝目前上線規則）</small></h3>
       <p class="hint" id="tp1-hint"></p>
       <div class="panel"><table class="tbl" id="tp1cmp"></table></div>
       <h3 class="h3">最長持有時間對照 <small class="mut">（MACD 柱背離 30／60／90 根 4H；粗體＝目前上線規則）</small></h3>
       <p class="hint" id="hold-hint"></p>
       <div class="panel"><table class="tbl" id="holdcmp"></table></div>
+      </div>
     </div>
     <h3 class="h3">歷次回測 <small class="mut">（每次按「執行回測」都留一筆；舊規則的結果只留在這裡）</small></h3>
     <div class="panel"><table class="tbl" id="runs"></table></div>

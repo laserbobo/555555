@@ -539,9 +539,12 @@ function renderValidation(rep, all, curve) {
   const cs = curve ? curve.summary : { equity: [], monthly: [] };
   renderEquity(cs.equity || [], "#bt-equity");
   renderScoreCompare(rep.score_compare);
-  renderTp1Compare(rep.tp1_compare);
-  renderHoldCompare(rep.hold_compare);
+  // 已定案的一次性對照（TP1 出場比例 v0.4.49、MACD 最長持有 v0.4.50）：預設不顯示，回測仍照算
+  $("#done-compares").hidden = !SHOW_DONE_COMPARES;
+  if (SHOW_DONE_COMPARES) { renderTp1Compare(rep.tp1_compare); renderHoldCompare(rep.hold_compare); }
 }
+
+const SHOW_DONE_COMPARES = false;
 
 function renderHoldCompare(rows) {
   const t = $("#holdcmp");
