@@ -130,7 +130,7 @@ function renderRunBox() {
     else if (b.status === "error") st = `<b class="neg">上次執行失敗：</b>${esc(b.error || "")}（結果已丟棄${lr ? "，下面仍是上一次完成的結果" : ""}）`;
     else if (b.status === "cancelled") st = `<b class="warn">已中止</b>，這次的半途結果已丟棄，不會用於驗證。${lr ? "下面仍是上一次完成的結果：" + tw(lr.finished_at, true) + "（" + esc(lr.run_id) + "）" : ""}`;
     else if (lr) st = `目前顯示：執行編號 <b>${esc(lr.run_id)}</b>・完成於 ${tw(lr.finished_at, true)}・${esc(lr.trigger)}・規則版本 ${esc(lr.code_version || "")}（5 段滾動檢驗）`;
-    else st = b.stale_report ? "驗證規則已更新，舊規則的結果只保留在下方「歷次回測」，不當作目前的驗證。請按「執行回測」用新規則跑一次。" : "還沒執行過回測。";
+    else st = b.stale_report ? "驗證規則已更新，舊規則的結果不當作目前的驗證。請按「執行回測」用新規則跑一次。" : "還沒執行過回測。";
     let info = "";
     if (lr) {
       const srcs = [...new Set(lr.data.map((d) => d.source).filter(Boolean))].join("、");
@@ -538,13 +538,14 @@ function renderValidation(rep, all, curve) {
   $("#bt-curve-note").textContent = `（${state.btStrategy ? names[state.btStrategy] : "全部策略合計"}・${mname}・已扣成本）`;
   const cs = curve ? curve.summary : { equity: [], monthly: [] };
   renderEquity(cs.equity || [], "#bt-equity");
-  renderScoreCompare(rep.score_compare);
-  // 已定案的一次性對照（TP1 出場比例 v0.4.49、MACD 最長持有 v0.4.50）：預設不顯示，回測仍照算
+  // 已定案的一次性對照（評分與 1H 確認 v0.4.39、TP1 出場比例 v0.4.49、MACD 最長持有 v0.4.50）：預設不顯示，回測仍照算
   $("#done-compares").hidden = !SHOW_DONE_COMPARES;
-  if (SHOW_DONE_COMPARES) { renderTp1Compare(rep.tp1_compare); renderHoldCompare(rep.hold_compare); }
+  if (SHOW_DONE_COMPARES) { renderScoreCompare(rep.score_compare); renderTp1Compare(rep.tp1_compare); renderHoldCompare(rep.hold_compare); }
 }
 
+// 2026-12-10 使用者：已定案的對照表與歷次回測記錄不要顯示（回測照算、資料照存）
 const SHOW_DONE_COMPARES = false;
+const SHOW_RUN_HISTORY = false;
 
 function renderHoldCompare(rows) {
   const t = $("#holdcmp");
@@ -819,7 +820,8 @@ async function refresh() {
     renderStrip(); renderStrategySeg(); renderStates();
     refreshOpen().catch(() => {});
     loadBacktest().catch(() => {});
-    getJSON("/api/backtest/runs").then((d) => renderRuns(d.runs)).catch(() => {});
+    $("#run-history").hidden = !SHOW_RUN_HISTORY;
+    if (SHOW_RUN_HISTORY) getJSON("/api/backtest/runs").then((d) => renderRuns(d.runs)).catch(() => {});
     const q = new URLSearchParams({ mode: "live" });
     if (state.market) q.set("market", state.market);
     if (state.strategy) q.set("strategy", state.strategy);
