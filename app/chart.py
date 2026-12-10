@@ -111,7 +111,8 @@ def chart_payload(tf: str, c4: list[Candle], c1: list[Candle], sigs: list[dict],
                "tp2": _second_target(s), "status": s["status"], "exit_reason": s.get("exit_reason"),
                "tp1_hit": s.get("tp1_hit"), "best_tp": s.get("best_tp"), "net_r": x.get("net_r"),
                "bar_close_ts": s["bar_close_ts"], "exit_ts": s.get("exit_ts"), "paper": bool(p.get("paper")),
-               "grade": p.get("grade"), "tf": s.get("tf"), "mode": s.get("mode")}
+               "grade": p.get("grade"), "tf": s.get("tf"), "mode": s.get("mode"),
+               "exit_plan": s.get("exit_plan"), "max_hold_bars": s.get("max_hold_bars")}
         row["i"] = at(s["bar_close_ts"])
         row["exit_i"] = at(s.get("exit_ts"))
         if s["status"] == "OPEN" and s.get("mode") != "backtest":

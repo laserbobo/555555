@@ -388,6 +388,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                           "radar_paper": bool((sg.get("params") or {}).get("radar_paper")),
                           "score": (sg.get("params") or {}).get("score"),
                           "tp2": sg["tp2"], "tp3": sg["tp3"],
+                          "exit_plan": sg["exit_plan"], "max_hold_bars": sg["max_hold_bars"],
                           "location": (sg.get("params") or {}).get("location"),
                           "entry": sg["entry"], "stop": sg["stop"], "tp1": sg["tp1"],
                           "status": sg["status"], "net_r": as_ret(sg)["net_r"]})
@@ -650,7 +651,7 @@ def _one_time_cleanup(store: Store) -> None:
 
 def _brief(s: dict) -> dict:
     keys = ("id", "market", "strategy", "direction", "mode", "bar_close_ts", "entry", "stop",
-            "tp1", "tp2", "tp3", "tf", "status", "tp1_hit", "best_tp", "exit_reason", "net_r", "ambiguous", "source")
+            "tp1", "tp2", "tp3", "exit_plan", "max_hold_bars", "tf", "status", "tp1_hit", "best_tp", "exit_reason", "net_r", "ambiguous", "source")
     out = {k: s[k] for k in keys}
     out["poor_location"] = (s.get("params") or {}).get("location_ok") is False
     p = s.get("params") or {}

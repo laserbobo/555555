@@ -212,13 +212,42 @@ function pctFrom(x, p) {
   const v = (p / x.entry - 1) * 100 * (x.direction === "SHORT" ? -1 : 1);
   return (v > 0 ? "+" : v < 0 ? "-" : "") + Math.abs(v).toFixed(Math.abs(v) < 10 ? 2 : 1) + "%";
 }
-function targets(x) {  // 第二目標：模型放在 tp3、其他策略放在 tp2
+function targets(x) {  // 第二目標：模型、MACD 類放在 tp3，其他策略放在 tp2；兩個都有（舊 Vegas）就三個都列
+  if (x.tp2 && x.tp3) return [["TP1", x.tp1], ["TP2", x.tp2], ["TP3", x.tp3]].filter(([, v]) => v);
   const t2 = x.tp2 || x.tp3;
   return [["TP1", x.tp1], ["TP2", t2]].filter(([, v]) => v);
 }
+// 使用者 2026-12-10：每個顯示計畫價位的地方都要看得出 TP1 之後怎麼出場。
+// 有 TP2 → 照列價位；沒有 TP2 的策略不編造價位，改寫出實際出場規則（與 app/grading.py 一致）。
+function holdText(x) {
+  const h = { "1h": 1, "4h": 4, "1d": 24 }[x.tf || "4h"];
+  if (!x.max_hold_bars || !h) return "";
+  const hrs = x.max_hold_bars * h;
+  return hrs >= 24 ? `最多持有 ${+(hrs / 24).toFixed(1)} 天` : `最多持有 ${hrs} 小時`;
+}
+function trailRule(x) {
+  const L = x.direction !== "SHORT";
+  if (x.strategy === "vegas_vol") return L ? "收盤跌破 Vegas 隧道下緣（爆量 3 倍當根出，否則 6 根 K 線內收不回隧道上方就出）" : "收盤站上 Vegas 隧道上緣（爆量 3 倍當根出，否則 6 根 K 線內跌不回隧道下方就出）";
+  if (x.strategy === "supertrend") return L ? "超級趨勢翻空的那根收盤" : "超級趨勢翻多的那根收盤";
+  return "出場條件觸發的那根收盤";
+}
+function exitRule(x, short) {
+  const p = x.exit_plan, hold = holdText(x);
+  if (!p) return "";
+  if (p === "half_tp1_trail") {
+    if (short) return `無 TP2・其餘${x.strategy === "vegas_vol" ? "破隧道" : x.strategy === "supertrend" ? "超級趨勢翻向" : "規則"}出場`;
+    return `沒有 TP2：TP1 出一半、止損移到進場價，其餘在${trailRule(x)}出場（還沒到 TP1 就觸發則全部出場）${hold ? "，" + hold : ""}`;
+  }
+  if (p === "full_at_tp1") return short ? "無 TP2・TP1 全部出場" : `沒有 TP2：到 TP1 全部出場${hold ? "，" + hold + "（到期按收盤出場）" : ""}`;
+  const last = targets(x).slice(-1)[0];
+  if (p === "half_tp1_be_tp3") return short ? "" : `TP1 出一半、止損移到進場價，其餘到 ${last ? last[0] : "最後目標"}${hold ? "，" + hold : ""}`;
+  if (p === "full_at_tp2") return short ? "" : `TP1 只提示，到 TP2 全部出場${hold ? "，" + hold : ""}`;
+  return "";
+}
 function planText(x) {
+  const r = exitRule(x);
   return `進場 ${num(x.entry)}・SL ${num(x.stop)}（${pctFrom(x, x.stop)}）・` +
-    targets(x).map(([k, v]) => `${k} ${num(v)}（${pctFrom(x, v)}）`).join("・");
+    targets(x).map(([k, v]) => `${k} ${num(v)}（${pctFrom(x, v)}）`).join("・") + (r ? `・${r}` : "");
 }
 function adopted(k) { return ((state.overview && state.overview.paper_strategies) || []).includes(k); }
 function evidenceTag(v, k) {
@@ -321,7 +350,7 @@ function renderRecent(rows) {
   t.innerHTML = "<thead><tr><th>時間</th><th>標的</th><th>方向</th><th>策略</th><th>SL／TP</th><th>結果</th><th>損益</th></tr></thead><tbody>" +
     (rows.length ? rows.map((s) => `<tr data-id="${s.id}"><td>${tw(s.bar_close_ts)}</td><td>${esc(marketName(s.market))}</td>
       <td class="${s.direction === "LONG" ? "pos" : "neg"}">${s.direction === "LONG" ? "多" : "空"}</td>
-      <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}${s.grade ? " " + gradeTag(s.grade, s) : ""} ${confTag(s)} ${paperTag(s)}</td><td class="sm">進場 ${num(s.entry)}<br><span class="neg">SL ${pctFrom(s, s.stop)}</span>・${targets(s).map(([k, v]) => `<span class="pos">${k} ${pctFrom(s, v)}</span>`).join("・")}</td><td>${resultTag(s)}</td>
+      <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}${s.grade ? " " + gradeTag(s.grade, s) : ""} ${confTag(s)} ${paperTag(s)}</td><td class="sm">進場 ${num(s.entry)}<br><span class="neg">SL ${pctFrom(s, s.stop)}</span>・${targets(s).map(([k, v]) => `<span class="pos">${k} ${pctFrom(s, v)}</span>`).join("・")}${exitRule(s, true) ? `<br><span class="mut" title="${esc(exitRule(s))}">${exitRule(s, true)}</span>` : ""}</td><td>${resultTag(s)}</td>
       <td class="${cls(s.net_r)}">${s.status === "OPEN" && state.floats[s.id] ? floatCell(state.floats[s.id], true) : s.net_r === null ? "" : uR(s.net_r)}</td></tr>`).join("")
       : '<tr><td colspan="7" class="mut">尚無訊號</td></tr>') + "</tbody>";
   t.querySelectorAll("tbody tr[data-id]").forEach((tr) => tr.onclick = () => openSignal(tr.dataset.id));
@@ -363,6 +392,7 @@ async function openSignal(id) {
       <div>進場參考</div><div>${num(s.entry)}</div>
       <div>SL 止損</div><div class="neg">${num(s.stop)}（${pctFrom(s, s.stop)}）</div>
       ${targets(s).map(([k, v]) => `<div>${k}</div><div class="pos">${num(v)}（${pctFrom(s, v)}，報酬風險比 ${rr(Math.abs(v - s.entry) / Math.abs(s.entry - s.stop))}）</div>`).join("")}
+      ${exitRule(s) ? `<div>出場規則</div><div>${esc(exitRule(s))}</div>` : ""}
       ${s.params && s.params.wb && s.params.wb.score !== null && s.params.wb.score !== undefined ? `<div>評分（試算）</div><div>${s.params.wb.score} 分 <span class="sm mut">方向 ${s.params.wb.direction_score}・品質 ${s.params.wb.quality}${(s.params.wb.caps || []).length ? "・被壓：" + esc(s.params.wb.caps.join("、")) : ""}</span></div>` : ""}
       ${s.params && s.params.grade ? `<div>分級</div><div>${gradeTag(s.params.grade, { entry: s.entry, stop: s.stop, checks_n: (s.params.checks || []).length })} ${esc(s.params.trend || "")}；${esc(s.params.location || "")}</div>` : ""}
       <div>結果</div><div>${resultTag(s)} ${exitText}${s.exit_ts ? "・" + tw(s.exit_ts) : ""}${s.ambiguous ? "・同 K 線先後不明（算止損）" : ""}</div>
@@ -919,7 +949,7 @@ function renderChart() {
   const list = (d.signals || []).slice().reverse();
   $("#cv-sigs").innerHTML = list.length ? "<thead><tr><th>時間</th><th>方向・策略</th><th>進場／止損／TP1／TP2</th><th>結果</th></tr></thead><tbody>" + list.map((r) =>
     `<tr data-pick="${r.id}" class="${sel && r.id === sel.id ? "on" : ""}"><td>${tw(r.bar_close_ts)}<div class="sm mut">${r.mode === "backtest" ? "歷史回測" : r.mode === "late" ? "遲到" : "即時"}</div></td><td class="${r.direction === "LONG" ? "pos" : "neg"}">${r.direction === "LONG" ? "做多" : "做空"}・${esc(r.strategy_name)}</td>
-     <td class="sm">${fmtP(r.entry)}／<span class="neg">${fmtP(r.stop)}</span>／${fmtP(r.tp1)}${r.tp2 ? "／" + fmtP(r.tp2) : ""}</td><td>${resultTag(r)} ${r.status === "OPEN" ? "" : `<span class="${cls(r.net_r)}">${uR(r.net_r)}</span>`}</td></tr>`).join("") + "</tbody>"
+     <td class="sm">${fmtP(r.entry)}／<span class="neg">${fmtP(r.stop)}</span>／${fmtP(r.tp1)}${r.tp2 ? "／" + fmtP(r.tp2) : ""}${exitRule(r, true) ? `<div class="mut" title="${esc(exitRule(r))}">${exitRule(r, true)}</div>` : ""}</td><td>${resultTag(r)} ${r.status === "OPEN" ? "" : `<span class="${cls(r.net_r)}">${uR(r.net_r)}</span>`}</td></tr>`).join("") + "</tbody>"
     : '<tbody><tr><td class="mut">這段期間沒有訊號</td></tr></tbody>';
   document.querySelectorAll("#chartview [data-pick], #cv-main [data-sig]").forEach((el) => el.onclick = (e) => {
     e.preventDefault(); const id = +(el.dataset.pick || el.dataset.sig); CV.sel = CV.sel === id ? null : id; renderChart();

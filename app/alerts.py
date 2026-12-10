@@ -27,24 +27,68 @@ def _fmt(x: float | None) -> str:
     return f"{x:,.2f}" if abs(x) >= 100 else f"{x:,.4f}"
 
 
+def _pnl_pct(sig: dict, price: float) -> str:
+    """盈虧方向的百分比（使用者 2026-12-10）：目標 +、止損 −，做多做空一致。"""
+    v = (price / sig["entry"] - 1) * 100 * (-1 if sig["direction"] == "SHORT" else 1)
+    return f"{'+' if v > 0 else '-' if v < 0 else ''}{abs(v):.{2 if abs(v) < 10 else 1}f}%"
+
+
+def targets(sig: dict) -> list[tuple[str, float]]:
+    """與網頁一致：第二目標在 tp2 或 tp3（模型、MACD 類放 tp3）；兩個都有就列三個。"""
+    if sig.get("tp2") and sig.get("tp3"):
+        return [("TP1", sig["tp1"]), ("TP2", sig["tp2"]), ("TP3", sig["tp3"])]
+    t2 = sig.get("tp2") or sig.get("tp3")
+    return [("TP1", sig["tp1"])] + ([("TP2", t2)] if t2 else [])
+
+
+def _hold_text(sig: dict) -> str:
+    h = {"1h": 1, "4h": 4, "1d": 24}.get(sig.get("tf") or "4h")
+    n = sig.get("max_hold_bars")
+    if not h or not n:
+        return ""
+    hrs = n * h
+    return f"最多持有 {hrs / 24:g} 天" if hrs >= 24 else f"最多持有 {hrs} 小時"
+
+
+def exit_rule(sig: dict) -> str:
+    """TP1 之後怎麼出場（與 app/grading.py 一致）。沒有 TP2 的策略寫出實際規則，不編造價位。"""
+    plan, hold, long_ = sig.get("exit_plan"), _hold_text(sig), sig["direction"] != "SHORT"
+    tail = f"，{hold}" if hold else ""
+    if plan == "half_tp1_trail":
+        if sig.get("strategy") == "vegas_vol":
+            how = ("收盤跌破 Vegas 隧道下緣（爆量 3 倍當根出，否則 6 根 K 線內收不回隧道上方就出）" if long_
+                   else "收盤站上 Vegas 隧道上緣（爆量 3 倍當根出，否則 6 根 K 線內跌不回隧道下方就出）")
+        elif sig.get("strategy") == "supertrend":
+            how = "超級趨勢翻空的那根收盤" if long_ else "超級趨勢翻多的那根收盤"
+        else:
+            how = "出場條件觸發的那根收盤"
+        return f"沒有 TP2：TP1 出一半、止損移到進場價，其餘在{how}出場（還沒到 TP1 就觸發則全部出場）{tail}"
+    if plan == "full_at_tp1":
+        return f"沒有 TP2：到 TP1 全部出場{tail}{'（到期按收盤出場）' if hold else ''}"
+    if plan == "half_tp1_be_tp3":
+        return f"TP1 出一半、止損移到進場價，其餘到 {targets(sig)[-1][0]}{tail}"
+    if plan == "full_at_tp2":
+        return f"TP1 只提示，到 TP2 全部出場{tail}"
+    return ""
+
+
 def format_alert(sig: dict, market_name: str, public_url: str = "", risk_u: float = 10.0) -> str:
     word = "🟢 做多" if sig["direction"] == "LONG" else "🔴 做空"
     t = datetime.fromtimestamp(sig["bar_close_ts"], TAIPEI).strftime("%Y-%m-%d %H:%M")
     lines = [f"{word}｜{market_name}｜{STRATEGY_NAMES.get(sig['strategy'], sig['strategy'])}",
              f"訊號時間：{t}（台灣時間，{sig['tf'].upper()} K 線收盤）",
              f"進場參考：{_fmt(sig['entry'])}",
-             f"止損：{_fmt(sig['stop'])}",
-             f"TP1：{_fmt(sig['tp1'])}"]
-    if sig.get("tp2"):
-        lines.append(f"TP2：{_fmt(sig['tp2'])}")
-    if sig.get("tp3"):
-        lines.append(f"TP3：{_fmt(sig['tp3'])}")
+             f"止損：{_fmt(sig['stop'])}（{_pnl_pct(sig, sig['stop'])}）"]
+    tgts = targets(sig)
+    lines += [f"{k}：{_fmt(v)}（{_pnl_pct(sig, v)}）" for k, v in tgts]
+    rule = exit_rule(sig)
+    if rule:
+        lines.append(f"出場：{rule}")
     risk = abs(sig["entry"] - sig["stop"])
     if risk:
         qty = risk_u / risk
-        tps = [t for t in (sig.get("tp1"), sig.get("tp2"), sig.get("tp3")) if t]
         lines.append(f"模擬部位：數量 {_fmt(qty)}、名目 {qty * sig['entry']:,.0f} U、止損虧 {risk_u:.2f} U")
-        lines.append("到價獲利：" + "、".join(f"TP{i + 1} +{abs(t - sig['entry']) / risk * risk_u:.2f} U" for i, t in enumerate(tps)))
+        lines.append("到價獲利：" + "、".join(f"{k} +{abs(t - sig['entry']) / risk * risk_u:.2f} U" for k, t in tgts))
     lines.append("為什麼：")
     lines += [f"・{r}" for r in sig["reasons"]]
     lines.append(f"資料來源：{sig['source']}")
