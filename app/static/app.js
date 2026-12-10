@@ -652,7 +652,7 @@ async function pollFeed() {
 function renderFeed() {
   const seen = +(localStorage.getItem(FEED_SEEN) || 0);
   const shown = feedItems.filter(feedVisible), hidden = feedItems.length - shown.length;
-  $("#feed-list").innerHTML = (hidden ? `<p class="sm" style="padding:6px 12px">已依通知設定隱藏 ${hidden} 則（資金異動請看「資金異動」區或小幣雷達）</p>` : "") + (shown.length ? shown.map((x) => {
+  $("#feed-list").innerHTML = (hidden ? `<p class="sm" style="padding:6px 12px">已依通知設定隱藏 ${hidden} 則（資金異動請看小幣雷達）</p>` : "") + (shown.length ? shown.map((x) => {
     const dir = x.direction === "LONG" ? "pos" : "neg";
     const tags = x.type === "signal"
       ? `${evidenceTag(x.verdict, x.strategy)}<span class="tag">${esc((x.tf || "").toUpperCase())}</span>${x.late ? '<span class="tag late">遲到</span>' : ""}${gradeTag(x.grade, x)}${confTag(x)}${paperTag(x)}`

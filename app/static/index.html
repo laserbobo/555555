@@ -61,7 +61,12 @@
     <div class="panel"><table class="tbl" id="open"></table></div>
   </section>
 
-  <section class="section">
+  <section class="section main-only">
+    <h2>最近訊號 <small>（台灣時間，點擊看詳情；「模擬單」才算進損益，「不開模擬單」只追蹤不算；止損超過 10% 的訊號不通知、不開模擬單）</small></h2>
+    <div class="panel"><table class="tbl click" id="recent"></table></div>
+  </section>
+
+  <section class="section" hidden>
     <h2>資金異動 <small>（持倉量、資金費率；事後追蹤 4／24 小時走勢）</small></h2>
     <div class="panel"><table class="tbl" id="flows"></table></div>
   </section>
@@ -84,11 +89,6 @@
       <h3 class="h3">累積損益曲線（USDT） <small class="mut">（已扣手續費、滑價、資金費率）</small></h3>
       <div class="panel"><svg id="equity" viewBox="0 0 360 180" preserveAspectRatio="none"></svg></div>
     </div>
-  </section>
-
-  <section class="section main-only">
-    <h2>最近訊號 <small>（台灣時間，點擊看詳情；「模擬單」才算進損益，「不開模擬單」只追蹤不算；止損超過 10% 的訊號不通知、不開模擬單）</small></h2>
-    <div class="panel"><table class="tbl click" id="recent"></table></div>
   </section>
 
   <section class="section main-only">
