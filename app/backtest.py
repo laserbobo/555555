@@ -206,6 +206,112 @@ def hold_trades(strategy: str, candles: list[Candle], tf: str, settings: Setting
     return out, blocked
 
 
+COOLDOWN_HOURS = (12, 24, 48)   # 止損後冷卻期對照（只回測，不影響即時；朋友 WEI 建議、使用者 2026-12-11）
+COOLDOWN_SCOPES = {"same": "同策略同標的", "any": "同標的任何策略"}
+
+
+def cooldown_runs(market_key: str, per: dict, candles: list[Candle], tf: str, settings: Settings, sub_bars) -> dict:
+    """同一市場、四個策略的訊號，照時間順序重跑「止損後冷卻 N 小時不再進場」。
+    per = {策略: (訊號, 出場旗標)}。其餘規則與主回測相同（止損 > 10% 不做、同標的同策略一次一筆、已扣成本）。
+    「止損」＝整筆以原始止損價出場（exit_reason STOP）；TP1 後移保本被掃（BE）不算。
+    冷卻：前一筆止損出場時間 ≤ 新訊號 K 線收盤、且相隔 < N 小時 → 新訊號不做（記為被冷卻擋掉）。
+    回傳 {("cool", 策略, 範圍, 小時): [交易…, {"blocked": n}]}；小時 0 ＝現行（不冷卻）。
+    每個訊號的結果只算一次（快取），各方案只差在哪些訊號被做。"""
+    tf_sec = TF_SECONDS[tf]
+    cands = []
+    for strategy, (sigs, flags) in per.items():
+        for s in sigs:
+            if s.bar_index < WARMUP[tf] - 1:
+                continue
+            if s.entry and abs(s.entry - s.stop) / s.entry * 100 > STOP_CAP_PCT:
+                continue
+            cands.append((s.bar_ts + tf_sec, strategy, s, flags))
+    cands.sort(key=lambda c: (c[0], c[1]))
+    cache: dict = {}
+
+    def outcome(strategy, s, flags):
+        k = (strategy, s.bar_index, s.direction)
+        if k not in cache:
+            ef = None
+            if flags is not None:
+                ef = (flags[0] if s.direction == "LONG" else flags[1])[s.bar_index + 1:]
+            o = grade(s.direction, s.entry, s.stop, s.tp1, s.tp2, s.tp3, s.exit_plan, s.max_hold_bars,
+                      candles[s.bar_index + 1:], tf_sec, settings.costs, exit_flags=ef, sub_bars=sub_bars)
+            cache[k] = o if o.status == "CLOSED" else None
+        return cache[k]
+
+    out: dict = {}
+    plans = [("same", 0)] + [(sc, h) for sc in COOLDOWN_SCOPES for h in COOLDOWN_HOURS]
+    for scope, hours in plans:
+        busy: dict = {}
+        ended: set = set()
+        stops: list = []   # (出場時間, 策略)
+        res = {st: [] for st in per}
+        blocked = {st: 0 for st in per}
+        for bar_close, strategy, s, flags in cands:
+            if strategy in ended or bar_close < busy.get(strategy, 0):
+                continue
+            if hours:
+                last = max((x for x, st in stops if x <= bar_close and (scope == "any" or st == strategy)), default=None)
+                if last is not None and bar_close - last < hours * 3600:
+                    blocked[strategy] += 1
+                    continue
+            o = outcome(strategy, s, flags)
+            if o is None:
+                ended.add(strategy)   # 資料尾端尚未結束的部位不計入（與主回測相同）
+                continue
+            busy[strategy] = o.exit_ts or bar_close
+            if o.exit_reason == "STOP":
+                stops.append((o.exit_ts or bar_close, strategy))
+            res[strategy].append({"bar_close_ts": bar_close, "exit_ts": o.exit_ts or bar_close, "net_r": o.net_r,
+                                  "exit_reason": o.exit_reason, "market": market_key,
+                                  "risk_pct": round(abs(s.entry - s.stop) / s.entry * 100, 4) if s.entry else None})
+        for st in per:
+            key_scope = "base" if hours == 0 else scope
+            out[("cool", st, key_scope, hours)] = res[st] + [{"blocked": blocked[st], "market": market_key}]
+    return out
+
+
+def _dd(ts: list[dict]) -> float:
+    """固定倉位口徑的最大回撤（占倉位報酬率，依出場時間累計；網頁乘倉位）。"""
+    cum = peak = dd = 0.0
+    for t in sorted(ts, key=lambda t: t["exit_ts"]):
+        cum += as_ret(t)["net_r"]
+        peak = max(peak, cum)
+        dd = min(dd, cum - peak)
+    return dd
+
+
+def cooldown_compare(cool: dict) -> list[dict]:
+    """止損後冷卻期對照：每個策略＋四策略合計，現行 vs 兩種範圍 × 12／24／48 小時：
+    筆數、勝率、平均、合計、最大回撤（占倉位報酬率）、被冷卻擋掉的訊號數、止損筆數。"""
+    strategies = [k for k, tf in BACKTEST_PLAN if tf == "4h"]
+    plans = [("base", 0)] + [(sc, h) for sc in COOLDOWN_SCOPES for h in COOLDOWN_HOURS]
+
+    def row(items: list[dict], scope: str, hours: int) -> dict:
+        ts = [t for t in items if "net_r" in t]
+        g = _grp(ts)
+        g.update({"label": "現行（不冷卻）" if hours == 0 else f"{COOLDOWN_SCOPES[scope]}・止損後 {hours} 小時",
+                  "scope": scope, "hours": hours, "max_dd": _dd(ts),
+                  "blocked": sum(t["blocked"] for t in items if "blocked" in t),
+                  "stops": sum(1 for t in ts if t["exit_reason"] == "STOP")})
+        return g
+
+    out = []
+    for st in strategies:
+        if not any(cool.get(("cool", st, "base", 0), [])):
+            continue
+        out.append({"strategy": st, "strategy_name": STRATEGY_NAMES[st], "tf": "4h",
+                    "rows": [row(cool.get(("cool", st, sc, h), []), sc, h) for sc, h in plans]})
+    if out:
+        allrows = []
+        for sc, h in plans:
+            items = [t for st in strategies for t in cool.get(("cool", st, sc, h), [])]
+            allrows.append(row(items, sc, h))
+        out.append({"strategy": "all", "strategy_name": "四策略合計", "tf": "4h", "rows": allrows})
+    return out
+
+
 def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
              sub_bars: dict | None = None, market_key: str = "", variant: str = "現行", sigs=None, flags=None,
              with_grade: bool = True, btc_close: dict | None = None, h1: list | None = None) -> list[dict]:
@@ -397,6 +503,8 @@ def market_rows(m, hist: dict, settings: Settings, btc_close: dict | None = None
     rows: list[dict] = []
     pooled: dict[tuple[str, str], list[dict]] = {}
     variants: dict = {}
+    cool_in: dict = {}
+    cool_ctx = None
     now = int(time.time())
     for strategy, tf in BACKTEST_PLAN:
         src, candles = hist.get(tf, (None, []))
@@ -428,6 +536,9 @@ def market_rows(m, hist: dict, settings: Settings, btc_close: dict | None = None
         wf = wf_detail(trades, start, end, WF_MIN_TOTAL_MARKET)
         row.update({"verdict": wf["verdict"], "wf": wf})
         rows.append(row)
+        if tf == "4h":
+            cool_in[strategy] = (sigs, flags)
+            cool_ctx = (candles, sub)
         pooled[(strategy, tf)] = [{**t, "oos": t["bar_close_ts"] >= cut, "market": m.key,
                                    "strategy": strategy, "tf": tf} for t in trades]
         if tf == "4h" and strategy in HOLD_COMPARE:
@@ -436,6 +547,8 @@ def market_rows(m, hist: dict, settings: Settings, btc_close: dict | None = None
                     ht, blocked = hold_trades(strategy, candles, tf, settings, sub, sigs, hold, mode == "one")
                     pooled[("hold", strategy, mode, hold)] = [{**t, "market": m.key} for t in ht] + \
                         [{"blocked": blocked, "market": m.key}]
+    if cool_in and cool_ctx:
+        pooled.update(cooldown_runs(m.key, cool_in, cool_ctx[0], "4h", settings, cool_ctx[1]))
     pooled.update(variants)  # 鍵 (策略, 週期, 方案)：止損方案對照用，不進主結果
     return rows, pooled
 
@@ -665,7 +778,8 @@ def hold_compare(holds: dict) -> list[dict]:
 
 def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
     holds = {k: v for k, v in pooled.items() if len(k) == 4 and k[0] == "hold"}
-    pooled = {k: v for k, v in pooled.items() if not (len(k) == 4 and k[0] == "hold")}
+    cool = {k: v for k, v in pooled.items() if len(k) == 4 and k[0] == "cool"}
+    pooled = {k: v for k, v in pooled.items() if not (len(k) == 4 and k[0] in ("hold", "cool"))}
     variants = {k: v for k, v in pooled.items() if len(k) == 3}
     pooled = {k: v for k, v in pooled.items() if len(k) == 2}
     stops = stop_compare({**pooled, **variants}) if variants else []
@@ -704,6 +818,7 @@ def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
             "score_compare": score_compare(pooled),
             "tp1_compare": tp1_compare(pooled),
             "hold_compare": hold_compare(holds),
+            "cooldown_compare": cooldown_compare(cool),
             "trades": [_slim(t) for ts in pooled.values() for t in ts]}
 
 

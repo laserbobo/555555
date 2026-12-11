@@ -556,6 +556,7 @@ function renderValidation(rep, all, curve) {
   renderEquity(cs.equity || [], "#bt-equity");
   // 已定案的一次性對照（評分與 1H 確認 v0.4.39、TP1 出場比例 v0.4.49、MACD 最長持有 v0.4.50）：預設不顯示，回測仍照算
   renderStudies(rep.studies);
+  renderCooldownCompare(rep.cooldown_compare);
   $("#done-compares").hidden = !SHOW_DONE_COMPARES;
   if (SHOW_DONE_COMPARES) { renderScoreCompare(rep.score_compare); renderTp1Compare(rep.tp1_compare); renderHoldCompare(rep.hold_compare); }
 }
@@ -582,6 +583,15 @@ function renderStudies(st) {  // R011：I-033 放量不漲、I-034 爆倉密集�
   $("#study-liq").innerHTML = lq ? "<thead><tr><th>市場</th><th>樣本</th><th>密集帶先被碰到</th><th>對照價位先被碰到</th><th>都沒碰到</th><th>碰到後反轉：密集帶</th><th>碰到後反轉：對照</th></tr></thead><tbody>" +
     lq.rows.concat([lq.total]).map((r) => `<tr${r.market === "合計" ? ' style="font-weight:600"' : ""}><td>${esc(r.market)}</td><td>${r.n}</td><td>${pct(r.m_first_pct)}</td><td>${pct(r.c_first_pct)}</td><td>${r.n ? pct(r.none / r.n) : "—"}</td><td>${pct(r.m_rev_pct)} <span class="sm mut">${r.m_rev}/${r.m_touch}</span></td><td>${pct(r.c_rev_pct)} <span class="sm mut">${r.c_rev}/${r.c_touch}</span></td></tr>`).join("") + "</tbody>"
     : '<tbody><tr><td class="mut">爆倉密集帶驗證需要幣安持倉量歷史（示範模式或幣安連不上時沒有）。</td></tr></tbody>';
+}
+
+function renderCooldownCompare(rows) {  // 2026-12-11 朋友 WEI 建議：止損過的單一段時間內不要重複進場（只回測）
+  const t = $("#coolcmp");
+  $("#cool-hint").textContent = "只做回測對照，不影響上線規則。口徑與主回測相同：全部市場合計（雷達小幣不在回測內）、每筆倉位 " + posU() + " U、已扣成本、止損 > 10% 的不做、同標的同策略一次一筆。「止損」＝整筆打到原始止損；TP1 後移保本被掃不算。「同策略同標的」＝同一個策略在這個幣止損後 N 小時內，這個策略在這個幣的新訊號不做；「同標的任何策略」＝這個幣任何策略止損後 N 小時內，四個策略在這個幣都不做。被擋掉＝因冷卻期沒做的訊號數。最大回撤＝依出場時間累計損益從高點回落最多的金額。";
+  if (!rows || !rows.length) { t.innerHTML = '<tbody><tr><td class="mut">這次回測沒有冷卻期對照（v0.4.57 起才有），請再按一次「執行回測」。</td></tr></tbody>'; return; }
+  t.innerHTML = "<thead><tr><th>方案</th><th>筆數</th><th>勝率</th><th>平均每筆</th><th>合計</th><th>最大回撤</th><th>被擋掉</th><th>止損筆數</th></tr></thead><tbody>" +
+    rows.map((r) => `<tr><td colspan="8" class="sm"><b>${esc(r.strategy_name)}</b> <span class="mut">${r.tf.toUpperCase()}</span></td></tr>` +
+      r.rows.map((v) => `<tr${v.hours === 0 ? ' style="font-weight:600"' : ""}><td>${esc(v.label)}</td><td>${v.n}</td><td>${pct(v.win_rate)}</td><td class="${cls(v.avg)}">${uR(v.avg)}</td><td class="${cls(v.total)}">${v.n ? uR(v.total) : "—"}</td><td class="neg">${v.n ? uR(v.max_dd) : "—"}</td><td>${v.hours ? v.blocked : "—"}</td><td>${v.stops}</td></tr>`).join("")).join("") + "</tbody>";
 }
 
 function renderHoldCompare(rows) {
