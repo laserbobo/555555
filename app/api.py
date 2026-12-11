@@ -647,6 +647,12 @@ def _one_time_cleanup(store: Store) -> None:
         p = s.get("params") or {}
         if p.get("trial"):
             store.set_params(s["id"], {**p, "trial": False, "paper": False, "paper_reason": "觀察：試驗組已取消（使用者 2026-12-09）"})
+    # 使用者 2026-12-11：遲到訊號不開模擬單 → 之前已開的遲到單改為觀察（不算績效、不在模擬持倉；訊號紀錄保留）
+    for s in store.signals(mode="late", include_hidden=True):
+        p = s.get("params") or {}
+        if p.get("paper") or p.get("paper_if_pass"):
+            store.set_params(s["id"], {**p, "paper": False, "paper_if_pass": False, "radar_paper": False,
+                                       "paper_reason": "觀察：遲到（偵測晚於收盤 15 分鐘），不開模擬單（使用者 2026-12-11）"})
 
 
 def _brief(s: dict) -> dict:
