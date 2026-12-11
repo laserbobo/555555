@@ -8,7 +8,8 @@ TAIPEI = timezone(timedelta(hours=8))
 
 
 def summarise(signals: list[dict]) -> dict:
-    """signals：已依出場時間無關的任意順序；只統計 status=CLOSED 的。"""
+    """signals：已依出場時間無關的任意順序；只統計 status=CLOSED 的。
+    R 取到小數 6 位（v0.4.58）：網頁把 R × 每筆倉位換成 U，取 3 位會差到幾 U（SOL +677.88 U 曾顯示成 +675.00 U）。"""
     closed = sorted([s for s in signals if s["status"] == "CLOSED" and s["net_r"] is not None],
                     key=lambda s: s["exit_ts"])
     open_n = sum(1 for s in signals if s["status"] == "OPEN")
@@ -20,7 +21,7 @@ def summarise(signals: list[dict]) -> dict:
         cum += s["net_r"]
         peak = max(peak, cum)
         dd = min(dd, cum - peak)
-        equity.append({"ts": s["exit_ts"], "r": round(cum, 3)})
+        equity.append({"ts": s["exit_ts"], "r": round(cum, 6)})
     months: "OrderedDict[str, dict]" = OrderedDict()
     for s in closed:
         key = datetime.fromtimestamp(s["exit_ts"], TAIPEI).strftime("%Y-%m")
@@ -28,7 +29,7 @@ def summarise(signals: list[dict]) -> dict:
         m["count"] += 1
         m["wins"] += 1 if s["net_r"] > 0 else 0
         m["losses"] += 1 if s["net_r"] <= 0 else 0
-        m["r"] = round(m["r"] + s["net_r"], 3)
+        m["r"] = round(m["r"] + s["net_r"], 6)
     return {
         "closed": n,
         "open": open_n,
@@ -38,10 +39,10 @@ def summarise(signals: list[dict]) -> dict:
         "losses": n - wins,
         "tp2": sum(1 for s in closed if s["best_tp"] >= 2),
         "tp3": sum(1 for s in closed if s["best_tp"] >= 3),
-        "avg_r": round(cum / n, 3) if n else None,
-        "avg_gross_r": round(sum(s["gross_r"] for s in closed) / n, 3) if n else None,
-        "total_r": round(cum, 3),
-        "max_drawdown_r": round(dd, 3),
+        "avg_r": round(cum / n, 6) if n else None,
+        "avg_gross_r": round(sum(s["gross_r"] for s in closed) / n, 6) if n else None,
+        "total_r": round(cum, 6),
+        "max_drawdown_r": round(dd, 6),
         "ambiguous": sum(1 for s in closed if s["ambiguous"]),
         "small_sample": n < 30,
         "equity": equity,

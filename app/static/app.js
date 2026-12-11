@@ -302,7 +302,7 @@ function paperTag(x) {
 function renderByStrategy(by) {
   const rows = Object.entries(by).filter(([, v]) => v.closed || v.open);
   $("#by-strategy").innerHTML = "<thead><tr><th>策略／模型</th><th>筆數</th><th>勝率</th><th>平均每筆</th><th>合計損益</th><th>驗證</th></tr></thead><tbody>" +
-    (rows.length ? rows.map(([k, v]) => `<tr><td>${esc(state.overview.strategies[k] || k)}</td><td>${v.closed}${v.open ? ` <span class="mut">+${v.open}</span>` : ""}</td>
+    (rows.length ? rows.map(([k, v]) => `<tr><td>${esc(state.overview.strategies[k] || k)}</td><td>已結束 ${v.closed} 筆${v.open ? `<div class="sm mut">進行中 ${v.open} 筆（不算勝率）</div>` : ""}</td>
       <td>${pct(v.win_rate)}</td><td class="${cls(v.avg_r)}">${uR(v.avg_r)}</td><td class="${cls(v.total_r)}">${uR(v.total_r)}</td><td>${verdictTag(k)}</td></tr>`).join("")
       : '<tr><td colspan="6" class="mut">尚無資料</td></tr>') + "</tbody>";
 }
