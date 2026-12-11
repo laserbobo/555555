@@ -12,6 +12,7 @@ from app.indicators import Candle
 from app.markets import MARKETS, Market, set_radar_markets
 from app.sources.base import TF_SECONDS, Source, SourceError
 from app.flows import COOLDOWN_SEC, detect_events
+from app.studies import volflat
 from app.state import LIVE_GATES, MAX_STOP_PCT, grade_in, grade_signal, market_state
 from app.store import Store
 from app.strategies import EXIT_FLAGS, LIVE_1H, STRATEGIES, WB_GATES, Signal
@@ -36,6 +37,7 @@ class Engine:
                  notifier: Callable[[dict, dict], Any] | None = None,
                  flow_fetcher: Callable[[str], Any] | None = None,
                  flow_notifier: Callable[[dict, Market], Any] | None = None,
+                 liq_fetcher: Callable[[str], Any] | None = None,
                  now_fn: Callable[[], float] = time.time):
         self.s = settings
         self.store = store
@@ -43,6 +45,7 @@ class Engine:
         self.notifier = notifier
         self.flow_fetcher = flow_fetcher
         self.flow_notifier = flow_notifier
+        self.liq_fetcher = liq_fetcher
         self.now_fn = now_fn
         self.tf = settings.timeframe
         self.tf_sec = TF_SECONDS[self.tf]
@@ -128,8 +131,30 @@ class Engine:
             status["panel"] = {"status": "錯誤", "doors": [], "quality": {}, "error": repr(e)}
         status["flow"] = await self._flow(market, status.get("ticker"), now)
         self._flow_outcomes(market, bars)
+        # R011：放量不漲（I-033）與爆倉密集帶估算（I-034）只作顯示，不影響通知與模擬單
+        try:
+            status["volflat"] = volflat(bars)
+        except Exception:  # noqa: BLE001
+            log.exception("volflat %s", market.key)
+        status["liq"] = await self._liq(market, now)
         self.store.set_market_status(market.key, status, now)
         return status
+
+    async def _liq(self, market: Market, now: int) -> dict | None:
+        """爆倉密集帶估算：每小時算一次（固定與自選市場；雷達幣不算，省流量）。"""
+        old = (self.store.market_status().get(market.key) or {}).get("liq")
+        if self.liq_fetcher is None or "binance" not in market.symbols or market.kind == "radar":
+            return None
+        if old and now - old.get("at", 0) < 3600:
+            return old
+        try:
+            snap = await self.liq_fetcher(market.symbols["binance"])
+        except Exception as e:  # noqa: BLE001
+            log.warning("liq %s: %s", market.key, e)
+            return old
+        if snap:
+            snap["at"] = now
+        return snap or old
 
     async def _flow(self, market: Market, ticker: dict | None, now: int) -> dict:
         if self.flow_fetcher is None or "binance" not in market.symbols:
@@ -250,7 +275,7 @@ class Engine:
             btc = {c.ts: c.close for c in self.store.load_candles(self._src_of("BTC"), "BTC", "4h", 600)} \
                 if market.key != "BTC" else {c.ts: c.close for c in upto[-600:]}
             fl = (self.store.market_status().get(market.key) or {}).get("flow") or {}
-            flow = {"funding_rate": fl.get("funding_last"), "oi_change_24h_pct": fl.get("oi_24h"),
+            flow = {"funding_rate": fl.get("funding_last_8h", fl.get("funding_last")), "oi_change_24h_pct": fl.get("oi_24h"),
                     "price_change_24h_pct": (upto[-1].close / upto[-7].close - 1) if len(upto) > 7 else None,
                     "ls_ratio": fl.get("retail_ls")}
             return score_signal(upto, direction, market.key, btc, None, None, flow)
@@ -286,7 +311,7 @@ class Engine:
                 if market.key != "BTC" else {c.ts: c.close for c in bars[-600:]}
             fl = (self.store.market_status().get(market.key) or {}).get("flow") or {}
             upto = bars[: bi + 1]
-            flow = {"funding_rate": fl.get("funding_last"), "oi_change_24h_pct": fl.get("oi_24h"),
+            flow = {"funding_rate": fl.get("funding_last_8h", fl.get("funding_last")), "oi_change_24h_pct": fl.get("oi_24h"),
                     "price_change_24h_pct": (upto[-1].close / upto[-7].close - 1) if len(upto) > 7 else None,
                     "ls_ratio": fl.get("retail_ls")}
             wb = score_signal(upto, x["direction"], market.key, btc, h1[k: k + 1], h1[max(0, k - 200): k], flow)

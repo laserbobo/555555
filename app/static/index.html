@@ -12,6 +12,7 @@
   <div>
     <h1>交易情報站</h1>
     <div class="sub" id="status-line">載入中…</div>
+    <div class="sub" id="health"></div>
     <div class="sub" id="channels"></div>
     <div class="sub" id="deploy"></div>
   </div>
@@ -100,6 +101,11 @@
       <div class="seg small" id="bt-seg"></div>
       <h3 class="h3">累積損益曲線（USDT） <small class="mut" id="bt-curve-note"></small></h3>
       <div class="panel"><svg id="bt-equity" viewBox="0 0 360 180" preserveAspectRatio="none"></svg></div>
+      <h3 class="h3">R011 研究：放量不漲、爆倉密集帶 <small class="mut">（只作參考，不影響通知與模擬單；有效再由你決定是否納入規則）</small></h3>
+      <p class="hint" id="study-hint"></p>
+      <div class="panel"><table class="tbl" id="study-vf"></table></div>
+      <div class="panel"><table class="tbl" id="study-vfsplit"></table></div>
+      <div class="panel"><table class="tbl" id="study-liq"></table></div>
       <!-- 已定案的一次性對照表：預設隱藏，改 app.js 的 SHOW_DONE_COMPARES 可再打開 -->
       <div id="done-compares" hidden>
       <h3 class="h3">評分與 1H 確認對照 <small class="mut">（衛寶加密版；粗體＝目前上線規則）</small></h3>

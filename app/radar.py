@@ -154,8 +154,11 @@ async def scan(client: httpx.AsyncClient, settings, exclude: set[str], now: int 
               if t.get("symbol", "").endswith("USDT")}
     rows = eligible(info, tickers, exclude, now, settings.radar_min_age_days,
                     settings.radar_min_turnover_usd)
-    for r in rows:
-        r["funding_last"] = funding.get(r["symbol"])
+    from app.flows import funding_intervals
+    ivs = await funding_intervals(client)
+    for r in rows:   # 換算成 8 小時口徑（I-031）：1h／4h 結算的幣，單次費率要乘上 8／週期才能和門檻比較
+        raw = funding.get(r["symbol"])
+        r["funding_last"] = None if raw is None else raw * 8 / ivs.get(r["symbol"], 8)
     light = [{"coin": r["coin"], "price": r["price"], "change_24h_pct": r["change_24h_pct"],
               "turnover_usd": r["turnover_usd"], "flags": light_flags(r)}
              for r in rows if light_flags(r)]

@@ -29,6 +29,7 @@ from app.state import grade_signal
 from app.metrics import TAIPEI, as_ret, summarise
 from app.sources.base import TF_SECONDS, SourceError
 from app.store import Store
+from app.studies import volflat_study
 from app.strategies import MACD_PARAMS, ALL_DETECTORS, BACKTEST_PLAN, EXIT_FLAGS, REVERSAL_FLAGS, REVERSAL_NAMES, STRATEGY_NAMES
 
 # 約 2020 年起（2026 年底往回約 7 年）；上市較晚的幣自然較短
@@ -869,6 +870,9 @@ async def run_backtest(settings: Settings, store: Store, sources: dict, log=prin
     data_info: list[dict] = []
     markets = [x for x in MARKETS if x.kind != "radar"]  # 雷達幣名單會變，不納入驗證
     btc_close: dict = {}
+    vf_parts: list[dict] = []
+    vf_accum: dict[str, set] = {}
+    liq_parts: list[dict] = []
     # 一次只把一個市場的歷史放進記憶體（1GB 主機），算完就丟
     for k, m in enumerate(markets, start=1):
         hist = {}
@@ -890,8 +894,21 @@ async def run_backtest(settings: Settings, store: Store, sources: dict, log=prin
             r, p = await asyncio.to_thread(market_rows, m, hist, settings, btc_close)
         rows += r
         _merge(pooled, p)
+        try:  # R011 研究（I-033、I-034）：只作參考，不影響策略結果
+            c4 = [c for c in hist.get("4h", (None, []))[1] if c.ts + TF_SECONDS["4h"] <= time.time()]
+            vf = volflat_study(m.key, c4)
+            vf_accum[m.key] = set(vf.pop("accum_close"))
+            vf_parts.append(vf)
+            if progress:
+                progress(f"爆倉密集帶驗證 {m.key}（第 {k}/{len(markets)} 個市場）")
+            lq = await liq_history(sources, m, log)
+            if lq:
+                liq_parts.append(lq)
+        except Exception as e:  # noqa: BLE001
+            log(f"  {m.key} 研究失敗：{e}")
         del hist
     rep = assemble(rows, pooled, settings)
+    rep["studies"] = studies_report(vf_parts, vf_accum, liq_parts, pooled)
     rep.update({"run_id": run_id, "started_at": started, "finished_at": int(time.time()),
                 "trigger": trigger, "data": data_info,
                 "synthetic": settings.demo_mode})
@@ -901,6 +918,68 @@ async def run_backtest(settings: Settings, store: Store, sources: dict, log=prin
     with open(os.path.join(settings.data_dir, "backtest-report.md"), "w", encoding="utf-8") as f:
         f.write(to_markdown(rep))
     return rep
+
+
+async def liq_history(sources: dict, m, log=print) -> dict | None:
+    """爆倉密集帶驗證用：幣安 1H K 線（含主動買入量）＋持倉量歷史（幣安只保留 30 天，分頁抓滿）。"""
+    from app.sources.base import get_json, SourceError
+    from app.studies import align, liq_study
+    src = sources.get("binance")
+    if src is None or "binance" not in m.symbols or not hasattr(src, "client"):
+        return None
+    sym, base = m.symbols["binance"], "https://fapi.binance.com"
+    oi: list = []
+    end = None
+    try:
+        for _ in range(3):
+            params = {"symbol": sym, "period": "1h", "limit": 500}
+            if end:
+                params["endTime"] = end
+            page = await get_json(src.client, base + "/futures/data/openInterestHist", params)
+            if not isinstance(page, list) or not page:
+                break
+            oi = page + oi
+            end = int(page[0]["timestamp"]) - 1
+            if len(page) < 500:
+                break
+            await asyncio.sleep(0.3)
+        if not oi:
+            return None
+        start = int(oi[0]["timestamp"]) - 3600_000
+        kl = await get_json(src.client, base + "/fapi/v1/klines",
+                            {"symbol": sym, "interval": "1h", "startTime": start, "limit": 1500})
+    except SourceError as e:
+        log(f"  {m.key} 爆倉驗證資料：{e}")
+        return None
+    now_ms = time.time() * 1000
+    kl = [x for x in kl if int(x[0]) + 3600_000 <= now_ms]
+    rows = align(kl, oi)
+    return liq_study(m.key, rows)
+
+
+VF_LOOKBACK = 2   # 訊號 K 線或前 2 根 4H 出現放量不漲，算「有蓄勢」
+
+
+def studies_report(vf_parts: list[dict], vf_accum: dict, liq_parts: list[dict], pooled: dict) -> dict:
+    """R011 兩項研究的回測結果：放量不漲之後的波動、策略交易依有無蓄勢分組、爆倉密集帶的磁吸與反轉。"""
+    from app.studies import liq_summary, volflat_summary
+    split = []
+    for strategy, tf in BACKTEST_PLAN:
+        if tf != "4h":
+            continue
+        ts = [t for t in pooled.get((strategy, tf), []) if t.get("net_r") is not None]
+        if not ts:
+            continue
+        def has(t):  # noqa: E306
+            acc = vf_accum.get(t["market"], set())
+            return any(t["bar_close_ts"] - j * TF_SECONDS["4h"] in acc for j in range(VF_LOOKBACK + 1))
+        yes = [t for t in ts if has(t)]
+        no = [t for t in ts if not has(t)]
+        split.append({"strategy": strategy, "strategy_name": STRATEGY_NAMES[strategy],
+                      "groups": {"全部": _grp(ts), "有蓄勢（訊號前 3 根內放量不漲）": _grp(yes), "沒有蓄勢": _grp(no)}})
+    vf = volflat_summary(vf_parts) if vf_parts else None
+    return {"volflat": vf, "volflat_split": split,
+            "liq": liq_summary(liq_parts) if liq_parts else None}
 
 
 def main() -> None:

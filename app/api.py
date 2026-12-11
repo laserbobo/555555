@@ -21,7 +21,7 @@ from app.config import Settings, load_settings
 from app.state import LIVE_GATES
 from app.backtest import user_verdict, wf_detail, CODE_VERSION, report_ok, MIN_OOS, MIN_OOS_POOLED, WF_MIN_TOTAL, diagnose, record_aborted, verdict_detail
 from app.engine import Engine
-from app.flows import fetch_flow
+from app.flows import fetch_flow, fetch_liq
 from app import radar
 from app.markets import MARKET_BY_KEY, MARKETS, set_watchlist
 from app.metrics import as_ret, float_pnl, summarise
@@ -145,12 +145,15 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                                    headers={"User-Agent": "crypto-ai-trading-intel/" + __version__})
         notifier = TelegramNotifier(settings, store)
         sources = build_sources(settings, client)
-        flow_fetcher = None
+        flow_fetcher = liq_fetcher = None
         if not settings.demo_mode and "binance" in settings.sources:
             async def flow_fetcher(symbol: str):  # noqa: E306
                 return await fetch_flow(client, symbol)
+
+            async def liq_fetcher(symbol: str):  # noqa: E306
+                return await fetch_liq(client, symbol)
         engine = Engine(settings, store, sources, notifier=notifier,
-                        flow_fetcher=flow_fetcher, flow_notifier=notifier.flow)
+                        flow_fetcher=flow_fetcher, flow_notifier=notifier.flow, liq_fetcher=liq_fetcher)
         state["engine"] = engine
         engine.restore_radar_markets()
 
@@ -204,8 +207,11 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         last = store.get_meta("last_scan")
         now = int(time.time())
         ok = last is not None and now - int(last) < settings.scan_interval_sec * 3
+        from app.health import checks
+        from app.engine import TF_SECONDS
         return {"ok": ok, "version": __version__, "last_scan": int(last) if last else None,
-                "demo": settings.demo_mode}
+                "demo": settings.demo_mode,
+                "data": checks(store, settings, now, TF_SECONDS[settings.timeframe])}
 
     @app.get("/api/overview")
     def overview() -> dict:
@@ -217,6 +223,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             "timeframe": settings.timeframe,
             "live_since": int(store.get_meta("live_since") or 0) or None,
             "last_scan": int(store.get_meta("last_scan") or 0) or None,
+            "health": _health(store, settings),
             "sources": list(settings.sources),
             "costs": settings.costs.snapshot(),
             "alerts": bool(settings.alerts_enabled and settings.telegram_bot_token),
@@ -572,7 +579,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                     log.warning("chart 1h %s: %s", market, e)
         sigs = [x for x in store.signals(market=market) if x["mode"] != "late"]   # 即時與歷史回測訊號都標（回測的用空心標記）；遲到的不顯示（2026-12-11）
         return {"market": market, "name": m.name, "kind": m.kind, "source": src, "ticker": st.get("ticker"),
-                "panel": st.get("panel"),
+                "panel": st.get("panel"), "liq": st.get("liq"), "volflat": st.get("volflat"),
                 **chart_payload(tf, c4, c1, sigs, bars, now, STRATEGY_NAMES)}
 
     @app.get("/")
@@ -594,6 +601,12 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app
+
+
+def _health(store: Store, settings: Settings) -> dict:
+    from app.health import checks
+    from app.engine import TF_SECONDS
+    return checks(store, settings, int(time.time()), TF_SECONDS[settings.timeframe])
 
 
 def _channels(settings: Settings) -> dict:

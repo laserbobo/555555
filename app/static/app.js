@@ -433,6 +433,20 @@ function sgn(x, d = 1, unit = "%") { return x === null || x === undefined ? "—
 function statusClass(st) { return { "可交易機會": "go", "機會靠近": "near", "有分歧": "split", "位置不佳": "poor" }[st] || "wait"; }
 function headline(pn) { return pn.headline || pn.status; }
 
+function lsT(f, k) {  // I-035：附 24h 前的值與方向
+  const b = f[k + "_24h"], t = f[k + "_trend"];
+  return b && t ? `<span class="sm ${t === "加多" ? "pos" : t === "減多" ? "neg" : "mut"}" title="24 小時前 ${b.toFixed(2)}">（${t}）</span>` : "";
+}
+function vfLine(v) {  // I-033：只作顯示
+  if (!v || !v.ratio) return "";
+  const t = v.state === "accum" ? `<b class="warn-t">放量不漲（蓄勢）</b>` : v.state === "up" ? '<b class="pos">放量上漲</b>' : v.state === "down" ? '<b class="neg">放量下跌</b>' : "量能平常";
+  return `<div class="q">最近一根 4H：${t}・量比 ${v.ratio}×（對前 20 小時）・漲跌 ${sgn(v.chg * 100, 2)} <span class="sm mut">只作參考</span></div>`;
+}
+function liqLine(l) {  // I-034：只作參考
+  if (!l || !l.price) return "";
+  const b = (x) => x ? `${fmtP(x.low)}～${fmtP(x.high)}（${sgn(x.dist * 100, 1)}，約 ${usd(x.usd)}）` : "—";
+  return `<div class="q">估計爆倉密集帶：下方多單 ${b(l.below[0])}・上方空單 ${b(l.above[0])} <span class="sm mut">模型估算、假設槓桿分布，只作參考</span></div>`;
+}
 function flowBlock(f) {
   if (!f) return "";
   if (!f.available) return `<div class="m">${esc(f.note || "資金數據暫時無法取得")}</div>`;
@@ -440,8 +454,9 @@ function flowBlock(f) {
   const ratio = (v) => v === null || v === undefined ? "—" : v.toFixed(2);
   return `<div class="flow">
     <div><span>持倉量 3h／6h／24h</span><b>${p(f.oi_3h)}／${p(f.oi_6h)}／${p(f.oi_24h)}</b></div>
-    <div><span>資金費率 3 天累計</span><b class="${f.funding_3d > 0.0015 ? "neg" : f.funding_3d < -0.0015 ? "pos" : ""}">${f.funding_3d === undefined ? "—" : sgn(f.funding_3d * 100, 3)}</b></div>
-    <div><span>散戶多空比／大戶多空比</span><b>${ratio(f.retail_ls)}／${ratio(f.top_ls)}</b></div>
+    <div><span>資金費率 3 天累計${f.funding_interval_h ? `（每 ${f.funding_interval_h}h 結算）` : ""}</span><b class="${f.funding_3d > 0.0015 ? "neg" : f.funding_3d < -0.0015 ? "pos" : ""}">${f.funding_3d === undefined ? "—" : sgn(f.funding_3d * 100, 3)}</b></div>
+    ${f.funding_last_8h !== undefined ? `<div><span>最新費率（換算 8h／年化）</span><b>${sgn(f.funding_last_8h * 100, 4)}／${sgn(f.funding_apr * 100, 1)}</b></div>` : ""}
+    <div><span>散戶多空比／大戶多空比</span><b>${ratio(f.retail_ls)}${lsT(f, "retail_ls")}／${ratio(f.top_ls)}${lsT(f, "top_ls")}</b></div>
     <div><span>主動買賣比（4h）</span><b>${ratio(f.taker_buy_ratio_4h)}</b></div>
   </div>`;
 }
@@ -460,6 +475,7 @@ function stateCard(m) {
       ${pn.zones ? `<details class="more"><summary>區間明細（${pn.zones.length} 個；4H 與日線擺動點聚類、資料期間高低點，必要時補整數關卡）</summary>
         <table class="tbl"><thead><tr><th>區間</th><th>距離</th><th>來源</th></tr></thead><tbody>${pn.zones.slice().reverse().map((z) =>
           `<tr><td>${num(z.low)}～${num(z.high)}</td><td class="${z.dist_atr > 0 ? "neg" : z.dist_atr < 0 ? "pos" : ""}">${z.dist_atr > 0 ? "上方 " + z.dist_atr : z.dist_atr < 0 ? "下方 " + (-z.dist_atr) : "價格所在"}${z.dist_atr ? " ATR" : ""}</td><td class="sm">${esc(z.sources.join("、"))}</td></tr>`).join("")}</tbody></table></details>` : ""}
+      ${vfLine(st.volflat)}${liqLine(st.liq)}
       ${flowBlock(st.flow)}
     </div>`;
 }
@@ -539,6 +555,7 @@ function renderValidation(rep, all, curve) {
   const cs = curve ? curve.summary : { equity: [], monthly: [] };
   renderEquity(cs.equity || [], "#bt-equity");
   // 已定案的一次性對照（評分與 1H 確認 v0.4.39、TP1 出場比例 v0.4.49、MACD 最長持有 v0.4.50）：預設不顯示，回測仍照算
+  renderStudies(rep.studies);
   $("#done-compares").hidden = !SHOW_DONE_COMPARES;
   if (SHOW_DONE_COMPARES) { renderScoreCompare(rep.score_compare); renderTp1Compare(rep.tp1_compare); renderHoldCompare(rep.hold_compare); }
 }
@@ -546,6 +563,26 @@ function renderValidation(rep, all, curve) {
 // 2026-12-10 使用者：已定案的對照表與歷次回測記錄不要顯示（回測照算、資料照存）
 const SHOW_DONE_COMPARES = false;
 const SHOW_RUN_HISTORY = false;
+
+function renderStudies(st) {  // R011：I-033 放量不漲、I-034 爆倉密集帶（只作參考）
+  const p1 = (x) => x === null || x === undefined ? "—" : (x * 100).toFixed(2) + "%";
+  const xx = (x) => x === null || x === undefined ? "—" : `<b class="${x >= 1.15 ? "pos" : x <= 0.9 ? "neg" : ""}">${x}×</b>`;
+  if (!st) {
+    $("#study-hint").textContent = "這次回測還沒有這兩項研究（v0.4.56 起才有），請再按一次「執行回測」。";
+    ["#study-vf", "#study-vfsplit", "#study-liq"].forEach((k) => $(k).innerHTML = ""); return;
+  }
+  $("#study-hint").textContent = "放量不漲：4H 成交量 ≥ 前 5 根平均 1.6 倍、該根漲跌 ≤ ±2%。看之後 24 小時的波動是否比平常大（倍數 > 1 才有「蓄勢」意義），以及策略訊號前出現它時，交易是否比較好。爆倉密集帶：幣安只留 30 天持倉量歷史，樣本少；看最大的一帶是不是比另一側同距離的價位更常先被碰到（磁吸），碰到後是不是更常反轉 ≥1%。";
+  const vf = st.volflat;
+  $("#study-vf").innerHTML = vf ? "<thead><tr><th>市場</th><th>事件數</th><th>之後 24h 平均漲跌（絕對值）</th><th>對平常</th><th>之後 24h 高低區間</th><th>對平常</th><th>往上比例</th></tr></thead><tbody>" +
+    vf.rows.concat([vf.total]).map((r) => `<tr${r.market === "合計" ? ' style="font-weight:600"' : ""}><td>${esc(r.market)}</td><td>${r.n}</td><td>${p1(r.abs)} <span class="sm mut">平常 ${p1(r.base_abs)}</span></td><td>${xx(r.abs_x)}</td><td>${p1(r.rng)} <span class="sm mut">平常 ${p1(r.base_rng)}</span></td><td>${xx(r.rng_x)}</td><td>${pct(r.up)}</td></tr>`).join("") + "</tbody>" : "";
+  const sp = st.volflat_split || [];
+  $("#study-vfsplit").innerHTML = sp.length ? "<thead><tr><th>策略・分組（4H）</th><th>筆數</th><th>勝率</th><th>平均每筆</th><th>合計</th></tr></thead><tbody>" +
+    sp.map((r) => `<tr><td colspan="5" class="sm"><b>${esc(r.strategy_name)}</b></td></tr>` + Object.entries(r.groups).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.n}</td><td>${pct(v.win_rate)}</td><td class="${cls(v.avg)}">${uR(v.avg)}</td><td class="${cls(v.total)}">${v.n ? uR(v.total) : "—"}</td></tr>`).join("")).join("") + "</tbody>" : "";
+  const lq = st.liq;
+  $("#study-liq").innerHTML = lq ? "<thead><tr><th>市場</th><th>樣本</th><th>密集帶先被碰到</th><th>對照價位先被碰到</th><th>都沒碰到</th><th>碰到後反轉：密集帶</th><th>碰到後反轉：對照</th></tr></thead><tbody>" +
+    lq.rows.concat([lq.total]).map((r) => `<tr${r.market === "合計" ? ' style="font-weight:600"' : ""}><td>${esc(r.market)}</td><td>${r.n}</td><td>${pct(r.m_first_pct)}</td><td>${pct(r.c_first_pct)}</td><td>${r.n ? pct(r.none / r.n) : "—"}</td><td>${pct(r.m_rev_pct)} <span class="sm mut">${r.m_rev}/${r.m_touch}</span></td><td>${pct(r.c_rev_pct)} <span class="sm mut">${r.c_rev}/${r.c_touch}</span></td></tr>`).join("") + "</tbody>"
+    : '<tbody><tr><td class="mut">爆倉密集帶驗證需要幣安持倉量歷史（示範模式或幣安連不上時沒有）。</td></tr></tbody>';
+}
 
 function renderHoldCompare(rows) {
   const t = $("#holdcmp");
@@ -608,7 +645,7 @@ function renderScoreCompare(rows) {
       Object.entries(r.groups).map(([k, v]) => `<tr${k === (r.live_group || "現行（全部）") ? ' style="font-weight:600"' : ""}><td>${esc(k)}</td><td>${v.n}</td><td>${pct(v.win_rate)}</td><td class="${cls(v.avg)}">${uR(v.avg)}</td><td class="${cls(v.total)}">${v.n ? uR(v.total) : "—"}</td></tr>`).join("")).join("") + "</tbody>";
 }
 
-function usd(x) { return x === null || x === undefined ? "—" : x >= 1e9 ? "$" + (x / 1e9).toFixed(2) + "B" : "$" + (x / 1e6).toFixed(0) + "M"; }
+function usd(x) { return x === null || x === undefined ? "—" : x >= 1e9 ? "$" + (x / 1e9).toFixed(2) + "B" : x >= 1e6 ? "$" + (x / 1e6).toFixed(0) + "M" : "$" + (x / 1e3).toFixed(0) + "K"; }
 
 function renderRadar(d) {
   const rd = d.radar;
@@ -760,6 +797,16 @@ function syncAcct() {
 }
 $("#pos-u").onchange = (e) => { if (+e.target.value > 0) localStorage.setItem("posU", e.target.value); refresh(); };
 
+function renderHealth(h) {  // I-032 資料新鮮度
+  const el = $("#health");
+  if (!h) { el.innerHTML = ""; return; }
+  const bad = h.checks.filter((c) => c.status !== "ok");
+  const col = h.status === "ok" ? "pos" : h.status === "warn" ? "warn-t" : "neg";
+  const icon = (st) => st === "ok" ? "✓" : st === "warn" ? "⚠️" : "❌";
+  el.innerHTML = `<details class="more"><summary>資料狀態：<b class="${col}">${esc(h.label)}</b>${bad.length ? `（${bad.length} 項：${esc(bad.slice(0, 3).map((c) => c.label).join("、"))}${bad.length > 3 ? "…" : ""}）` : ""}</summary>
+    <div class="sm">${h.checks.map((c) => `<div>${icon(c.status)} ${esc(c.label)}：${esc(c.msg)}</div>`).join("")}</div></details>`;
+}
+
 function renderStatic() {
   const ov = state.overview;
   syncAcct();
@@ -767,6 +814,7 @@ function renderStatic() {
   $("#demo-banner").hidden = !ov.demo;
   renderDeploy(ov);
   $("#status-line").textContent = `${ov.timeframe.toUpperCase()} K 線・最近掃描 ${tw(ov.last_scan)}（台灣時間）・來源順序 ${ov.sources.join(" → ")}`;
+  renderHealth(ov.health);
   $("#rules").innerHTML = `
     <h3>策略（每個指標只負責一件事）</h3>
     <ul>
@@ -794,7 +842,8 @@ function renderStatic() {
     <h3>資金異動</h3>
     <ul>
       <li>資料來自幣安合約公開數據：持倉量（OI）、資金費率、散戶與大戶多空比、主動買賣比。</li>
-      <li>加密貨幣 OI 3 小時變動 ≥ 5% 或 24 小時 ≥ 15%（小幣 10%／30%，黃金、原油 3%／10%）記為事件；依價格與 OI 方向分為新多單進場、新空單進場、空單回補、多單平倉。資金費率 3 天累計超過 ±0.15% 標示擁擠。</li>
+      <li>加密貨幣 OI 3 小時變動 ≥ 5% 或 24 小時 ≥ 15%（小幣 10%／30%，黃金、原油 3%／10%）記為事件；依價格與 OI 方向分為新多單進場、新空單進場、空單回補、多單平倉。資金費率 3 天累計超過 ±0.15% 標示擁擠；「3 天」按時間取資料，各幣結算週期（1／4／8 小時）不同，單次費率換算成 8 小時口徑再比較與評分。多空比附 24 小時前的值，標「加多／減多／持平」（變化 ≥ 5%）。</li>
+      <li>放量不漲（4H 成交量 ≥ 前 5 根平均 1.6 倍、漲跌 ≤ ±2%）與估計爆倉密集帶（10 天持倉量＋主動買賣、假設槓桿分布）只作參考顯示，不影響通知與模擬單；回測區有它們的驗證結果。</li>
       <li>24 小時已大幅移動的事件標「已大幅移動」，避免追高殺低；每個事件都追蹤之後 4／24 小時價格，檢驗它到底有沒有用。</li>
     </ul>
     <h3>統計口徑</h3>
@@ -911,6 +960,15 @@ function renderChart() {
     g += `<line x1="${x}" x2="${x}" y1="${Y(c[2])}" y2="${Y(c[3])}" stroke="${col}"/>` +
       `<rect x="${x - bw * 0.35}" y="${Y(Math.max(c[1], c[4]))}" width="${Math.max(1, bw * 0.7)}" height="${Math.max(1, Math.abs(Y(c[1]) - Y(c[4])))}" fill="${col}"${d.forming && i === n - 1 ? ' opacity=".55"' : ""}/>`;
   });
+  // I-034 估計爆倉密集帶（最大的 2 帶；下方多單、上方空單；只作參考）
+  const lq = CV.tf !== "1d" && d.liq;
+  if (lq) {
+    [["below", "#ff6b6b"], ["above", "#2ecc8f"]].forEach(([k, col]) => (lq[k] || []).slice(0, 2).forEach((x) => {
+      if (x.high < lo || x.low > hi) return;
+      const y1 = Y(Math.min(hi, x.high)), y2 = Y(Math.max(lo, x.low));
+      g += `<rect x="0" width="${W - PR}" y="${y1}" height="${Math.max(2, y2 - y1)}" fill="${col}" opacity=".10"><title>估計${k === "below" ? "多單" : "空單"}爆倉密集帶 ${fmtP(x.low)}～${fmtP(x.high)}，約 ${usd(x.usd)}</title></rect>`;
+    }));
+  }
   // 現價線
   if (last) g += `<line x1="0" x2="${W - PR}" y1="${Y(last)}" y2="${Y(last)}" stroke="#9cc7ff" stroke-dasharray="2 3"/><rect x="${W - PR + 2}" y="${Y(last) - 9}" width="${PR - 4}" height="18" rx="3" fill="#1c6b8a"/><text x="${W - PR + 6}" y="${Y(last) + 4}" fill="#fff" font-size="${FS}">${fmtP(last)}</text>`;
   // 歷史訊號：▲ 做多（K 線下方）、▼ 做空（上方）；出場點 ●（綠＝賺、紅＝賠）
@@ -972,6 +1030,8 @@ function renderChart() {
     <div class="cv-box"><div class="k">市場狀態（四道門，4 小時）</div><div>${pn.status ? `<span class="badge ${statusClass(pn.status)}">${esc(headline(pn))}</span>` : "—"}</div></div>
     <div class="cv-box"><div class="k">MACD（${esc(s.tf_name)}）</div><div>${esc(s.macd || "—")}</div></div>
     <div class="cv-box"><div class="k">成交量</div><div>${s.vol_ratio ? (s.vol_ratio >= 1.5 ? "放量" : s.vol_ratio <= 0.7 ? "縮量" : "量能平常") + `・${s.vol_ratio}×` : "—"}</div><div class="sm mut">最近一根已收盤 K 線相對前 20 根平均</div></div>
+    ${d.volflat && d.volflat.ratio ? `<div class="cv-box"><div class="k">放量不漲（4H，只作參考）</div><div>${d.volflat.state === "accum" ? '<b class="warn-t">放量不漲（蓄勢）</b>' : esc(d.volflat.label || "沒有")}・量比 ${d.volflat.ratio}×</div></div>` : ""}
+    ${d.liq && d.liq.price ? `<div class="cv-box"><div class="k">估計爆倉密集帶（只作參考）</div><div class="sm">下方多單：${(d.liq.below || []).slice(0, 2).map((x) => `${fmtP(x.low)}～${fmtP(x.high)}（${usd(x.usd)}）`).join("、") || "—"}<br>上方空單：${(d.liq.above || []).slice(0, 2).map((x) => `${fmtP(x.low)}～${fmtP(x.high)}（${usd(x.usd)}）`).join("、") || "—"}</div><div class="sm mut">用 10 天持倉量與主動買賣估算、假設槓桿分布；圖上淡色帶（4H／1H 圖）。${tw(d.liq.at)} 更新</div></div>` : ""}
     <div class="cv-box"><div class="k">進行中的策略訊號</div><div>${(d.current || []).length ? d.current.map((r) => `<a href="#" data-pick="${r.id}" class="${r.direction === "LONG" ? "pos" : "neg"}">${r.direction === "LONG" ? "做多" : "做空"}・${esc(r.strategy_name)}</a>`).join("<br>") : '<span class="mut">目前沒有</span>'}</div></div>`;
   // 圖上訊號列表
   const list = (d.signals || []).slice().reverse();
