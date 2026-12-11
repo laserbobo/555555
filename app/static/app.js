@@ -35,7 +35,7 @@ function marketName(k) {
   return m ? m.name : k;
 }
 function resultTag(s) {
-  if (s.mode === "late") return '<span class="tag late">遲到</span>';
+  if (s.mode === "late") return `<span class="tag late" title="收盤後超過 15 分鐘才偵測到${s.paper ? "" : "，沒開模擬單"}">遲到${s.paper ? "" : "・沒開單"}</span>`;
   if (s.status === "OPEN") return '<span class="tag open">進行中</span>';
   if (s.exit_reason === "STOP") return '<span class="tag sl">止損</span>';
   if (s.exit_reason === "TIMEOUT") return '<span class="tag to">到期</span>';
@@ -377,7 +377,7 @@ function miniChart(sig) {
 
 async function openSignal(id) {
   const s = await getJSON(`/api/signals/${id}`);
-  const modeText = { live: "即時發布", late: "遲到（偵測晚於收盤 15 分鐘，不計入即時績效）", backtest: "歷史回測" }[s.mode];
+  const modeText = { live: "即時發布", late: "遲到（偵測晚於收盤 15 分鐘，不開模擬單、不計入績效、不通知）", backtest: "歷史回測" }[s.mode];
   const exitText = { STOP: "止損", TP: "達到目標", BE: "保本出場", TIMEOUT: "持有到期", RULE: "規則出場（收盤觸發出場條件）", INVALID: "無效" }[s.exit_reason] || "進行中";
   location.hash = `signal-${id}`;
   $("#modal-body").innerHTML = `

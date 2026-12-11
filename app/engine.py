@@ -206,6 +206,9 @@ class Engine:
                     g = grade_signal(bars[: sig.bar_index + 1], sig.direction, strat,
                                      (sig.params or {}).get("break_level"), sig=sig)
                     paper, why = self._paper_rule(market, strat, g["grade"], sig)
+                    if mode == "late" and paper:
+                        # 使用者 2026-12-11：遲到（收盤後超過 15 分鐘才偵測到）不開模擬單、不算績效、不通知
+                        paper, why = False, "觀察：遲到（偵測晚於收盤 15 分鐘），不開模擬單"
                     trial = paper and why.startswith("試驗組")
                     radar_paper = paper and market.kind == "radar"
                     checks = self._checks(market, strat, sig, bars, g, mode)
