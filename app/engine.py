@@ -378,6 +378,8 @@ class Engine:
     @staticmethod
     def _blocked(existing: list[dict], bar_close: int) -> bool:
         for e in existing:
+            if e.get("mode") == "late":
+                continue  # 遲到訊號不開單、不顯示（使用者 2026-12-11），不擋後面的新訊號
             if e["bar_close_ts"] <= bar_close and (e["exit_ts"] is None or e["exit_ts"] > bar_close):
                 return True
         return False

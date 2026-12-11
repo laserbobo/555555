@@ -264,8 +264,9 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             return {"mode": mode, "market": market, "available": True, "run_id": rep.get("run_id"),
                     "summary": summarise(total), "by_strategy": per, "recent": [], "late_count": 0}
         since = int(store.get_meta("paper_since") or 0)
-        sigs = [as_ret(x) for x in store.signals(market=market, strategy=strategy, mode="live") +
-                store.signals(market=market, strategy=strategy, mode="late")]
+        # 使用者 2026-12-11：遲到訊號不開單、不算績效，也不顯示在最近訊號（資料庫照留）
+        sigs = [as_ret(x) for x in store.signals(market=market, strategy=strategy, mode="live")]
+        late_n = len(store.signals(market=market, strategy=strategy, mode="late"))
         opened = [x for x in sigs if x["detected_at"] >= since and (x.get("params") or {}).get("paper")]
         paper = [x for x in opened if not (x.get("params") or {}).get("trial") and not (x.get("params") or {}).get("radar_paper")]
         radar_sigs = [x for x in opened if (x.get("params") or {}).get("radar_paper")]
@@ -294,7 +295,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             v.pop("equity"), v.pop("monthly")
         recent = sorted(sigs, key=lambda x: (x["bar_ts"], x["id"]), reverse=True)[:30]
         return {"mode": mode, "market": market, "available": bool(paper), "summary": summarise(paper),
-                "by_strategy": per, "late_count": 0, "watch_count": len(watch), "trial": trial,
+                "by_strategy": per, "late_count": late_n, "watch_count": len(watch), "trial": trial,
                 "radar_paper": {"summary": rsum, "by_strategy": rper},
                 "recent": [dict(_brief(x), archived=x["detected_at"] < since) for x in recent]}
 
@@ -342,7 +343,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         """模擬持倉：上線後發布、尚未出場的訊號，用即時價算浮動損益（已扣手續費、滑價、資金費率，
         與結算規則一致；TP1 已分批出場的單＝已實現部分（有 TP2 70%、無 TP2 50%）＋其餘浮動）。
         floats：所有進行中的即時訊號（含不開模擬單的）的浮動值，給「最近訊號」表用。"""
-        sigs = [sg for sg in store.signals(status="OPEN") if sg["mode"] in ("live", "late")]
+        sigs = [sg for sg in store.signals(status="OPEN") if sg["mode"] == "live"]   # 遲到訊號不顯示（2026-12-11）
         prices = await _live_prices({sg["market"] for sg in sigs})
         now = time.time()
         since = int(store.get_meta("paper_since") or 0)
@@ -367,7 +368,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         """通知中心：即時／遲到訊號＋資金異動，新的在前。"""
         val = _validation(store)
         items = []
-        for sg in store.signals(mode="live") + store.signals(mode="late"):
+        for sg in store.signals(mode="live"):   # 遲到訊號不通知、不顯示（使用者 2026-12-11）
             m = MARKET_BY_KEY.get(sg["market"])
             v = val.get(sg["strategy"], "尚未驗證")
             low = v != "通過" or (m is not None and m.kind == "radar")
@@ -569,7 +570,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                         c1 = store.load_candles(src, market, "1h", 1200)
                 except Exception as e:  # noqa: BLE001
                     log.warning("chart 1h %s: %s", market, e)
-        sigs = store.signals(market=market)   # 即時、遲到與歷史回測訊號都標（回測的用空心標記）
+        sigs = [x for x in store.signals(market=market) if x["mode"] != "late"]   # 即時與歷史回測訊號都標（回測的用空心標記）；遲到的不顯示（2026-12-11）
         return {"market": market, "name": m.name, "kind": m.kind, "source": src, "ticker": st.get("ticker"),
                 "panel": st.get("panel"),
                 **chart_payload(tf, c4, c1, sigs, bars, now, STRATEGY_NAMES)}
