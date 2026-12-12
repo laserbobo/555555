@@ -1000,6 +1000,7 @@ async def run_backtest(settings: Settings, store: Store, sources: dict, log=prin
     liq_parts: list[dict] = []
     calib: list[dict] = []
     fo_parts: list[dict] = []
+    fruns: dict = {}
     # 一次只把一個市場的歷史放進記憶體（1GB 主機），算完就丟
     for k, m in enumerate(markets, start=1):
         hist = {}
@@ -1040,6 +1041,16 @@ async def run_backtest(settings: Settings, store: Store, sources: dict, log=prin
             cost = 2 * (settings.costs.fee_rate + settings.costs.slippage_rate)
             for st in R012_STRATS:
                 r012.annotate(m.key, c4, [t for t in p.get((st, "4h"), []) if t.get("market") == m.key])
+            h1c = [c for c in hist.get("1h", (None, []))[1] if c.ts + 3600 <= time.time()]
+            sub4 = _sub_map(h1c, TF_SECONDS["4h"]) if h1c else None
+            if len(c4) > WARMUP["4h"] + 200:
+                for st in R012_STRATS:
+                    sigs = ALL_DETECTORS[st](c4)
+                    flags = EXIT_FLAGS[st](c4) if st in EXIT_FLAGS else None
+                    for fk, fs in r012.filter_signals(c4, sigs).items():
+                        ft = simulate(st, c4, "4h", settings, sub4, market_key=m.key, sigs=fs, flags=flags,
+                                      with_grade=False)
+                        fruns.setdefault((st, fk), []).extend({**t, "market": m.key} for t in ft)
             if len(c4) > r012.LOOKBACK + 100:
                 calib.append(r012.cone_calibration(m.key, c4))
                 fo_parts.append(r012.fakeout_study(m.key, c4, cost))
@@ -1049,6 +1060,8 @@ async def run_backtest(settings: Settings, store: Store, sources: dict, log=prin
     rep = assemble(rows, pooled, settings)
     rep["studies"] = studies_report(vf_parts, vf_accum, liq_parts, pooled)
     rep["r012"] = r012.report(pooled, [(st, "4h") for st in R012_STRATS], STRATEGY_NAMES, calib, fo_parts, data_info)
+    rep["r012"]["filters"] = r012.filter_compare(fruns, list(R012_STRATS), STRATEGY_NAMES)
+    rep["r012"]["split_year"] = r012.SPLIT_YEAR
     rep.update({"run_id": run_id, "started_at": started, "finished_at": int(time.time()),
                 "trigger": trigger, "data": data_info,
                 "synthetic": settings.demo_mode})

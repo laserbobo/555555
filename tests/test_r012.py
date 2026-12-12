@@ -82,3 +82,28 @@ def test_annotate_and_report():
     assert sum(g["n"] for g in row["daily"]) == len(trades)
     assert sum(y["n"] for y in row["yearly"]) == len(trades)
     assert rep["strategies"][-1]["strategy"] == "all"
+
+
+def test_filter_signals_use_only_past():
+    from types import SimpleNamespace as NS
+    c = bars(walk(1200, seed=9), spread=0.3)
+    sigs = [NS(bar_index=k, direction="LONG" if k % 2 else "SHORT") for k in range(300, 1100, 5)]
+    a = r012.filter_signals(c, sigs)
+    assert len(a["base"]) == len(sigs)
+    assert set(map(id, a["both"])) <= set(map(id, a["no_daily_against"])) & set(map(id, a["no_high_vol"]))
+    # 改掉第 1000 根以後的資料，不影響第 1000 根以前訊號的過濾結果
+    c2 = c[:1001] + [Candle(x.ts, x.open, x.high * 2, x.low / 2, x.close * 1.5, x.volume) for x in c[1001:]]
+    b = r012.filter_signals(c2, sigs)
+    for k in r012.FILTERS:
+        assert [s.bar_index for s in a[k] if s.bar_index <= 1000] == [s.bar_index for s in b[k] if s.bar_index <= 1000]
+
+
+def test_filter_compare_shape():
+    ts = [{"bar_close_ts": 1_600_000_000 + k * 86400 * 20, "exit_ts": 1_600_000_000 + k * 86400 * 20 + 3600,
+           "net_r": 1.0 if k % 2 else -1.0, "risk_pct": 1.0} for k in range(100)]
+    runs = {("s", fk): ts for fk in r012.FILTERS}
+    out = r012.filter_compare(runs, ["s"], {"s": "S"})
+    assert out[-1]["strategy"] == "all"
+    row = out[0]["rows"][0]
+    assert row["early"]["n"] + row["late"]["n"] == row["all"]["n"] == 100
+    assert row["all"]["max_dd"] <= 0

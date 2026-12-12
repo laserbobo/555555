@@ -403,3 +403,73 @@ def report(pooled: dict, strategies: list[tuple[str, str]], names: dict, calib: 
             "cone": {"rows": calib + ([calib_total(calib)] if calib else []), "lookback": LOOKBACK, "horizon": HORIZON},
             "fakeout": fakeout_summary(fo_parts) if fo_parts else None,
             "history": [d for d in data if d["tf"] == "4h"]}
+
+
+# ---------------- 候選過濾規則對照（2026-12-12 使用者看完 R012 回測後要求）----------------
+# 只用進場當下已知的資料：行情狀態＝訊號 K 線收盤時（含）以前算出；日線方向＝訊號 K 線收盤時已收盤的最後一根日線。
+FILTERS = {
+    "base": "現行（不過濾）",
+    "no_daily_against": "跳過日線逆向",
+    "no_high_vol": "跳過高波動",
+    "both": "兩者都跳過",
+}
+SPLIT_YEAR = 2024   # 前段 2020–2023、後段 2024–2026
+
+
+def filter_signals(c: list[Candle], sigs: list) -> dict[str, list]:
+    """把同一批訊號依四種規則過濾（每種規則再各自模擬，空出的持倉位可以讓後面的訊號進場，與即時相同）。"""
+    reg = regime_series(c)
+    dser = daily_bias_series(c)
+    out = {k: [] for k in FILTERS}
+    for s in sigs:
+        i = s.bar_index
+        if i >= len(c):
+            continue
+        against = bias_at(dser, c[i].ts + TF4) not in (None, s.direction)
+        hv = reg[i] == "高波動"
+        out["base"].append(s)
+        if not against:
+            out["no_daily_against"].append(s)
+        if not hv:
+            out["no_high_vol"].append(s)
+        if not against and not hv:
+            out["both"].append(s)
+    return out
+
+
+def _dd_ret(rs_by_exit: list[tuple[int, float]]) -> float:
+    cum = peak = dd = 0.0
+    for _, r in sorted(rs_by_exit):
+        cum += r
+        peak = max(peak, cum)
+        dd = min(dd, cum - peak)
+    return dd
+
+
+def _fstat(ts: list[dict]) -> dict:
+    from app.metrics import as_ret
+    rs = [(t.get("exit_ts") or t["bar_close_ts"], as_ret(t)["net_r"]) for t in ts if t.get("net_r") is not None]
+    n = len(rs)
+    tot = sum(r for _, r in rs)
+    return {"n": n, "win_rate": round(sum(1 for _, r in rs if r > 0) / n, 4) if n else None,
+            "avg": tot / n if n else None, "total": tot, "max_dd": _dd_ret(rs)}
+
+
+def filter_compare(runs: dict, strategies: list[str], names: dict) -> list[dict]:
+    """runs: {(策略, 規則): [交易…]}（各市場合併）→ 每個策略＋四策略合計：各規則全期、前段、後段、逐年。"""
+    out = []
+    for st in list(strategies) + ["all"]:
+        rows = []
+        for fk, label in FILTERS.items():
+            ts = [t for s in (strategies if st == "all" else [st]) for t in runs.get((s, fk), [])]
+            early = [t for t in ts if year_of(t["bar_close_ts"]) < SPLIT_YEAR]
+            late = [t for t in ts if year_of(t["bar_close_ts"]) >= SPLIT_YEAR]
+            years = {}
+            for t in ts:
+                years.setdefault(year_of(t["bar_close_ts"]), []).append(t)
+            rows.append({"filter": fk, "label": label, "all": _fstat(ts), "early": _fstat(early), "late": _fstat(late),
+                         "years": {str(y): {k: v for k, v in _fstat(g).items() if k in ("n", "total")}
+                                   for y, g in sorted(years.items())}})
+        if rows[0]["all"]["n"]:
+            out.append({"strategy": st, "strategy_name": "四策略合計" if st == "all" else names[st], "rows": rows})
+    return out
