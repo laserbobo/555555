@@ -461,17 +461,6 @@ function flowBlock(f) {
   </div>`;
 }
 
-// R012（I-037～I-039）：行情狀態、24 小時波動錐、最近突破／掃損。只顯示，不影響通知與模擬單
-function r012Line(q) {
-  if (!q.regime && !q.cone && !q.breakout) return "";
-  const rc = { "趨勢多": "pos", "趨勢空": "neg", "震盪": "mut", "高波動": "neg" }[q.regime] || "";
-  const c = q.cone;
-  const cone = c ? `24h 波動錐 68%：${num(c.p16)}～${num(c.p84)}・95%：${num(c.p2)}～${num(c.p97)}` : "";
-  const b = q.breakout;
-  const bo = b ? `・最近${b.side === "up" ? "向上" : "向下"}${esc(b.kind)} ${num(b.level)}（${b.bars_ago} 根前，<b>${esc(b.status)}</b>）` : "";
-  return `<div class="q" title="R012 研究，只顯示，不影響通知與模擬單">行情狀態 <b class="${rc}">${esc(q.regime || "—")}</b>${cone ? "・" + cone : ""}${bo}</div>`;
-}
-
 function stateCard(m) {
     const st = m.status || {};
     const pn = st.panel;
@@ -482,7 +471,6 @@ function stateCard(m) {
       <div class="h"><b>${esc(m.name)}${chartBtn(m.key)}</b><span class="badge ${statusClass(pn.status)}">${esc(headline(pn))}</span></div>
       <ul class="doors">${(pn.doors || []).map((d) => `<li class="${d.ok ? "ok" : "no"}"><i>${d.ok ? "✓" : "✗"}</i><b>${esc(d.name)}</b> ${esc(d.text)}</li>`).join("")}</ul>
       <div class="q">日線 ${esc(q.daily_bias || "—")}${q.against_daily ? '<span class="neg">（逆日線）</span>' : ""}・ADX ${q.adx ?? "—"}${q.adx >= 25 ? "（有趨勢）" : "（弱）"}・震盪指數 ${q.chop ?? "—"}${q.chop > 61.8 ? "（盤整）" : ""}・MACD ${esc(q.macd_hist || "—")}</div>
-      ${SHOW_R012_DONE ? r012Line(q) : ""}
       <div class="q">最近支撐 ${zone(pn.support)}${pn.support ? `（距 ${pn.support.dist_atr} ATR）` : ""}・最近壓力 ${zone(pn.resistance)}${pn.resistance ? `（距 ${pn.resistance.dist_atr} ATR）` : ""}・ATR ${num(pn.atr)}</div>
       ${pn.zones ? `<details class="more"><summary>區間明細（${pn.zones.length} 個；4H 與日線擺動點聚類、資料期間高低點，必要時補整數關卡）</summary>
         <table class="tbl"><thead><tr><th>區間</th><th>距離</th><th>來源</th></tr></thead><tbody>${pn.zones.slice().reverse().map((z) =>
@@ -568,8 +556,6 @@ function renderValidation(rep, all, curve) {
   const cs = curve ? curve.summary : { equity: [], monthly: [] };
   renderEquity(cs.equity || [], "#bt-equity");
   // 已定案的一次性對照（評分與 1H 確認 v0.4.39、TP1 出場比例 v0.4.49、MACD 最長持有 v0.4.50）：預設不顯示，回測仍照算
-  $("#r012-wrap").hidden = !SHOW_R012;
-  if (SHOW_R012) renderR012(rep.r012);
   $("#done-compares").hidden = !SHOW_DONE_COMPARES;
   if (SHOW_DONE_COMPARES) { renderStudies(rep.studies); renderCooldownCompare(rep.cooldown_compare); renderScoreCompare(rep.score_compare); renderTp1Compare(rep.tp1_compare); renderHoldCompare(rep.hold_compare); }
 }
@@ -579,71 +565,6 @@ const SHOW_DONE_COMPARES = false;
 const SHOW_RUN_HISTORY = false;
 // 2026-12-11 使用者看完回測不採用放量不漲、爆倉密集帶：市場卡片與圖表都不顯示（後端照算，改 true 可再打開）
 const SHOW_R011 = false;
-// 2026-12-12 使用者：回測看完不需要的結果直接從頁面拿掉（後端照算）。R012 已判定無用：行情狀態與順逆勢分組、
-// TP1／止損 24h 觸及機率、波動錐校準、假突破表、市場卡的行情狀態／波動錐那行。保留：過濾規則對照、超級趨勢疊加、日線方向、逐年
-const SHOW_R012_DONE = false;
-// 2026-12-12 使用者跑完 BTC／ETH／SOL：疊在超級趨勢上線規則上的過濾沒有增益 → R012 全部不採用，整區隱藏
-const SHOW_R012 = false;
-
-function renderR012(r) {  // R012：行情狀態、日線共振、波動錐／目標價概率、假突破、歷年
-  const hint = $("#r012-hint");
-  const box = $("#r012-body");
-  if (!r) { hint.textContent = "這次回測還沒有 R012 研究（v0.4.61 起才有），請再按一次「執行回測」。"; box.innerHTML = ""; return; }
-  const yrs = (r.history || []).filter((d) => d.from).map((d) => `${esc(d.market)} ${tw(d.from, true).slice(0, 7)} 起`).join("・");
-  hint.innerHTML = `只作研究，不影響通知與模擬單；有效再由你決定是否納入規則。口徑與主回測相同：目前上線的四個策略、4H、全部市場合計、每筆倉位 ${posU()} U、已扣手續費、滑價與資金費率、止損 > 10% 不做。「對其餘」＝這組與其他交易比，兩組都 ≥ 30 筆且差距超過 2 個標準誤才算明顯，否則可能只是運氣。歷史長度：${yrs || "—"}（交易所能給的最長 4H）。已判定無用的研究（行情狀態分組、觸及機率、波動錐校準、假突破）不再顯示。`;
-  const vsc = (v) => `<span class="${v === "明顯較好" ? "pos" : v === "明顯較差" ? "neg" : "mut"}">${esc(v)}</span>`;
-  const tbl = (title, rows) => rows && rows.length ? `<tr><td colspan="6" class="sm mut">${title}</td></tr>` + rows.map((g) => `<tr><td>${esc(g.group)}</td><td>${g.n}</td><td>${pct(g.win_rate)}</td><td class="${cls(g.avg)}">${uR(g.avg)}</td><td class="${cls(g.total)}">${uR(g.total)}</td><td>${vsc(g.vs_rest)}</td></tr>`).join("") : "";
-  const sts = r.strategies || [];
-  let h = "";
-  const lf = r.live_filters;
-  if (lf && lf.rows && lf.rows.length) {
-    const sy = r.split_year || 2024;
-    const yrs = [...new Set(lf.rows.flatMap((x) => Object.keys(x.years)))].sort();
-    h += `<h4 class="h3">超級趨勢：現行上線規則再疊過濾 <small class="mut">（上線規則＝4H 訊號後第一根 1H 收盤順向、1H 收盤後分數 ≥ ${lf.gate}，進場價＝1H 收盤；與「評分與 1H 確認對照」同口徑，從主回測訊號中挑出、不重排持倉位；已扣手續費、滑價、資金費率；前段＝${sy - 1} 年以前、後段＝${sy} 年起；粗體＝現行上線）</small></h4>`;
-    h += `<div class="panel"><table class="tbl"><thead><tr><th>規則</th><th>筆數</th><th>勝率</th><th>合計</th><th>最大回撤</th><th>前段合計</th><th>後段合計</th></tr></thead><tbody>
-      ${lf.rows.map((x) => `<tr${x.filter === "base" ? ' style="font-weight:600"' : ""}><td>${esc(x.label)}</td><td>${x.all.n}</td><td>${pct(x.all.win_rate)}</td><td class="${cls(x.all.total)}">${uR(x.all.total)}</td><td class="neg">${uR(x.all.max_dd)}</td><td class="${cls(x.early.total)}">${uR(x.early.total)}<div class="sm mut">${x.early.n} 筆</div></td><td class="${cls(x.late.total)}">${uR(x.late.total)}<div class="sm mut">${x.late.n} 筆</div></td></tr>`).join("")}
-      </tbody></table></div>
-      <div class="panel"><table class="tbl"><thead><tr><th>逐年合計</th>${lf.rows.map((x) => `<th>${esc(x.label.replace(/（.*）/, "").replace("上線規則＋", "＋"))}</th>`).join("")}</tr></thead><tbody>
-      ${yrs.map((y) => `<tr><td>${y}</td>${lf.rows.map((x) => { const v = x.years[y]; return v ? `<td class="${cls(v.total)}">${uR(v.total)}<div class="sm mut">${v.n} 筆</div></td>` : "<td>—</td>"; }).join("")}</tr>`).join("")}
-      </tbody></table></div>`;
-  }
-  const fl = r.filters || [];
-  if (fl.length) {
-    const sy = r.split_year || 2024;
-    const yrs = [...new Set(fl.flatMap((s) => s.rows.flatMap((x) => Object.keys(x.years))))].sort();
-    const best = (rows, k) => Math.max(...rows.map((x) => x[k].total));
-    h += `<h4 class="h3">候選過濾規則對照 <small class="mut">（同一批訊號依規則過濾後重新模擬，空出的持倉位會讓後面的訊號進場，與即時相同；日線方向與行情狀態只用訊號 K 線收盤當下已知的資料；前段＝${sy - 1} 年以前、後段＝${sy} 年起；粗體＝現行）</small></h4>`;
-    h += fl.map((s) => `<details class="more"${s.strategy === "all" ? " open" : ""}><summary><b>${esc(s.strategy_name)}</b></summary>
-      <div class="panel"><table class="tbl"><thead><tr><th>規則</th><th>筆數</th><th>勝率</th><th>合計</th><th>最大回撤</th><th>前段合計</th><th>後段合計</th></tr></thead><tbody>
-      ${s.rows.map((x) => `<tr${x.filter === "base" ? ' style="font-weight:600"' : ""}><td>${esc(x.label)}</td><td>${x.all.n}</td><td>${pct(x.all.win_rate)}</td><td class="${cls(x.all.total)}">${uR(x.all.total)}</td><td class="neg">${uR(x.all.max_dd)}</td><td class="${cls(x.early.total)}">${uR(x.early.total)}<div class="sm mut">${x.early.n} 筆</div></td><td class="${cls(x.late.total)}">${uR(x.late.total)}<div class="sm mut">${x.late.n} 筆</div></td></tr>`).join("")}
-      </tbody></table></div>
-      <div class="panel"><table class="tbl"><thead><tr><th>逐年合計</th>${s.rows.map((x) => `<th>${esc(x.label.replace("（不過濾）", ""))}</th>`).join("")}</tr></thead><tbody>
-      ${yrs.map((y) => `<tr><td>${y}</td>${s.rows.map((x) => { const v = x.years[y]; return v ? `<td class="${cls(v.total)}">${uR(v.total)}<div class="sm mut">${v.n} 筆</div></td>` : "<td>—</td>"; }).join("")}</tr>`).join("")}
-      </tbody></table></div></details>`).join("");
-  }
-  h += '<h4 class="h3">各策略：日線方向分組與逐年</h4>';
-  h += sts.map((s) => `<details class="more"${s.strategy === "all" ? " open" : ""}><summary><b>${esc(s.strategy_name)}</b>：全部 ${s.all.n} 筆・平均 <span class="${cls(s.all.avg)}">${uR(s.all.avg)}</span>・合計 <span class="${cls(s.all.total)}">${uR(s.all.total)}</span></summary>
-    <div class="panel"><table class="tbl"><thead><tr><th>分組</th><th>筆數</th><th>勝率</th><th>平均每筆</th><th>合計</th><th>對其餘</th></tr></thead><tbody>
-    ${SHOW_R012_DONE ? tbl("I-038 進場時行情狀態", s.regime) + tbl("I-038 趨勢狀態下：順勢 vs 逆勢", s.trend_dir) : ""}${tbl("I-040 日線方向（同向＝日線共振）", s.daily)}
-    ${SHOW_R012_DONE ? tbl("I-037 TP1 在 24 小時內被碰到的歷史機率", s.tp1_odds) + tbl("I-037 止損在 24 小時內被碰到的歷史機率", s.sl_odds) : ""}</tbody></table></div>
-    <div class="panel"><table class="tbl"><thead><tr><th>歷年（台灣時間）</th><th>筆數</th><th>勝率</th><th>平均每筆</th><th>合計</th><th>市場</th></tr></thead><tbody>
-    ${s.yearly.map((y) => `<tr><td>${y.year}</td><td>${y.n}</td><td>${pct(y.win_rate)}</td><td class="${cls(y.avg)}">${uR(y.avg)}</td><td class="${cls(y.total)}"><b>${uR(y.total)}</b></td><td class="sm mut">${esc(y.markets.join("、"))}</td></tr>`).join("")}</tbody></table></div></details>`).join("");
-  const cn = r.cone;
-  if (SHOW_R012_DONE && cn && cn.rows.length) {
-    h += `<h4 class="h3">I-037 波動錐準不準 <small class="mut">（用過去 ${cn.lookback} 根 4H 推未來 ${cn.horizon * 4} 小時；實際落在 68%／95% 區間的比例應接近 68%／95%）</small></h4>`;
-    h += '<div class="panel"><table class="tbl"><thead><tr><th>市場</th><th>次數</th><th>落在 68% 區間</th><th>落在 95% 區間</th><th>68% 區間平均寬度</th></tr></thead><tbody>' +
-      cn.rows.map((x) => `<tr${x.market === "合計" ? ' style="font-weight:600"' : ""}><td>${esc(x.market)}</td><td>${x.n}</td><td>${pct(x.cov68)}</td><td>${pct(x.cov95)}</td><td>${x.width68 === null ? "—" : (x.width68 * 100).toFixed(1) + "%"}</td></tr>`).join("") + "</tbody></table></div>";
-  }
-  const fo = r.fakeout;
-  if (SHOW_R012_DONE && fo) {
-    const p = fo.params;
-    const cell = (x) => x.n ? `<span class="${cls(x.avg)}">${uR(x.avg)}</span><div class="sm mut">${x.n} 筆・勝率 ${pct(x.win_rate)}</div>` : "—";
-    h += `<h4 class="h3">I-039 假突破／真突破／掃損 <small class="mut">（收盤突破前 ${p.n} 根高低點 ≥ ${p.buf_atr} ATR；${p.k} 根內收盤回到突破位以內＝假突破；影線刺穿但收盤收回＝掃損；每筆持有 ${p.hold * 4} 小時，扣手續費與滑價、未含資金費率，平均每筆以倉位 ${posU()} U 換算）</small></h4>`;
-    h += '<div class="panel"><table class="tbl"><thead><tr><th>市場</th><th>突破次數</th><th>假突破比例</th><th>放量突破／一般突破的假突破比例</th><th>A 突破立刻追</th><th>B 等 3 根站穩才進</th><th>C 掃損後反向做</th></tr></thead><tbody>' +
-      fo.rows.map((x) => `<tr${x.market === "合計" ? ' style="font-weight:600"' : ""}><td>${esc(x.market)}</td><td>${x.breakouts}</td><td>${pct(x.fake_rate)}</td><td>${pct(x.fake_rate_big)}／${pct(x.fake_rate_small)}</td><td>${cell(x.A)}</td><td>${cell(x.B)}</td><td>${cell(x.C)}</td></tr>`).join("") + "</tbody></table></div>";
-  }
-  box.innerHTML = h;
-}
 
 function renderStudies(st) {  // R011：I-033 放量不漲、I-034 爆倉密集帶（只作參考）
   const p1 = (x) => x === null || x === undefined ? "—" : (x * 100).toFixed(2) + "%";
