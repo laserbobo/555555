@@ -1,0 +1,48 @@
+# 本機：docker compose up -d app          → http://localhost:8000
+# 雲端（含 HTTPS）：docker compose --profile https up -d
+services:
+  app:
+    build:
+      context: .
+      args:
+        GIT_COMMIT: ${GIT_COMMIT:-}
+        BUILD_TIME: ${BUILD_TIME:-}
+    image: trading-intel-app:latest   # 固定名稱：自動更新用來保留上一版映像（:prev）以便退回
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - app_data:/data   # 具名 volume：自動符合容器內非 root 使用者的權限
+    ports:
+      - "${APP_BIND:-127.0.0.1}:8000:8000"
+    # 記憶體上限：讓 1 GB 的免費主機（E2.1.Micro）也能穩定運作；實際用量約 80–150 MB
+    mem_limit: 384m
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+  caddy:
+    image: caddy:2
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on: [app]
+    environment:
+      # 請在 .env 設定 SITE_ADDRESS（網域，或 IP.sslip.io）；未設定時只提供 http://localhost
+      SITE_ADDRESS: ${SITE_ADDRESS:-http://localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    mem_limit: 128m
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+volumes:
+  app_data:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,74 @@
+import asyncio
+
+from app.config import Settings
+from app.engine import Engine
+from app.sources.base import SourceError
+from app.sources.demo import DemoSource
+from app.store import Store
+
+NOW = 1_796_000_000
+
+
+class Blocked:
+    name = "binance"
+
+    async def fetch_klines(self, *a):
+        raise SourceError("HTTP 451", status=451, blocked=True)
+
+    async def fetch_ticker(self, *a):
+        raise SourceError("HTTP 451", status=451, blocked=True)
+
+
+class Renamed(DemoSource):
+    name = "okx"
+
+
+def make(tmp_path, sources, order):
+    s = Settings(data_dir=str(tmp_path), sources=order)
+    store = Store(s.db_path)
+    return Engine(s, store, sources, now_fn=lambda: NOW), store
+
+
+def test_failover_when_primary_blocked(tmp_path):
+    eng, store = make(tmp_path, {"binance": Blocked(), "okx": Renamed(lambda: NOW)},
+                      ("binance", "okx"))
+    from app.markets import MARKET_BY_KEY
+    m = MARKET_BY_KEY["BTC"]
+    m2 = type(m)(m.key, m.name, m.group, {**m.symbols, "okx": "BTC"})
+    st = asyncio.run(eng.scan_market(m2))
+    assert st["source"] == "okx"
+    assert any("451" in e for e in st["errors"])
+    assert st["state"] in ("OK", "WARMUP")
+
+
+def test_first_run_is_backtest_and_published_fields_are_locked(tmp_path):
+    eng, store = make(tmp_path, {"demo": DemoSource(lambda: NOW)}, ("demo",))
+    asyncio.run(eng.scan_all())
+    sigs = store.signals()
+    assert sigs, "示範資料應產生回測訊號"
+    assert {s["mode"] for s in sigs} == {"backtest"}
+    # 同一市場同一策略不重疊
+    for key in {(s["market"], s["strategy"]) for s in sigs}:
+        rows = sorted([s for s in sigs if (s["market"], s["strategy"]) == key],
+                      key=lambda s: s["bar_close_ts"])
+        for a, b in zip(rows, rows[1:]):
+            assert a["exit_ts"] is not None and a["exit_ts"] <= b["bar_close_ts"]
+    before = {s["uid"]: (s["entry"], s["stop"], s["tp1"]) for s in sigs}
+    asyncio.run(eng.scan_all())  # 再跑一次不會重複或改動
+    after = store.signals()
+    assert len(after) == len(sigs)
+    assert {s["uid"]: (s["entry"], s["stop"], s["tp1"]) for s in after} == before
+
+
+def test_store_update_cannot_touch_locked_fields(tmp_path):
+    store = Store(str(tmp_path / "x.db"))
+    row = {"uid": "u", "market": "BTC", "strategy": "vegas", "strategy_version": "v",
+           "direction": "LONG", "tf": "4h", "source": "demo", "bar_ts": 1, "bar_close_ts": 2,
+           "detected_at": 3, "mode": "live", "entry": 100, "stop": 90, "tp1": 110, "tp2": None,
+           "tp3": None, "exit_plan": "full_at_tp1", "max_hold_bars": 5, "reasons": [],
+           "params": {}, "costs": {}}
+    sid = store.insert_signal(row)
+    store.update_outcome(sid, {"status": "CLOSED", "entry": 1, "net_r": 1.0})
+    s = store.signal(sid)
+    assert s["entry"] == 100 and s["status"] == "CLOSED" and s["net_r"] == 1.0
+    assert store.insert_signal(row) is None  # 同一 uid 不重複

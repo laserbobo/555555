@@ -1,0 +1,5 @@
+# Caddy 會自動向 Let's Encrypt 申請並續期 HTTPS 憑證。
+{$SITE_ADDRESS} {
+	encode gzip
+	reverse_proxy app:8000
+}

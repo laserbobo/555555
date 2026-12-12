@@ -1,0 +1,32 @@
+"""v0.4.47：通知與網頁都要寫出 TP2；沒有 TP2 的策略寫出出場規則，不編造價位。"""
+from app.alerts import exit_rule, format_alert, targets
+
+
+def _sig(**kw):
+    s = {"id": 1, "strategy": "macd_div", "direction": "LONG", "tf": "4h", "bar_close_ts": 1_700_000_000,
+         "entry": 100.0, "stop": 95.0, "tp1": 105.5, "tp2": None, "tp3": None, "exit_plan": "full_at_tp1",
+         "max_hold_bars": 30, "reasons": ["x"], "source": "binance"}
+    s.update(kw)
+    return s
+
+
+def test_model_second_target_in_tp3_shown_as_tp2():
+    s = _sig(strategy="model_f", tp3=110.0, exit_plan="half_tp1_be_tp3", max_hold_bars=60)
+    assert targets(s) == [("TP1", 105.5), ("TP2", 110.0)]
+    t = format_alert(s, "BTC")
+    assert "TP2：110.00（+10.0%）" in t and "TP1 出 70%" in t and "其餘 30% 到 TP2" in t and "TP3" not in t
+
+
+def test_short_pct_is_pnl_direction():
+    s = _sig(direction="SHORT", stop=105.0, tp1=94.5)
+    t = format_alert(s, "BTC")
+    assert "止損：105.00（-5.00%）" in t and "TP1：94.5000（+5.50%）" in t
+
+
+def test_no_tp2_rules():
+    assert exit_rule(_sig()).startswith("沒有 TP2：到 TP1 全部出場，最多持有 5 天")
+    v = exit_rule(_sig(strategy="vegas_vol", exit_plan="half_tp1_trail", max_hold_bars=180))
+    assert "沒有 TP2" in v and "Vegas 隧道下緣" in v and "30 天" in v
+    st = exit_rule(_sig(strategy="supertrend", direction="SHORT", exit_plan="half_tp1_trail", max_hold_bars=180))
+    assert "超級趨勢翻多" in st
+    assert "\nTP2：" not in format_alert(_sig(strategy="supertrend", exit_plan="half_tp1_trail"), "BTC")

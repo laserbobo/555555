@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crypto AI Trading Intelligence</title>
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<div id="demo-banner" class="banner" hidden>示範資料：目前使用合成行情（DEMO_MODE），所有數字都不是真實市場結果。</div>
+<header class="top">
+  <div>
+    <h1>交易情報站</h1>
+    <div class="sub" id="status-line">載入中…</div>
+    <div class="sub" id="health"></div>
+    <div class="sub" id="channels"></div>
+    <div class="sub" id="deploy"></div>
+  </div>
+  <button class="bell" id="msgs" aria-label="通知訊息" title="通知訊息">✉️<span class="badge-n" id="bell-n" hidden>0</span></button>
+  <button class="bell" id="bell" aria-label="通知設定" title="通知設定">🔔</button>
+</header>
+<div class="feed" id="feed" hidden>
+  <div class="feed-head"><b>通知設定</b>
+    <label><input type="checkbox" id="opt-browser"> 瀏覽器通知</label>
+    <label><input type="checkbox" id="opt-sound"> 提示音</label>
+    <span class="sm">符合策略就通知（四道門等級只當標籤；止損 > 10% 不通知）</span>
+    <label title="持倉量、資金費率異動（在資金異動與小幣雷達頁一定看得到）"><input type="checkbox" id="opt-flows"> 也通知資金異動</label>
+    <div class="sm" style="margin-top:6px">通知哪些策略：</div>
+    <div id="opt-strats"></div>
+    <button id="feed-close" class="close" aria-label="關閉">×</button>
+  </div>
+</div>
+<div class="feed" id="inbox" hidden>
+  <div class="feed-head"><b>通知訊息</b>
+    <button id="inbox-close" class="close" aria-label="關閉">×</button>
+  </div>
+  <div id="feed-list"></div>
+</div>
+
+<main>
+  <nav class="tabs" id="market-tabs"></nav>
+
+  <section class="strip main-only" id="market-strip"></section>
+
+  <section class="section radar-only">
+    <h2>小幣雷達 <small>（全市場輕掃描 → 候選抓持倉量 → 前段深入看四道門；前段的幣自動跑策略與 A～F 模型）</small></h2>
+    <p class="hint" id="radar-hint"></p>
+    <div class="panel"><table class="tbl" id="radar"></table></div>
+    <h3 class="h3">雷達自動追蹤中的幣 <small class="mut">（前段的幣會自動跑策略與 A～F 模型；未納入驗證，訊號信心較低）</small></h3>
+    <div class="states" id="radar-tracked"></div>
+    <h3 class="h3">全市場異常（24h 大幅移動、資金費率極端）</h3>
+    <div class="chips" id="radar-light"></div>
+  </section>
+
+  <section class="section main-only">
+    <h2>市場狀態 <small>（四道門：週期 → 趨勢 → 關鍵位 → 訊號）</small></h2>
+    <div class="states" id="states"></div>
+  </section>
+
+  <section class="section">
+    <h2>模擬持倉 <small>（符合規則的即時訊號自動開模擬單（使用者採用的四個策略、止損 ≤ 10%；不限四道門等級；雷達小幣的模擬單另計）：每筆固定倉位（預設 15000 U）、照規則分批出場、結算時扣手續費、滑價與資金費率；浮動損益每 15 秒用即時價更新，同樣已扣成本，TP1 已分批出場的單＝已實現部分＋其餘浮動（有 TP2 的單 TP1 出 70%，沒有 TP2 的出一半））</small></h2>
+    <div class="panel"><table class="tbl" id="open"></table></div>
+  </section>
+
+  <section class="section main-only">
+    <h2>最近訊號 <small>（台灣時間，點擊看詳情；「模擬單」才算進損益，「不開模擬單」只追蹤不算；止損超過 10% 的訊號不通知、不開模擬單）</small></h2>
+    <div class="panel"><table class="tbl click" id="recent"></table></div>
+  </section>
+
+  <section class="section" hidden>
+    <h2>資金異動 <small>（持倉量、資金費率；事後追蹤 4／24 小時走勢）</small></h2>
+    <div class="panel"><table class="tbl" id="flows"></table></div>
+  </section>
+
+  <section class="section main-only">
+    <div class="section-head">
+      <h2><span class="dot"></span><span id="perf-title">即時模擬單績效</span></h2>
+    </div>
+    <div class="seg small" id="strategy-seg"></div>
+    <p class="hint" id="perf-hint"></p>
+    <div class="acct">每筆倉位 <input id="pos-u" type="number" min="10" step="100"> U
+      <span class="sm" id="risk-u"></span></div>
+    <div class="empty" id="perf-empty" hidden></div>
+    <div class="trial" id="trial"></div>
+    <div id="perf-body">
+      <div class="grid" id="cards"></div>
+      <p class="warn" id="sample-warn" hidden></p>
+      <h3 class="h3">各策略／模型 <small class="mut">（目前分頁）</small></h3>
+      <div class="panel"><table class="tbl" id="by-strategy"></table></div>
+      <h3 class="h3">累積損益曲線（USDT） <small class="mut">（已扣手續費、滑價、資金費率）</small></h3>
+      <div class="panel"><svg id="equity" viewBox="0 0 360 180" preserveAspectRatio="none"></svg></div>
+    </div>
+  </section>
+
+  <section class="section main-only">
+    <h2>回測與驗證 <small>（只顯示你按「執行回測」跑完的結果；模擬歷史，非任何人的實盤）</small></h2>
+    <div class="runbox" id="run-box2"></div>
+    <p class="hint" id="bt-hint"></p>
+    <div id="bt-body">
+      <div class="panel"><table class="tbl click" id="validation"></table></div>
+      <div class="seg small" id="bt-seg"></div>
+      <h3 class="h3">累積損益曲線（USDT） <small class="mut" id="bt-curve-note"></small></h3>
+      <div class="panel"><svg id="bt-equity" viewBox="0 0 360 180" preserveAspectRatio="none"></svg></div>
+      <!-- 已定案的一次性對照表（含 R011 研究、止損後冷卻期，使用者 2026-12-11 看完不採用）：預設隱藏，改 app.js 的 SHOW_DONE_COMPARES 可再打開 -->
+      <div id="done-compares" hidden>
+      <h3 class="h3">R011 研究：放量不漲、爆倉密集帶 <small class="mut">（只作參考，不影響通知與模擬單；有效再由你決定是否納入規則）</small></h3>
+      <p class="hint" id="study-hint"></p>
+      <div class="panel"><table class="tbl" id="study-vf"></table></div>
+      <div class="panel"><table class="tbl" id="study-vfsplit"></table></div>
+      <div class="panel"><table class="tbl" id="study-liq"></table></div>
+      <h3 class="h3">止損後冷卻期對照 <small class="mut">（同標的止損後 12／24／48 小時不再進場；只回測，不影響通知與模擬單；粗體＝目前上線規則）</small></h3>
+      <p class="hint" id="cool-hint"></p>
+      <div class="panel"><table class="tbl" id="coolcmp"></table></div>
+      <h3 class="h3">評分與 1H 確認對照 <small class="mut">（衛寶加密版；粗體＝目前上線規則）</small></h3>
+      <p class="hint" id="sc-hint"></p>
+      <div class="panel"><table class="tbl" id="scorecmp"></table></div>
+      <h3 class="h3">TP1 出場比例對照 <small class="mut">（各策略 0%／50%／70%／100%；粗體＝目前上線規則）</small></h3>
+      <p class="hint" id="tp1-hint"></p>
+      <div class="panel"><table class="tbl" id="tp1cmp"></table></div>
+      <h3 class="h3">最長持有時間對照 <small class="mut">（MACD 柱背離 30／60／90 根 4H；粗體＝目前上線規則）</small></h3>
+      <p class="hint" id="hold-hint"></p>
+      <div class="panel"><table class="tbl" id="holdcmp"></table></div>
+      </div>
+    </div>
+    <!-- 歷次回測記錄：預設隱藏，改 app.js 的 SHOW_RUN_HISTORY 可再打開 -->
+    <div id="run-history" hidden>
+      <h3 class="h3">歷次回測 <small class="mut">（每次按「執行回測」都留一筆；舊規則的結果只留在這裡）</small></h3>
+      <div class="panel"><table class="tbl" id="runs"></table></div>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>規則與口徑</h2>
+    <div class="panel text" id="rules"></div>
+  </section>
+</main>
+
+<footer class="foot" id="foot"></footer>
+
+<div class="modal" id="modal" hidden>
+  <div class="sheet">
+    <button class="close" id="modal-close" aria-label="關閉">×</button>
+    <div id="modal-body"></div>
+  </div>
+</div>
+<div class="chartview" id="chartview" hidden>
+  <div class="cv-wrap">
+    <div class="cv-head">
+      <div><b id="cv-title"></b> <span id="cv-price" class="cv-price"></span></div>
+      <button class="close" id="cv-close" aria-label="關閉">×</button>
+    </div>
+    <div class="cv-ctrl"><div class="seg small" id="cv-tf"></div><div class="seg small" id="cv-bars"></div><span class="sm mut" id="cv-count"></span></div>
+    <div class="sm mut" id="cv-ohlc"></div>
+    <div class="cv-grid">
+      <div>
+        <div class="panel cv-chart"><svg id="cv-main" ></svg><svg id="cv-macd" preserveAspectRatio="none"></svg></div>
+        <p class="hint" id="cv-hint"></p>
+      </div>
+      <div class="cv-side" id="cv-side"></div>
+    </div>
+    <h3 class="h3">圖上訊號 <small class="mut">（台灣時間；結果已扣成本、以每筆倉位計）</small></h3>
+    <div class="panel"><table class="tbl click" id="cv-sigs"></table></div>
+    <p class="hint">只顯示本站策略的訊號。分析參考，不是投資建議。</p>
+  </div>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>
