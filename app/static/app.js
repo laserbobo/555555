@@ -482,7 +482,7 @@ function stateCard(m) {
       <div class="h"><b>${esc(m.name)}${chartBtn(m.key)}</b><span class="badge ${statusClass(pn.status)}">${esc(headline(pn))}</span></div>
       <ul class="doors">${(pn.doors || []).map((d) => `<li class="${d.ok ? "ok" : "no"}"><i>${d.ok ? "✓" : "✗"}</i><b>${esc(d.name)}</b> ${esc(d.text)}</li>`).join("")}</ul>
       <div class="q">日線 ${esc(q.daily_bias || "—")}${q.against_daily ? '<span class="neg">（逆日線）</span>' : ""}・ADX ${q.adx ?? "—"}${q.adx >= 25 ? "（有趨勢）" : "（弱）"}・震盪指數 ${q.chop ?? "—"}${q.chop > 61.8 ? "（盤整）" : ""}・MACD ${esc(q.macd_hist || "—")}</div>
-      ${r012Line(q)}
+      ${SHOW_R012_DONE ? r012Line(q) : ""}
       <div class="q">最近支撐 ${zone(pn.support)}${pn.support ? `（距 ${pn.support.dist_atr} ATR）` : ""}・最近壓力 ${zone(pn.resistance)}${pn.resistance ? `（距 ${pn.resistance.dist_atr} ATR）` : ""}・ATR ${num(pn.atr)}</div>
       ${pn.zones ? `<details class="more"><summary>區間明細（${pn.zones.length} 個；4H 與日線擺動點聚類、資料期間高低點，必要時補整數關卡）</summary>
         <table class="tbl"><thead><tr><th>區間</th><th>距離</th><th>來源</th></tr></thead><tbody>${pn.zones.slice().reverse().map((z) =>
@@ -578,13 +578,16 @@ const SHOW_DONE_COMPARES = false;
 const SHOW_RUN_HISTORY = false;
 // 2026-12-11 使用者看完回測不採用放量不漲、爆倉密集帶：市場卡片與圖表都不顯示（後端照算，改 true 可再打開）
 const SHOW_R011 = false;
+// 2026-12-12 使用者：回測看完不需要的結果直接從頁面拿掉（後端照算）。R012 已判定無用：行情狀態與順逆勢分組、
+// TP1／止損 24h 觸及機率、波動錐校準、假突破表、市場卡的行情狀態／波動錐那行。保留：過濾規則對照、超級趨勢疊加、日線方向、逐年
+const SHOW_R012_DONE = false;
 
 function renderR012(r) {  // R012：行情狀態、日線共振、波動錐／目標價概率、假突破、歷年
   const hint = $("#r012-hint");
   const box = $("#r012-body");
   if (!r) { hint.textContent = "這次回測還沒有 R012 研究（v0.4.61 起才有），請再按一次「執行回測」。"; box.innerHTML = ""; return; }
   const yrs = (r.history || []).filter((d) => d.from).map((d) => `${esc(d.market)} ${tw(d.from, true).slice(0, 7)} 起`).join("・");
-  hint.innerHTML = `只作研究，不影響通知與模擬單；有效再由你決定是否納入規則。口徑與主回測相同：目前上線的四個策略、4H、全部市場合計、每筆倉位 ${posU()} U、已扣手續費、滑價與資金費率、止損 > 10% 不做。「對其餘」＝這組與其他交易比，兩組都 ≥ 30 筆且差距超過 2 個標準誤才算明顯，否則可能只是運氣。歷史長度：${yrs || "—"}（交易所能給的最長 4H；黃金、原油在幣安上市較晚，歷史較短）。持倉量、多空比歷史幣安只保留 30 天，所以這些研究都沒有用到，只用 K 線。`;
+  hint.innerHTML = `只作研究，不影響通知與模擬單；有效再由你決定是否納入規則。口徑與主回測相同：目前上線的四個策略、4H、全部市場合計、每筆倉位 ${posU()} U、已扣手續費、滑價與資金費率、止損 > 10% 不做。「對其餘」＝這組與其他交易比，兩組都 ≥ 30 筆且差距超過 2 個標準誤才算明顯，否則可能只是運氣。歷史長度：${yrs || "—"}（交易所能給的最長 4H）。已判定無用的研究（行情狀態分組、觸及機率、波動錐校準、假突破）不再顯示。`;
   const vsc = (v) => `<span class="${v === "明顯較好" ? "pos" : v === "明顯較差" ? "neg" : "mut"}">${esc(v)}</span>`;
   const tbl = (title, rows) => rows && rows.length ? `<tr><td colspan="6" class="sm mut">${title}</td></tr>` + rows.map((g) => `<tr><td>${esc(g.group)}</td><td>${g.n}</td><td>${pct(g.win_rate)}</td><td class="${cls(g.avg)}">${uR(g.avg)}</td><td class="${cls(g.total)}">${uR(g.total)}</td><td>${vsc(g.vs_rest)}</td></tr>`).join("") : "";
   const sts = r.strategies || [];
@@ -615,21 +618,21 @@ function renderR012(r) {  // R012：行情狀態、日線共振、波動錐／�
       ${yrs.map((y) => `<tr><td>${y}</td>${s.rows.map((x) => { const v = x.years[y]; return v ? `<td class="${cls(v.total)}">${uR(v.total)}<div class="sm mut">${v.n} 筆</div></td>` : "<td>—</td>"; }).join("")}</tr>`).join("")}
       </tbody></table></div></details>`).join("");
   }
-  h += '<h4 class="h3">各策略：行情狀態、日線共振、TP1／止損 24 小時內被碰到的歷史機率</h4>';
+  h += '<h4 class="h3">各策略：日線方向分組與逐年</h4>';
   h += sts.map((s) => `<details class="more"${s.strategy === "all" ? " open" : ""}><summary><b>${esc(s.strategy_name)}</b>：全部 ${s.all.n} 筆・平均 <span class="${cls(s.all.avg)}">${uR(s.all.avg)}</span>・合計 <span class="${cls(s.all.total)}">${uR(s.all.total)}</span></summary>
     <div class="panel"><table class="tbl"><thead><tr><th>分組</th><th>筆數</th><th>勝率</th><th>平均每筆</th><th>合計</th><th>對其餘</th></tr></thead><tbody>
-    ${tbl("I-038 進場時行情狀態", s.regime)}${tbl("I-038 趨勢狀態下：順勢 vs 逆勢", s.trend_dir)}${tbl("I-040 日線方向（同向＝日線共振）", s.daily)}
-    ${tbl("I-037 TP1 在 24 小時內被碰到的歷史機率", s.tp1_odds)}${tbl("I-037 止損在 24 小時內被碰到的歷史機率", s.sl_odds)}</tbody></table></div>
+    ${SHOW_R012_DONE ? tbl("I-038 進場時行情狀態", s.regime) + tbl("I-038 趨勢狀態下：順勢 vs 逆勢", s.trend_dir) : ""}${tbl("I-040 日線方向（同向＝日線共振）", s.daily)}
+    ${SHOW_R012_DONE ? tbl("I-037 TP1 在 24 小時內被碰到的歷史機率", s.tp1_odds) + tbl("I-037 止損在 24 小時內被碰到的歷史機率", s.sl_odds) : ""}</tbody></table></div>
     <div class="panel"><table class="tbl"><thead><tr><th>歷年（台灣時間）</th><th>筆數</th><th>勝率</th><th>平均每筆</th><th>合計</th><th>市場</th></tr></thead><tbody>
     ${s.yearly.map((y) => `<tr><td>${y.year}</td><td>${y.n}</td><td>${pct(y.win_rate)}</td><td class="${cls(y.avg)}">${uR(y.avg)}</td><td class="${cls(y.total)}"><b>${uR(y.total)}</b></td><td class="sm mut">${esc(y.markets.join("、"))}</td></tr>`).join("")}</tbody></table></div></details>`).join("");
   const cn = r.cone;
-  if (cn && cn.rows.length) {
+  if (SHOW_R012_DONE && cn && cn.rows.length) {
     h += `<h4 class="h3">I-037 波動錐準不準 <small class="mut">（用過去 ${cn.lookback} 根 4H 推未來 ${cn.horizon * 4} 小時；實際落在 68%／95% 區間的比例應接近 68%／95%）</small></h4>`;
     h += '<div class="panel"><table class="tbl"><thead><tr><th>市場</th><th>次數</th><th>落在 68% 區間</th><th>落在 95% 區間</th><th>68% 區間平均寬度</th></tr></thead><tbody>' +
       cn.rows.map((x) => `<tr${x.market === "合計" ? ' style="font-weight:600"' : ""}><td>${esc(x.market)}</td><td>${x.n}</td><td>${pct(x.cov68)}</td><td>${pct(x.cov95)}</td><td>${x.width68 === null ? "—" : (x.width68 * 100).toFixed(1) + "%"}</td></tr>`).join("") + "</tbody></table></div>";
   }
   const fo = r.fakeout;
-  if (fo) {
+  if (SHOW_R012_DONE && fo) {
     const p = fo.params;
     const cell = (x) => x.n ? `<span class="${cls(x.avg)}">${uR(x.avg)}</span><div class="sm mut">${x.n} 筆・勝率 ${pct(x.win_rate)}</div>` : "—";
     h += `<h4 class="h3">I-039 假突破／真突破／掃損 <small class="mut">（收盤突破前 ${p.n} 根高低點 ≥ ${p.buf_atr} ATR；${p.k} 根內收盤回到突破位以內＝假突破；影線刺穿但收盤收回＝掃損；每筆持有 ${p.hold * 4} 小時，扣手續費與滑價、未含資金費率，平均每筆以倉位 ${posU()} U 換算）</small></h4>`;
