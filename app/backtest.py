@@ -138,7 +138,8 @@ def confirm_1h_trade(s, h1: list, k: int, candles: list, idx_of: dict, flags, se
               bars, 3600, settings.costs, exit_flags=ef)
     if o.status != "CLOSED":
         return None
-    return {"net_r": o.net_r, "risk_pct": round(abs(entry - s.stop) / entry * 100, 4), "tp1_hit": o.tp1_hit}
+    return {"net_r": o.net_r, "risk_pct": round(abs(entry - s.stop) / entry * 100, 4), "tp1_hit": o.tp1_hit,
+            "exit_ts": o.exit_ts}
 
 
 TP1_FRACS = (0.0, 0.5, 0.7, 1.0)   # TP1 出場比例對照（只回測，不影響即時）
@@ -906,12 +907,19 @@ def _merge(pooled: dict, part: dict) -> None:
         pooled.setdefault(k, []).extend(v)
 
 
+def backtest_markets(settings: Settings) -> list:
+    """回測的市場範圍：BACKTEST_MARKETS（預設 BTC、ETH、SOL）。雷達幣名單會變，一律不納入；留空＝全部核心＋自選。"""
+    base = [x for x in MARKETS if x.kind != "radar"]
+    want = [k.upper() for k in (settings.backtest_markets or ())]
+    return [x for x in base if x.key in want] if want else base
+
+
 def run_all(histories: dict, settings: Settings) -> dict:
     """histories: {(market, tf): (source, candles)} → 報告。純計算。"""
     rows: list[dict] = []
     pooled: dict = {}
     btc = {c.ts: c.close for c in histories.get(("BTC", "4h"), (None, []))[1]}
-    for m in [x for x in MARKETS if x.kind != "radar"]:
+    for m in backtest_markets(settings):
         hist = {tf: v for (k, tf), v in histories.items() if k == m.key}
         r, p = market_rows(m, hist, settings, btc)
         rows += r
@@ -993,7 +1001,7 @@ async def run_backtest(settings: Settings, store: Store, sources: dict, log=prin
     rows: list[dict] = []
     pooled: dict = {}
     data_info: list[dict] = []
-    markets = [x for x in MARKETS if x.kind != "radar"]  # 雷達幣名單會變，不納入驗證
+    markets = backtest_markets(settings)
     btc_close: dict = {}
     vf_parts: list[dict] = []
     vf_accum: dict[str, set] = {}
@@ -1062,8 +1070,11 @@ async def run_backtest(settings: Settings, store: Store, sources: dict, log=prin
     rep["r012"] = r012.report(pooled, [(st, "4h") for st in R012_STRATS], STRATEGY_NAMES, calib, fo_parts, data_info)
     rep["r012"]["filters"] = r012.filter_compare(fruns, list(R012_STRATS), STRATEGY_NAMES)
     rep["r012"]["split_year"] = r012.SPLIT_YEAR
+    from app.strategies import WB_GATES
+    rep["r012"]["live_filters"] = r012.live_rule_filters(pooled.get(("supertrend", "4h"), []), WB_GATES.get("supertrend"),
+                                                         STRATEGY_NAMES["supertrend"])
     rep.update({"run_id": run_id, "started_at": started, "finished_at": int(time.time()),
-                "trigger": trigger, "data": data_info,
+                "trigger": trigger, "data": data_info, "scope": [m.key for m in markets],
                 "synthetic": settings.demo_mode})
     store.set_meta("backtest_report", json.dumps(rep, ensure_ascii=False))
     _append_history(store, rep)

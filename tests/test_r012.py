@@ -107,3 +107,18 @@ def test_filter_compare_shape():
     row = out[0]["rows"][0]
     assert row["early"]["n"] + row["late"]["n"] == row["all"]["n"] == 100
     assert row["all"]["max_dd"] <= 0
+
+
+def test_live_rule_filters():
+    def t(k, score, daily, regime, skip=False):
+        return {"bar_close_ts": 1_700_000_000 + k * 86400, "exit_ts": 1_700_000_000 + k * 86400 + 3600, "net_r": 1.0,
+                "risk_pct": 1.0, "confirm": {"skip": skip, "net_r": 2.0, "risk_pct": 1.0, "score": score,
+                                             "exit_ts": 1_700_000_000 + k * 86400 + 7200},
+                "r012": {"daily": daily, "regime": regime}}
+    ts = [t(1, 95, "同向", "震盪"), t(2, 80, "同向", "震盪"), t(3, 92, "逆向", "震盪"), t(4, 99, "同向", "高波動"),
+          t(5, 99, "同向", "震盪", skip=True)]
+    out = r012.live_rule_filters(ts, 90, "超級趨勢")
+    n = {r["filter"]: r["all"]["n"] for r in out["rows"]}
+    assert n == {"base": 3, "no_daily_against": 2, "no_high_vol": 2, "both": 1}
+    assert abs(out["rows"][0]["all"]["total"] - 3 * 2.0 * 0.01) < 1e-9   # 用 1H 確認版的損益
+    assert r012.live_rule_filters(ts, None, "x") is None

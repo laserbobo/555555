@@ -524,7 +524,8 @@ function renderValidation(rep, all, curve) {
   $("#bt-body").hidden = !rep;
   if (!rep) { hint.textContent = "最近一次完成的回測是用舊規則版本跑的（或還沒跑過），所以這裡不顯示數字，「四道門新舊對照」也要用新版跑完才會出現。請按「執行回測」。"; return; }
   const mname = state.market ? marketName(state.market) : "全部市場";
-  hint.textContent = `下表：${mname}、整段期間（已扣手續費、滑價、資金費率；每筆倉位 ${posU()} U）。「結論」依你的規則：全部市場合計、扣成本後全期賺錢（至少 30 筆）就算通過。點一列看嚴格滾動檢驗的參考明細。`;
+  const scope = (rep.scope || rep.markets || []).map(marketName).join("、");
+  hint.textContent = `本次回測幣種：${scope || "—"}（只影響回測；即時掃描、通知、模擬單的幣種不變）。下表：${mname}、整段期間（已扣手續費、滑價、資金費率；每筆倉位 ${posU()} U）。「結論」依你的規則：全部市場合計、扣成本後全期賺錢（至少 30 筆）就算通過。點一列看嚴格滾動檢驗的參考明細。`;
   const vt = (v) => `<span class="tag ${v === "通過" ? "tp2" : v === "未通過" ? "sl" : "to"}">${esc(v)}</span>`;
   const why = (d) => !d ? "" : d.checks.map((c) => {
     let val = "";
@@ -588,6 +589,18 @@ function renderR012(r) {  // R012：行情狀態、日線共振、波動錐／�
   const tbl = (title, rows) => rows && rows.length ? `<tr><td colspan="6" class="sm mut">${title}</td></tr>` + rows.map((g) => `<tr><td>${esc(g.group)}</td><td>${g.n}</td><td>${pct(g.win_rate)}</td><td class="${cls(g.avg)}">${uR(g.avg)}</td><td class="${cls(g.total)}">${uR(g.total)}</td><td>${vsc(g.vs_rest)}</td></tr>`).join("") : "";
   const sts = r.strategies || [];
   let h = "";
+  const lf = r.live_filters;
+  if (lf && lf.rows && lf.rows.length) {
+    const sy = r.split_year || 2024;
+    const yrs = [...new Set(lf.rows.flatMap((x) => Object.keys(x.years)))].sort();
+    h += `<h4 class="h3">超級趨勢：現行上線規則再疊過濾 <small class="mut">（上線規則＝4H 訊號後第一根 1H 收盤順向、1H 收盤後分數 ≥ ${lf.gate}，進場價＝1H 收盤；與「評分與 1H 確認對照」同口徑，從主回測訊號中挑出、不重排持倉位；已扣手續費、滑價、資金費率；前段＝${sy - 1} 年以前、後段＝${sy} 年起；粗體＝現行上線）</small></h4>`;
+    h += `<div class="panel"><table class="tbl"><thead><tr><th>規則</th><th>筆數</th><th>勝率</th><th>合計</th><th>最大回撤</th><th>前段合計</th><th>後段合計</th></tr></thead><tbody>
+      ${lf.rows.map((x) => `<tr${x.filter === "base" ? ' style="font-weight:600"' : ""}><td>${esc(x.label)}</td><td>${x.all.n}</td><td>${pct(x.all.win_rate)}</td><td class="${cls(x.all.total)}">${uR(x.all.total)}</td><td class="neg">${uR(x.all.max_dd)}</td><td class="${cls(x.early.total)}">${uR(x.early.total)}<div class="sm mut">${x.early.n} 筆</div></td><td class="${cls(x.late.total)}">${uR(x.late.total)}<div class="sm mut">${x.late.n} 筆</div></td></tr>`).join("")}
+      </tbody></table></div>
+      <div class="panel"><table class="tbl"><thead><tr><th>逐年合計</th>${lf.rows.map((x) => `<th>${esc(x.label.replace(/（.*）/, "").replace("上線規則＋", "＋"))}</th>`).join("")}</tr></thead><tbody>
+      ${yrs.map((y) => `<tr><td>${y}</td>${lf.rows.map((x) => { const v = x.years[y]; return v ? `<td class="${cls(v.total)}">${uR(v.total)}<div class="sm mut">${v.n} 筆</div></td>` : "<td>—</td>"; }).join("")}</tr>`).join("")}
+      </tbody></table></div>`;
+  }
   const fl = r.filters || [];
   if (fl.length) {
     const sy = r.split_year || 2024;

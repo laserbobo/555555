@@ -473,3 +473,33 @@ def filter_compare(runs: dict, strategies: list[str], names: dict) -> list[dict]
         if rows[0]["all"]["n"]:
             out.append({"strategy": st, "strategy_name": "四策略合計" if st == "all" else names[st], "rows": rows})
     return out
+
+
+def live_rule_filters(trades: list[dict], gate: int | None, name: str) -> dict | None:
+    """超級趨勢「現行上線規則」（1H 收盤確認＋1H 收盤後分數 ≥ 門檻，進場價＝1H 收盤）再疊過濾。
+    與「評分與 1H 確認對照」同一口徑：從主回測的訊號取符合上線規則的單（不重新排持倉位）。
+    日線方向、行情狀態都是 4H 訊號收盤當下已知的（比 1H 確認還早一小時）。"""
+    if not gate:
+        return None
+    live = []
+    for t in trades:
+        cf = t.get("confirm") or {}
+        if cf.get("skip") or cf.get("net_r") is None or cf.get("score") is None or cf["score"] < gate:
+            continue
+        live.append({"bar_close_ts": t["bar_close_ts"], "exit_ts": cf.get("exit_ts") or t.get("exit_ts"),
+                     "net_r": cf["net_r"], "risk_pct": cf["risk_pct"], "r012": t.get("r012") or {}})
+    keep = {
+        "base": lambda t: True,
+        "no_daily_against": lambda t: t["r012"].get("daily") != "逆向",
+        "no_high_vol": lambda t: t["r012"].get("regime") != "高波動",
+        "both": lambda t: t["r012"].get("daily") != "逆向" and t["r012"].get("regime") != "高波動",
+    }
+    runs = {("st", fk): [t for t in live if f(t)] for fk, f in keep.items()}
+    out = filter_compare(runs, ["st"], {"st": name})
+    if not out:
+        return {"gate": gate, "rows": []}
+    rows = out[0]["rows"]
+    rows[0]["label"] = f"現行上線規則（1H 確認＋分數≥{gate}）"
+    for r in rows[1:]:
+        r["label"] = "上線規則＋" + r["label"]
+    return {"gate": gate, "strategy_name": name, "rows": rows}
