@@ -568,7 +568,8 @@ function renderValidation(rep, all, curve) {
   const cs = curve ? curve.summary : { equity: [], monthly: [] };
   renderEquity(cs.equity || [], "#bt-equity");
   // 已定案的一次性對照（評分與 1H 確認 v0.4.39、TP1 出場比例 v0.4.49、MACD 最長持有 v0.4.50）：預設不顯示，回測仍照算
-  renderR012(rep.r012);
+  $("#r012-wrap").hidden = !SHOW_R012;
+  if (SHOW_R012) renderR012(rep.r012);
   $("#done-compares").hidden = !SHOW_DONE_COMPARES;
   if (SHOW_DONE_COMPARES) { renderStudies(rep.studies); renderCooldownCompare(rep.cooldown_compare); renderScoreCompare(rep.score_compare); renderTp1Compare(rep.tp1_compare); renderHoldCompare(rep.hold_compare); }
 }
@@ -581,6 +582,8 @@ const SHOW_R011 = false;
 // 2026-12-12 使用者：回測看完不需要的結果直接從頁面拿掉（後端照算）。R012 已判定無用：行情狀態與順逆勢分組、
 // TP1／止損 24h 觸及機率、波動錐校準、假突破表、市場卡的行情狀態／波動錐那行。保留：過濾規則對照、超級趨勢疊加、日線方向、逐年
 const SHOW_R012_DONE = false;
+// 2026-12-12 使用者跑完 BTC／ETH／SOL：疊在超級趨勢上線規則上的過濾沒有增益 → R012 全部不採用，整區隱藏
+const SHOW_R012 = false;
 
 function renderR012(r) {  // R012：行情狀態、日線共振、波動錐／目標價概率、假突破、歷年
   const hint = $("#r012-hint");
