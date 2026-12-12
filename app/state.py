@@ -491,6 +491,15 @@ def market_state(candles: list[Candle], recent_signals: list[dict], tf_sec: int 
         "chop": round(chop, 1) if chop is not None else None,
         "macd_hist": "多方" if h and h > 0 else "空方" if h and h < 0 else "—",
     }
+    try:  # R012（I-037～I-039）：只顯示，不影響四道門、通知與模擬單
+        from app import r012
+        seg = candles[-(r012.LOOKBACK + r012.HORIZON + 60):]
+        quality["regime"] = r012.regime_now(candles)
+        cn = r012.cone_at(seg, len(seg) - 1)
+        quality["cone"] = {k: round(v, 6) for k, v in cn.items()} if cn else None
+        quality["breakout"] = r012.breakout_now(candles)
+    except Exception:  # noqa: BLE001
+        pass
     return {"status": status, "headline": headline, "direction": direction, "direction_text": WORD[direction],
             "doors": doors, "quality": quality, "price": price, "atr": a,
             "support": near_sup, "resistance": near_res, "zones": all_zones}

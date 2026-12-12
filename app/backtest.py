@@ -30,7 +30,10 @@ from app.metrics import TAIPEI, as_ret, summarise
 from app.sources.base import TF_SECONDS, SourceError
 from app.store import Store
 from app.studies import volflat_study
+from app import r012
 from app.strategies import MACD_PARAMS, ALL_DETECTORS, BACKTEST_PLAN, EXIT_FLAGS, REVERSAL_FLAGS, REVERSAL_NAMES, STRATEGY_NAMES
+
+R012_STRATS = ("vegas_vol", "supertrend", "model_f", "macd_div")   # 目前上線的四個策略（PAPER_STRATEGIES）
 
 # 約 2020 年起（2026 年底往回約 7 年）；上市較晚的幣自然較短
 HISTORY = {"1h": 61000, "4h": 15300, "1d": 2600}
@@ -312,6 +315,11 @@ def cooldown_compare(cool: dict) -> list[dict]:
     return out
 
 
+def _tp1_pct(s) -> float | None:
+    """進場到 TP1 的距離（%），R012 目標價概率用。"""
+    return round(abs(s.tp1 - s.entry) / s.entry * 100, 4) if s.entry and s.tp1 else None
+
+
 def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
              sub_bars: dict | None = None, market_key: str = "", variant: str = "現行", sigs=None, flags=None,
              with_grade: bool = True, btc_close: dict | None = None, h1: list | None = None) -> list[dict]:
@@ -354,7 +362,8 @@ def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
                            "exit_ts": o.exit_ts, "net_r": o.net_r, "gross_r": o.gross_r, "tp1_hit": o.tp1_hit,
                            "has_tp2": s.exit_plan == "half_tp1_be_tp3", "tp1_var": tp1_var,
                            "best_tp": o.best_tp, "ambiguous": o.ambiguous, "exit_reason": o.exit_reason,
-                           "risk_pct": round(abs(s.entry - s.stop) / s.entry * 100, 4) if s.entry else None})
+                           "risk_pct": round(abs(s.entry - s.stop) / s.entry * 100, 4) if s.entry else None,
+                           "tp1_pct": _tp1_pct(s)})
             continue
         g = grade_signal(candles[: s.bar_index + 1], s.direction, strategy, (s.params or {}).get("break_level"), sig=s)
         sc, conf = None, None
@@ -377,6 +386,7 @@ def simulate(strategy: str, candles: list[Candle], tf: str, settings: Settings,
                        "tp1_hit": o.tp1_hit, "best_tp": o.best_tp, "ambiguous": o.ambiguous,
                        "exit_reason": o.exit_reason,
                        "risk_pct": round(abs(s.entry - s.stop) / s.entry * 100, 4) if s.entry else None,
+                       "tp1_pct": _tp1_pct(s),
                        "hold_h": round(((o.exit_ts or bar_close) - bar_close) / 3600, 1)})
     return trades
 
@@ -988,6 +998,8 @@ async def run_backtest(settings: Settings, store: Store, sources: dict, log=prin
     vf_parts: list[dict] = []
     vf_accum: dict[str, set] = {}
     liq_parts: list[dict] = []
+    calib: list[dict] = []
+    fo_parts: list[dict] = []
     # 一次只把一個市場的歷史放進記憶體（1GB 主機），算完就丟
     for k, m in enumerate(markets, start=1):
         hist = {}
@@ -1021,9 +1033,22 @@ async def run_backtest(settings: Settings, store: Store, sources: dict, log=prin
                 liq_parts.append(lq)
         except Exception as e:  # noqa: BLE001
             log(f"  {m.key} 研究失敗：{e}")
+        try:  # R012 研究（I-037～I-040）：只作參考，不影響策略結果
+            if progress:
+                progress(f"行情狀態、波動錐、假突破研究 {m.key}（第 {k}/{len(markets)} 個市場）")
+            c4 = [c for c in hist.get("4h", (None, []))[1] if c.ts + TF_SECONDS["4h"] <= time.time()]
+            cost = 2 * (settings.costs.fee_rate + settings.costs.slippage_rate)
+            for st in R012_STRATS:
+                r012.annotate(m.key, c4, [t for t in p.get((st, "4h"), []) if t.get("market") == m.key])
+            if len(c4) > r012.LOOKBACK + 100:
+                calib.append(r012.cone_calibration(m.key, c4))
+                fo_parts.append(r012.fakeout_study(m.key, c4, cost))
+        except Exception as e:  # noqa: BLE001
+            log(f"  {m.key} R012 研究失敗：{e}")
         del hist
     rep = assemble(rows, pooled, settings)
     rep["studies"] = studies_report(vf_parts, vf_accum, liq_parts, pooled)
+    rep["r012"] = r012.report(pooled, [(st, "4h") for st in R012_STRATS], STRATEGY_NAMES, calib, fo_parts, data_info)
     rep.update({"run_id": run_id, "started_at": started, "finished_at": int(time.time()),
                 "trigger": trigger, "data": data_info,
                 "synthetic": settings.demo_mode})
