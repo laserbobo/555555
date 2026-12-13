@@ -5,6 +5,8 @@ XAU／CL 以前的訊號紀錄留在資料庫，但不顯示在主要區塊（�
 
 2026-12-08 使用者要求加入小幣：HYPE、ZEC 列為固定標的（group="alt"，異動門檻較寬）；
 其他小幣由 app/radar.py 每輪動態篩選，只做資金異動監控，不跑策略訊號。
+
+2026-12-13 使用者：NEAR、AAVE、HYPE、ZEC 名稱只顯示代號；BTC、ETH、SOL、XRP 保留原標籤。
 """
 from __future__ import annotations
 
@@ -30,14 +32,14 @@ CORE: tuple[Market, ...] = (
            {"binance": "SOLUSDT", "okx": "SOL-USDT-SWAP", "bybit": "SOLUSDT", "demo": "SOL"}),
     Market("XRP", "瑞波幣 XRP", "crypto",
            {"binance": "XRPUSDT", "okx": "XRP-USDT-SWAP", "bybit": "XRPUSDT", "demo": "XRP"}),
-    Market("NEAR", "NEAR Protocol NEAR", "crypto",
+    Market("NEAR", "NEAR", "crypto",
            {"binance": "NEARUSDT", "okx": "NEAR-USDT-SWAP", "bybit": "NEARUSDT", "demo": "NEAR"}),
-    Market("AAVE", "Aave AAVE", "crypto",
+    Market("AAVE", "AAVE", "crypto",
            {"binance": "AAVEUSDT", "okx": "AAVE-USDT-SWAP", "bybit": "AAVEUSDT", "demo": "AAVE"}),
-    Market("HYPE", "Hyperliquid HYPE", "alt",
+    Market("HYPE", "HYPE", "alt",
            {"binance": "HYPEUSDT", "okx": "HYPE-USDT-SWAP", "bybit": "HYPEUSDT", "demo": "HYPE"},
            note="小幣：波動大、歷史較短；止損依 ATR 自動放寬，回測樣本較少。"),
-    Market("ZEC", "Zcash ZEC", "alt",
+    Market("ZEC", "ZEC", "alt",
            {"binance": "ZECUSDT", "okx": "ZEC-USDT-SWAP", "bybit": "ZECUSDT", "demo": "ZEC"},
            note="小幣：波動大、流動性較主流幣低；止損依 ATR 自動放寬。"),
     Market("XAU", "黃金 XAU", "gold",
