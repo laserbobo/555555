@@ -695,7 +695,7 @@ function renderScoreCompare(rows) {
 // R013（2026-12-13）三項都待使用者看完回測決定；判定無用的改 false 隱藏（後端照算）
 const SHOW_R013_SCORE = true;    // I-041 計分卡（即時＋回測、通知裡的隨機基準）
 const SHOW_R013_EXIT = true;     // I-042 提前出場對照
-const SHOW_R013_IGNITE = true;   // I-043 雷達點火＋空頭擁擠
+const SHOW_R013_IGNITE = false;  // I-043 雷達點火＋空頭擁擠：R016 歷年回測（446 幣 2023–2026）無優勢 → 2026-12-13 拿掉追蹤表，只留「已急拉・觀望不追高」標籤（後端照算）
 function p1(x) { return x === null || x === undefined ? "—" : (x > 0 ? "+" : "") + (x * 100).toFixed(2) + "%"; }
 function hitCell(g) { return g && g.n ? `${pct(g.hit_rate)} <span class="sm mut">${g.hits}/${g.n}</span>` : "—"; }
 function edgeCell(g) { return g && g.n && g.edge_pp !== null ? `<b class="${cls(g.edge_pp)}">${g.edge_pp > 0 ? "+" : ""}${g.edge_pp} 個百分點</b>` : "—"; }
@@ -758,6 +758,13 @@ function renderR014(r) {
       (b.strategy === "all" ? b.items.map((it) => row(esc(it.label) + "：有", it.yes) + row(esc(it.label) + "：沒有", it.no)).join("") : "")).join("") + "</tbody>";
 }
 
+function rushTag(c) {
+  // R016：點火（60 分鐘急拉放量）追進去沒有優勢，只提醒不要追，不當買點
+  const ig = c.ignite_info;
+  if (!ig || !ig.ignite) return "";
+  return ` <span class="tag to" title="近 60 分鐘 ${sgn(ig.chg_1h * 100, 1)}、量 ${ig.vol_x.toFixed(1)} 倍。歷年回測追進去沒有優勢（24 小時中位數約 −6%），不當買點">已急拉・觀望不追高</span>`;
+}
+
 function igniteTags(c) {
   const ig = c.ignite_info, cr = c.crowd;
   let t = "";
@@ -808,7 +815,7 @@ function renderRadar(d) {
       <td>${c.oi_multiple ? c.oi_multiple.toFixed(2) + "×" : "—"}</td>
       <td class="${c.funding_last > 0.0005 ? "neg" : c.funding_last < -0.0005 ? "pos" : ""}">${c.funding_last === null || c.funding_last === undefined ? "—" : sgn(c.funding_last * 100, 4)}</td>
       <td>${ratio(c.retail_ls)}／${ratio(c.top_ls)}</td>
-      <td>${c.chased ? '<span class="tag to">已大幅移動</span> ' : ""}${esc(c.quadrant || "")}${SHOW_R013_IGNITE ? igniteTags(c) : ""}<div class="sm">${st}</div></td></tr>`;
+      <td>${c.chased ? '<span class="tag to">已大幅移動</span> ' : ""}${esc(c.quadrant || "")}${SHOW_R013_IGNITE ? igniteTags(c) : rushTag(c)}<div class="sm">${st}</div></td></tr>`;
     }).join("") : '<tr><td colspan="8" class="mut">沒有符合條件的幣</td></tr>') + "</tbody>";
   renderIgnite(d.ignite);
   const tracked = state.overview.markets.filter((m) => m.kind === "radar");
