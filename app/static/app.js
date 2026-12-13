@@ -693,39 +693,25 @@ function renderScoreCompare(rows) {
 }
 
 // R013（2026-12-13）三項都待使用者看完回測決定；判定無用的改 false 隱藏（後端照算）
-const SHOW_R013_SCORE = true;    // I-041 計分卡（即時＋回測、通知裡的隨機基準）
+const SHOW_R013_SCORE = true;    // I-041 計分卡：2026-12-13 只留上線後實測（近 30 天／全期命中＋平均）；回測隨機基準、差距、超額、前後半段表都拿掉
 const SHOW_R013_EXIT = true;     // I-042 提前出場對照
 const SHOW_R013_IGNITE = false;  // I-043 雷達點火＋空頭擁擠：R016 歷年回測（446 幣 2023–2026）無優勢 → 2026-12-13 拿掉追蹤表，只留「已急拉・觀望不追高」標籤（後端照算）
 function p1(x) { return x === null || x === undefined ? "—" : (x > 0 ? "+" : "") + (x * 100).toFixed(2) + "%"; }
-function hitCell(g) { return g && g.n ? `${pct(g.hit_rate)} <span class="sm mut">${g.hits}/${g.n}</span>` : "—"; }
-function edgeCell(g) { return g && g.n && g.edge_pp !== null ? `<b class="${cls(g.edge_pp)}">${g.edge_pp > 0 ? "+" : ""}${g.edge_pp} 個百分點</b>` : "—"; }
 
 function renderScorecard(d) {
   const sec = $("#scorecard").closest("section");
   sec.hidden = !SHOW_R013_SCORE;
   if (!SHOW_R013_SCORE) return;
-  $("#score-hint").textContent = "上線後的模擬單（四個策略、不含雷達小幣與試驗組）：近 30 天與全期，命中＝扣成本後賺錢的比例。右邊是最近一次回測（現行實際規則、BTC／ETH／SOL）：同市場、同方向、同持有時間隨機進場的命中率（隨機基準），命中率要明顯高於它，訊號才有方向判斷力；超額＝每筆報酬減去隨機進場的平均報酬（占倉位，網頁乘每筆倉位）。" + (d.has_bt ? "" : " 回測欄要用新版按一次「執行回測」才會出現。");
+  $("#score-hint").textContent = "上線後的模擬單（不含雷達小幣與試驗組）；命中＝扣成本後賺錢的比例。";
   const g = (x) => x && x.n ? `${pct(x.hit_rate)} <span class="sm mut">${x.n} 筆・平均 <span class="${cls(x.avg)}">${uR(x.avg)}</span></span>` : '<span class="mut">0 筆</span>';
-  $("#scorecard").innerHTML = "<thead><tr><th>策略</th><th>近 30 天命中</th><th>上線後全期命中</th><th>回測命中</th><th>隨機基準</th><th>差距</th><th>每筆超額（對隨機）</th></tr></thead><tbody>" +
-    d.rows.map((x) => `<tr${x.strategy === "all" ? ' style="font-weight:600"' : ""}><td>${esc(x.strategy_name)}</td><td>${g(x.d30)}</td><td>${g(x.all)}</td>
-      <td>${hitCell(x.bt)}</td><td>${x.bt ? pct(x.bt.rand_hit) : "—"}</td><td>${edgeCell(x.bt)}</td><td class="${cls(x.bt && x.bt.ex_rand)}">${x.bt ? uR(x.bt.ex_rand) : "—"}</td></tr>`).join("") + "</tbody>";
+  $("#scorecard").innerHTML = "<thead><tr><th>策略</th><th>近 30 天命中</th><th>上線後全期命中</th></tr></thead><tbody>" +
+    d.rows.map((x) => `<tr${x.strategy === "all" ? ' style="font-weight:600"' : ""}><td>${esc(x.strategy_name)}</td><td>${g(x.d30)}</td><td>${g(x.all)}</td></tr>`).join("") + "</tbody>";
 }
 
 function renderR013(r) {
-  $("#r013-box").hidden = !(SHOW_R013_SCORE || SHOW_R013_EXIT);
+  $("#r013-box").hidden = !SHOW_R013_EXIT;
   const none = '<tbody><tr><td class="mut">這次回測還沒有 R013 對照（v0.4.67 起才有），請再按一次「執行回測」。</td></tr></tbody>';
   const err = r && r.errors && r.errors.length ? `（計算錯誤：${esc(r.errors[0])}）` : "";
-  // I-041 回測計分卡
-  $("#r013-sc").closest(".panel").hidden = !SHOW_R013_SCORE;
-  $("#r013-sc-hint").hidden = !SHOW_R013_SCORE;
-  if (SHOW_R013_SCORE) {
-    $("#r013-sc-hint").textContent = "現行實際規則（超級趨勢＝1H 確認＋分數≥90；其他照原規則；止損 > 10% 不做），全部用 1H 逐根重算、已扣手續費滑價資金費率。隨機基準＝同市場、同方向、同持有時間，整段歷史每 4 小時隨機進場一次、扣同樣成本後賺錢的比例。對 BTC 超額＝每筆報酬減同期 BTC 漲跌。前半段／後半段以整段期間中點切開，兩段都贏過隨機才算穩。" + err;
-    const sc = r && r.scorecard;
-    $("#r013-sc").innerHTML = !sc || !sc.length ? none :
-      "<thead><tr><th>策略・期間</th><th>命中</th><th>隨機基準</th><th>差距</th><th>平均每筆</th><th>超額（對隨機）</th><th>超額（對同期 BTC）</th></tr></thead><tbody>" +
-      sc.map((x) => `<tr><td colspan="7" class="sm"><b>${esc(x.strategy_name)}</b></td></tr>` +
-        [["all", "全期"], ["first", "前半段"], ["second", "後半段"]].map(([k, l]) => { const g = x[k]; return `<tr${k === "all" ? ' style="font-weight:600"' : ""}><td>${l}</td><td>${hitCell(g)}</td><td>${g.n ? pct(g.rand_hit) : "—"}</td><td>${edgeCell(g)}</td><td class="${cls(g.avg_ret)}">${g.n ? uR(g.avg_ret) : "—"}</td><td class="${cls(g.ex_rand)}">${g.n ? uR(g.ex_rand) : "—"}</td><td class="${cls(g.ex_btc)}">${g.n ? uR(g.ex_btc) : "—"}</td></tr>`; }).join("")).join("") + "</tbody>";
-  }
   // I-042 提前出場
   $("#r013-exit").closest(".panel").hidden = !SHOW_R013_EXIT;
   $("#r013-exit-hint").hidden = !SHOW_R013_EXIT;
@@ -852,8 +838,7 @@ function btLine(x, short) {
   const b = BT_STATS[x.strategy];
   if (!b) return short ? "" : '<div class="sm mut">回測：還沒有完成的回測</div>';
   const radar = (x.market_kind === "radar" || x.radar_paper) ? "（策略整體，非這個小幣）" : "";
-  const sc = SHOW_R013_SCORE && b.sc_hit !== undefined && b.sc_rand !== null && b.sc_rand !== undefined ? `・命中 ${pct(b.sc_hit)} vs 隨機 ${pct(b.sc_rand)}` : "";
-  const t = `回測勝率 ${pct(b.win_rate)}・平均每筆 ${uR(b.avg_r)}（${b.n} 筆${radar}）${sc}`;
+  const t = `回測勝率 ${pct(b.win_rate)}・平均每筆 ${uR(b.avg_r)}（${b.n} 筆${radar}）`;
   return short ? t : `<div class="sm">${t}</div>`;
 }
 function feedText(x) {

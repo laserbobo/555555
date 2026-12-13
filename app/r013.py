@@ -320,14 +320,13 @@ def report(trades: list[dict], names: dict) -> dict:
 
 
 # ---- I-041（即時）：上線後模擬單的命中率 ----
-def live_scorecard(signals: list[dict], now: int, names: dict, bt: list[dict] | None) -> list[dict]:
-    """signals：已轉成占倉位報酬（as_ret）的即時模擬單。近 30 天與全期的命中率、平均，附回測的隨機基準。"""
+def live_scorecard(signals: list[dict], now: int, names: dict) -> list[dict]:
+    """signals：已轉成占倉位報酬（as_ret）的即時模擬單。近 30 天與全期的命中率、平均。"""
     closed = [s for s in signals if s.get("status") == "CLOSED" and s.get("net_r") is not None]
-    btm = {x["strategy"]: x for x in (bt or [])}
     out = []
     for st in list(names) + ["all"]:
         ts = closed if st == "all" else [s for s in closed if s["strategy"] == st]
-        if st != "all" and not ts and st not in btm:
+        if st != "all" and not ts:
             continue
 
         def g(xs):
@@ -335,9 +334,8 @@ def live_scorecard(signals: list[dict], now: int, names: dict, bt: list[dict] | 
             return {"n": n, "hit_rate": round(sum(1 for x in xs if x["net_r"] > 0) / n, 4) if n else None,
                     "avg": sum(x["net_r"] for x in xs) / n if n else None}
         recent = [s for s in ts if (s.get("exit_ts") or s.get("bar_close_ts") or 0) >= now - 30 * 86400]
-        b = (btm.get(st) or {}).get("all") or {}
         out.append({"strategy": st, "strategy_name": "全部策略合計" if st == "all" else names.get(st, st),
-                    "d30": g(recent), "all": g(ts), "bt": b or None})
+                    "d30": g(recent), "all": g(ts)})
     return out
 
 

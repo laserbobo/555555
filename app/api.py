@@ -436,18 +436,15 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
 
     @app.get("/api/scorecard")
     def scorecard() -> dict:
-        """R013 I-041 訊號實測計分卡：上線後模擬單（近 30 天、全期）的命中率，附最近一次回測的隨機基準與超額報酬。"""
+        """R013 I-041 訊號實測計分卡：上線後模擬單（近 30 天、全期）的命中率與平均損益。"""
         from app import r013
         since = int(store.get_meta("paper_since") or 0)
         sigs = [as_ret(x) for x in store.signals(mode="live") if x["detected_at"] >= since
                 and x["market"] not in CHART_ONLY]
         paper = [x for x in sigs if (x.get("params") or {}).get("paper") and not (x.get("params") or {}).get("trial")
                  and not (x.get("params") or {}).get("radar_paper")]
-        rep = store.backtest_report()
-        bt = ((rep or {}).get("r013") or {}).get("scorecard") if report_ok(rep) else None
         names = {k: STRATEGY_NAMES.get(k, k) for k in STRATEGIES}
-        return {"rows": r013.live_scorecard(paper, int(time.time()), names, bt), "has_bt": bool(bt),
-                "bt_run": (rep or {}).get("run_id") if bt else None}
+        return {"rows": r013.live_scorecard(paper, int(time.time()), names)}
 
     def _bt_choices() -> list[str]:
         """可回測的幣：固定＋自選（黃金、原油只看圖表，雷達幣名單會變，都不列）。"""
@@ -689,11 +686,6 @@ def _bt_stats(store: Store) -> dict:
         out[k] = {"n": n, "win_rate": round(sum(1 for t in ts if t["net_r"] > 0) / n, 4),
                   "avg_r": sum(t["net_r"] for t in ts) / n,
                   "run_id": rep.get("run_id"), "finished_at": rep.get("finished_at")}
-    # R013 I-041：現行實際規則的命中率與隨機基準（有跑過新版回測才有）
-    for x in ((rep.get("r013") or {}).get("scorecard") or []):
-        a = x.get("all") or {}
-        if x["strategy"] in out and a.get("n"):
-            out[x["strategy"]].update({"sc_hit": a.get("hit_rate"), "sc_rand": a.get("rand_hit"), "sc_n": a.get("n")})
     return out
 
 
