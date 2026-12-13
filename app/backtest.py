@@ -559,6 +559,12 @@ def market_rows(m, hist: dict, settings: Settings, btc_close: dict | None = None
             bh = btc_h1 if m.key != "BTC" else {c.ts: c.close for c in h1}
             pooled[("r013", m.key, "trades", "-")] = r013.market_study(
                 m.key, per, cool_ctx[0], h1, settings, bc, WARMUP["4h"], STOP_CAP_PCT, bh)
+            # R014 交易分級（趨勢／位置／入場三項對齊數）：疊在同一批現行實際規則交易上，只回測
+            from app import r014
+            try:
+                r014.tag(pooled[("r013", m.key, "trades", "-")], cool_ctx[0], h1)
+            except Exception as e:  # noqa: BLE001
+                pooled[("r013", m.key, "r014err", "-")] = [{"error": str(e)[:200]}]
         except Exception as e:  # noqa: BLE001
             pooled[("r013", m.key, "error", "-")] = [{"error": str(e)[:200]}]
     pooled.update(variants)  # 鍵 (策略, 週期, 方案)：止損方案對照用，不進主結果
@@ -791,6 +797,7 @@ def hold_compare(holds: dict) -> list[dict]:
 def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
     r013_ts = [t for k, v in pooled.items() if len(k) == 4 and k[0] == "r013" and k[2] == "trades" for t in v]
     r013_err = [t["error"] for k, v in pooled.items() if len(k) == 4 and k[0] == "r013" and k[2] == "error" for t in v]
+    r014_err = [t["error"] for k, v in pooled.items() if len(k) == 4 and k[0] == "r013" and k[2] == "r014err" for t in v]
     pooled = {k: v for k, v in pooled.items() if not (len(k) == 4 and k[0] == "r013")}
     holds = {k: v for k, v in pooled.items() if len(k) == 4 and k[0] == "hold"}
     cool = {k: v for k, v in pooled.items() if len(k) == 4 and k[0] == "cool"}
@@ -835,6 +842,7 @@ def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
             "hold_compare": hold_compare(holds),
             "cooldown_compare": cooldown_compare(cool),
             "r013": {**_r013_report(r013_ts), "errors": r013_err},
+            "r014": {**_r014_report(r013_ts), "errors": r014_err},
             "trades": [_slim(t) for ts in pooled.values() for t in ts]}
 
 
@@ -842,6 +850,12 @@ def _r013_report(trades: list[dict]) -> dict:
     from app import r013
     names = {k: STRATEGY_NAMES[k] for k, tf in BACKTEST_PLAN if tf == "4h" and k not in EXPERIMENTAL}
     return r013.report(trades, names)
+
+
+def _r014_report(trades: list[dict]) -> dict:
+    from app import r014
+    names = {k: STRATEGY_NAMES[k] for k, tf in BACKTEST_PLAN if tf == "4h" and k not in EXPERIMENTAL}
+    return r014.report(trades, names)
 
 
 def _slim(t: dict) -> dict:

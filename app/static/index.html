@@ -120,6 +120,12 @@
       <p class="hint" id="r013-exit-hint"></p>
       <div class="panel"><table class="tbl" id="r013-exit"></table></div>
       </div>
+      <!-- R014（2026-12-13）交易分級：回測無效、不採用，預設隱藏（app.js SHOW_R014） -->
+      <div id="r014-box" hidden>
+      <h3 class="h3">R014 交易分級：趨勢／位置／入場對齊數 <small class="mut">（疊在現行實際規則上；只回測，不影響通知與模擬單；粗體＝現行全部）</small></h3>
+      <p class="hint" id="r014-hint"></p>
+      <div class="panel"><table class="tbl" id="r014"></table></div>
+      </div>
       <!-- 已定案的一次性對照表（含 R011 研究、止損後冷卻期，使用者 2026-12-11 看完不採用）：預設隱藏，改 app.js 的 SHOW_DONE_COMPARES 可再打開 -->
       <div id="done-compares" hidden>
       <h3 class="h3">R011 研究：放量不漲、爆倉密集帶 <small class="mut">（只作參考，不影響通知與模擬單；有效再由你決定是否納入規則）</small></h3>

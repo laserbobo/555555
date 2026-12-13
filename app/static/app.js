@@ -556,6 +556,7 @@ function renderValidation(rep, all, curve) {
   const cs = curve ? curve.summary : { equity: [], monthly: [] };
   renderEquity(cs.equity || [], "#bt-equity");
   renderR013(rep.r013);
+  renderR014(rep.r014);
   // 已定案的一次性對照（評分與 1H 確認 v0.4.39、TP1 出場比例 v0.4.49、MACD 最長持有 v0.4.50）：預設不顯示，回測仍照算
   $("#done-compares").hidden = !SHOW_DONE_COMPARES;
   if (SHOW_DONE_COMPARES) { renderStudies(rep.studies); renderCooldownCompare(rep.cooldown_compare); renderScoreCompare(rep.score_compare); renderTp1Compare(rep.tp1_compare); renderHoldCompare(rep.hold_compare); }
@@ -703,6 +704,24 @@ function renderR013(r) {
       ec.rows.map((b) => `<tr><td colspan="9" class="sm"><b>${esc(b.strategy_name)}</b></td></tr>` +
         b.rows.map((v) => `<tr${v.key === "base" ? ' style="font-weight:600"' : ""}><td>${esc(v.label)}</td><td>${v.n}</td><td>${pct(v.win_rate)}</td><td class="${cls(v.avg)}">${uR(v.avg)}</td><td class="${cls(v.total)}">${v.n ? uR(v.total) : "—"}</td><td class="neg">${v.n ? uR(v.max_dd) : "—"}</td><td>${v.key === "base" ? "—" : v.changed}</td><td class="${cls(v.h1_total)}">${v.h1_n ? uR(v.h1_total) : "—"} <span class="sm mut">${v.h1_n}</span></td><td class="${cls(v.h2_total)}">${v.h2_n ? uR(v.h2_total) : "—"} <span class="sm mut">${v.h2_n}</span></td></tr>`).join("")).join("") + "</tbody>";
   }
+}
+
+// R014（2026-12-13）交易分級回測：結果無效（不採用，見 R014 筆記），依使用者常設偏好隱藏；後端照算，改 true 可再打開
+const SHOW_R014 = false;
+function renderR014(r) {
+  $("#r014-box").hidden = !SHOW_R014;
+  if (!SHOW_R014) return;
+  const err = r && r.errors && r.errors.length ? `（計算錯誤：${esc(r.errors[0])}）` : "";
+  const half = r && r.mid ? `前半段＝${tw(r.from, true).slice(0, 7)}～${tw(r.mid, true).slice(0, 7)}，後半段＝${tw(r.mid, true).slice(0, 7)}～${tw(r.to, true).slice(0, 7)}。` : "";
+  const eff = r && r.eff_src && r.eff_src.includes("wick") ? "部分資料沒有主動買入量，效率轉換改用 4H 反向影線 ≥40%。" : "";
+  $("#r014-hint").textContent = "同一批交易（現行實際規則、BTC／ETH／SOL、1H 逐根重算、已扣成本、每筆倉位 " + posU() + " U），依三項對齊數分級：A+＝三項都有、A＝兩項、B＝一項、C＝零項。趨勢＝1H EMA20／50 與日線收盤對 EMA50 都同向；位置＝最近 3 根 4H 測試的價位 ±0.5 ATR 內有 ≥2 類理由（4H 水平、1H 水平、均線、斐波那契 0.5–0.618）；入場＝最後一根 1H 越過前 3 根高點（做空跌破低點）＋近 4 根 1H 主動買賣差由逆轉順（原文的訂單流吸收／效率轉換，我們沒有逐筆資料，這是替代）。前方空間＝到最近反向 4H 擺動點 ≥2R（只列參考，不算進分級）。有區分力＝A+／A 的每筆平均在全期、前半、後半都高於 B／C，且兩組各 ≥" + ((r && r.min_n) || 30) + " 筆。" + eff + half + err;
+  if (!r || !r.rows || !r.rows.length) { $("#r014").innerHTML = '<tbody><tr><td class="mut">這次回測還沒有交易分級（v0.4.68 起才有），請再按一次「執行回測」。</td></tr></tbody>'; return; }
+  const row = (label, v, bold) => `<tr${bold ? ' style="font-weight:600"' : ""}><td>${label}</td><td>${v.n}</td><td>${v.n ? pct(v.win_rate) : "—"}</td><td class="${cls(v.avg_r)}">${v.n ? v.avg_r.toFixed(2) + "R" : "—"}</td><td class="${cls(v.avg)}">${v.n ? uR(v.avg) : "—"}</td><td class="${cls(v.total)}">${v.n ? uR(v.total) : "—"}</td><td class="neg">${v.n ? uR(v.max_dd) : "—"}</td><td class="${cls(v.h1_total)}">${v.h1_n ? uR(v.h1_total) : "—"} <span class="sm mut">${v.h1_n}</span></td><td class="${cls(v.h2_total)}">${v.h2_n ? uR(v.h2_total) : "—"} <span class="sm mut">${v.h2_n}</span></td></tr>`;
+  $("#r014").innerHTML = "<thead><tr><th>分級</th><th>筆數</th><th>勝率</th><th>平均 R</th><th>平均每筆</th><th>合計</th><th>最大回撤</th><th>前半段合計</th><th>後半段合計</th></tr></thead><tbody>" +
+    r.rows.map((b) => `<tr><td colspan="9" class="sm"><b>${esc(b.strategy_name)}</b>　${b.separates ? '<span class="tag tp2">高低級有區分力</span>' : '<span class="tag to">分不出高低</span>'}</td></tr>` +
+      row("全部（現行）", b.base, true) + b.grades.map((g) => row(g.key, g)).join("") +
+      row("A+／A 合計", b.high) + row("B／C 合計", b.low) +
+      (b.strategy === "all" ? b.items.map((it) => row(esc(it.label) + "：有", it.yes) + row(esc(it.label) + "：沒有", it.no)).join("") : "")).join("") + "</tbody>";
 }
 
 function igniteTags(c) {

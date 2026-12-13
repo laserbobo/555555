@@ -150,7 +150,9 @@ def live_trades(strategy: str, sigs, flags4, candles: list[Candle], h1: list[Can
         out.append({"market": market_key, "strategy": strategy, "direction": s.direction,
                     "bar_close_ts": bar_close, "entry_ts": entry_ts, "exit_ts": base.exit_ts or entry_ts,
                     "net_r": base.net_r, "exit_reason": base.exit_reason,
-                    "risk_pct": round(abs(entry - s.stop) / entry * 100, 4), "var": var})
+                    "risk_pct": round(abs(entry - s.stop) / entry * 100, 4), "var": var,
+                    # R014 交易分級用：訊號 K 線位置、進場價、進場當下已收盤的 1H 根數
+                    "bar_index": s.bar_index, "entry": entry, "stop": s.stop, "h1_known": start})
     return out
 
 
