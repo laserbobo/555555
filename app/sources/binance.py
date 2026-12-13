@@ -19,7 +19,8 @@ def parse_klines(payload: Any) -> list[Candle]:
     out = []
     for row in payload:
         out.append(Candle(int(row[0]) // 1000, float(row[1]), float(row[2]),
-                          float(row[3]), float(row[4]), float(row[5])))
+                          float(row[3]), float(row[4]), float(row[5]),
+                          float(row[9]) if len(row) > 9 else None))
     return normalise(out)
 
 

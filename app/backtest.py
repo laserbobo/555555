@@ -30,7 +30,7 @@ from app.metrics import TAIPEI, as_ret, summarise
 from app.sources.base import TF_SECONDS, SourceError
 from app.store import Store
 from app.studies import volflat_study
-from app.strategies import MACD_PARAMS, ALL_DETECTORS, BACKTEST_PLAN, EXIT_FLAGS, REVERSAL_FLAGS, REVERSAL_NAMES, STRATEGY_NAMES
+from app.strategies import EXPERIMENTAL, MACD_PARAMS, ALL_DETECTORS, BACKTEST_PLAN, EXIT_FLAGS, REVERSAL_FLAGS, REVERSAL_NAMES, STRATEGY_NAMES
 
 # 約 2020 年起（2026 年底往回約 7 年）；上市較晚的幣自然較短
 HISTORY = {"1h": 61000, "4h": 15300, "1d": 2600}
@@ -498,7 +498,8 @@ def _sub_map(small: list[Candle], big_sec: int) -> dict[int, list[Candle]]:
     return out
 
 
-def market_rows(m, hist: dict, settings: Settings, btc_close: dict | None = None) -> tuple[list[dict], dict]:
+def market_rows(m, hist: dict, settings: Settings, btc_close: dict | None = None,
+                btc_h1: dict | None = None) -> tuple[list[dict], dict]:
     """單一市場：hist = {tf: (source, candles)} → (各策略明細列, {(策略, 週期): 交易})。"""
     rows: list[dict] = []
     pooled: dict[tuple[str, str], list[dict]] = {}
@@ -549,6 +550,17 @@ def market_rows(m, hist: dict, settings: Settings, btc_close: dict | None = None
                         [{"blocked": blocked, "market": m.key}]
     if cool_in and cool_ctx:
         pooled.update(cooldown_runs(m.key, cool_in, cool_ctx[0], "4h", settings, cool_ctx[1]))
+        # R013（I-041 計分卡、I-042 提前出場）：現行實際規則、1H 逐根重算；只回測，不影響主結果
+        h1 = [c for c in hist.get("1h", (None, []))[1] if c.ts + 3600 <= now]
+        try:
+            from app import r013
+            per = {k: v for k, v in cool_in.items() if k not in EXPERIMENTAL}
+            bc = btc_close if m.key != "BTC" else {c.ts: c.close for c in cool_ctx[0]}
+            bh = btc_h1 if m.key != "BTC" else {c.ts: c.close for c in h1}
+            pooled[("r013", m.key, "trades", "-")] = r013.market_study(
+                m.key, per, cool_ctx[0], h1, settings, bc, WARMUP["4h"], STOP_CAP_PCT, bh)
+        except Exception as e:  # noqa: BLE001
+            pooled[("r013", m.key, "error", "-")] = [{"error": str(e)[:200]}]
     pooled.update(variants)  # 鍵 (策略, 週期, 方案)：止損方案對照用，不進主結果
     return rows, pooled
 
@@ -777,6 +789,9 @@ def hold_compare(holds: dict) -> list[dict]:
 
 
 def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
+    r013_ts = [t for k, v in pooled.items() if len(k) == 4 and k[0] == "r013" and k[2] == "trades" for t in v]
+    r013_err = [t["error"] for k, v in pooled.items() if len(k) == 4 and k[0] == "r013" and k[2] == "error" for t in v]
+    pooled = {k: v for k, v in pooled.items() if not (len(k) == 4 and k[0] == "r013")}
     holds = {k: v for k, v in pooled.items() if len(k) == 4 and k[0] == "hold"}
     cool = {k: v for k, v in pooled.items() if len(k) == 4 and k[0] == "cool"}
     pooled = {k: v for k, v in pooled.items() if not (len(k) == 4 and k[0] in ("hold", "cool"))}
@@ -819,7 +834,14 @@ def assemble(rows: list[dict], pooled: dict, settings: Settings) -> dict:
             "tp1_compare": tp1_compare(pooled),
             "hold_compare": hold_compare(holds),
             "cooldown_compare": cooldown_compare(cool),
+            "r013": {**_r013_report(r013_ts), "errors": r013_err},
             "trades": [_slim(t) for ts in pooled.values() for t in ts]}
+
+
+def _r013_report(trades: list[dict]) -> dict:
+    from app import r013
+    names = {k: STRATEGY_NAMES[k] for k, tf in BACKTEST_PLAN if tf == "4h" and k not in EXPERIMENTAL}
+    return r013.report(trades, names)
 
 
 def _slim(t: dict) -> dict:
@@ -908,9 +930,10 @@ def run_all(histories: dict, settings: Settings) -> dict:
     rows: list[dict] = []
     pooled: dict = {}
     btc = {c.ts: c.close for c in histories.get(("BTC", "4h"), (None, []))[1]}
+    btc_h1 = {c.ts: c.close for c in histories.get(("BTC", "1h"), (None, []))[1]}
     for m in backtest_markets(settings):
         hist = {tf: v for (k, tf), v in histories.items() if k == m.key}
-        r, p = market_rows(m, hist, settings, btc)
+        r, p = market_rows(m, hist, settings, btc, btc_h1)
         rows += r
         _merge(pooled, p)
     return assemble(rows, pooled, settings)
@@ -992,6 +1015,7 @@ async def run_backtest(settings: Settings, store: Store, sources: dict, log=prin
     data_info: list[dict] = []
     markets = backtest_markets(settings)
     btc_close: dict = {}
+    btc_h1: dict = {}   # R013 計分卡：同期 BTC 漲跌用 1H 收盤
     vf_parts: list[dict] = []
     vf_accum: dict[str, set] = {}
     liq_parts: list[dict] = []
@@ -1010,10 +1034,11 @@ async def run_backtest(settings: Settings, store: Store, sources: dict, log=prin
             progress(f"計算 {m.key}（第 {k}/{len(markets)} 個市場）")
         if m.key == "BTC":
             btc_close = {c.ts: c.close for c in hist.get("4h", (None, []))[1]}
+            btc_h1 = {c.ts: c.close for c in hist.get("1h", (None, []))[1]}
         if inline:  # 獨立子行程：直接算，不開執行緒池（省記憶體）
-            r, p = market_rows(m, hist, settings, btc_close)
+            r, p = market_rows(m, hist, settings, btc_close, btc_h1)
         else:
-            r, p = await asyncio.to_thread(market_rows, m, hist, settings, btc_close)
+            r, p = await asyncio.to_thread(market_rows, m, hist, settings, btc_close, btc_h1)
         rows += r
         _merge(pooled, p)
         try:  # R011 研究（I-033、I-034）：只作參考，不影響策略結果

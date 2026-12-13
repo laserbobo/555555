@@ -150,6 +150,13 @@ async def scan(client: httpx.AsyncClient, settings, exclude: set[str], now: int 
     premium = await get_json(client, BASE + "/fapi/v1/premiumIndex", {})
     funding = {p["symbol"]: float(p.get("lastFundingRate") or 0) for p in premium
                if isinstance(p, dict) and "symbol" in p}
+    prem = {}   # R013 I-043：永續對指數溢價（標記價／指數價 − 1）
+    for p in premium:
+        try:
+            if isinstance(p, dict) and float(p.get("indexPrice") or 0) > 0:
+                prem[p["symbol"]] = float(p["markPrice"]) / float(p["indexPrice"]) - 1
+        except (KeyError, ValueError, TypeError):
+            pass
     prices = {t["symbol"][:-4]: float(t.get("lastPrice") or 0) for t in tickers
               if t.get("symbol", "").endswith("USDT")}
     rows = eligible(info, tickers, exclude, now, settings.radar_min_age_days,
@@ -159,15 +166,26 @@ async def scan(client: httpx.AsyncClient, settings, exclude: set[str], now: int 
     for r in rows:   # 換算成 8 小時口徑（I-031）：1h／4h 結算的幣，單次費率要乘上 8／週期才能和門檻比較
         raw = funding.get(r["symbol"])
         r["funding_last"] = None if raw is None else raw * 8 / ivs.get(r["symbol"], 8)
+        r["premium"] = prem.get(r["symbol"])
     light = [{"coin": r["coin"], "price": r["price"], "change_24h_pct": r["change_24h_pct"],
               "turnover_usd": r["turnover_usd"], "flags": light_flags(r)}
              for r in rows if light_flags(r)]
     light.sort(key=lambda x: abs(x["change_24h_pct"]), reverse=True)
     light = light[:40]
     cand = candidates(rows, settings.radar_candidates)
+    from app import r013
     for r in cand:
         r.update(await _coin_flow(client, r["symbol"]))
+        try:  # R013 I-043：點火（60 分鐘急拉放量）＋空頭擁擠；只顯示＋往後追蹤，不通知、不開單
+            kl = await get_json(client, BASE + "/fapi/v1/klines", {"symbol": r["symbol"], "interval": "1h", "limit": 170})
+            r["ignite_info"] = r013.ignition(kl, now) if isinstance(kl, list) else None
+        except SourceError:
+            r["ignite_info"] = None
+        r["crowd"] = r013.crowd(r)
         await asyncio.sleep(0.1)  # 溫和請求，避開頻率限制
+    ignite = [{"coin": r["coin"], "price": r["price"], "change_24h_pct": r["change_24h_pct"],
+               "ignite_info": r["ignite_info"], "crowd": r["crowd"]}
+              for r in cand if (r.get("ignite_info") or {}).get("ignite")]
     ranked = rank(cand, settings.radar_max_coins)
     if klines_fn is not None:
         for r in ranked[:settings.radar_deep]:
@@ -177,7 +195,7 @@ async def scan(client: httpx.AsyncClient, settings, exclude: set[str], now: int 
             except Exception as e:  # noqa: BLE001
                 r["panel"] = {"status": "資料不足", "error": str(e)[:80]}
     return {"ts": now, "coins": ranked, "light": light, "eligible": len(rows), "demo": False,
-            "prices": prices, "rules": _rules(settings)}
+            "prices": prices, "rules": _rules(settings), "ignite": ignite}
 
 
 def _rules(settings) -> dict:

@@ -452,6 +452,13 @@ class Engine:
                     self.flow_notifier({**ev, "id": fid, "ts": now},
                                        Market(key, coin["coin"] + "（小幣雷達）", "alt", {}))
         radar.update_outcomes(self.store, prices, now)
+        try:  # R013 I-043：點火事件只記錄、追蹤 1h／4h／24h（不進資金異動、不通知、不開單）
+            from app import r013
+            evs = json.loads(self.store.get_meta("r013_ignite") or "[]")
+            self.store.set_meta("r013_ignite", json.dumps(
+                r013.track(evs, snap.get("ignite") or [], prices, now), ensure_ascii=False))
+        except Exception:  # noqa: BLE001
+            log.exception("r013 ignite track")
         if self.s.radar_signals:
             self._update_radar_markets(snap, now)
         self.store.set_meta("radar", json.dumps(snap, ensure_ascii=False))

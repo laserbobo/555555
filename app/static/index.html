@@ -48,6 +48,10 @@
     <div class="panel"><table class="tbl" id="radar"></table></div>
     <h3 class="h3">雷達自動追蹤中的幣 <small class="mut">（前段的幣會自動跑策略與 A～F 模型；未納入驗證，訊號信心較低）</small></h3>
     <div class="states" id="radar-tracked"></div>
+    <h3 class="h3">點火＋空頭擁擠追蹤 <small class="mut">（R013 I-043；只顯示、往後追蹤，不通知、不開模擬單）</small></h3>
+    <p class="hint" id="ignite-hint"></p>
+    <div class="panel"><table class="tbl" id="ignite-stats"></table></div>
+    <div class="panel"><table class="tbl" id="ignite-events"></table></div>
     <h3 class="h3">全市場異常（24h 大幅移動、資金費率極端）</h3>
     <div class="chips" id="radar-light"></div>
   </section>
@@ -93,6 +97,12 @@
   </section>
 
   <section class="section main-only">
+    <h2>訊號實測計分卡 <small>（R013 I-041；命中＝扣成本後賺錢；只顯示，不改通知與模擬單規則）</small></h2>
+    <p class="hint" id="score-hint"></p>
+    <div class="panel"><table class="tbl" id="scorecard"></table></div>
+  </section>
+
+  <section class="section main-only">
     <h2>回測與驗證 <small>（只顯示你按「執行回測」跑完的結果；模擬歷史，非任何人的實盤）</small></h2>
     <div class="runbox" id="run-box2"></div>
     <p class="hint" id="bt-hint"></p>
@@ -101,6 +111,15 @@
       <div class="seg small" id="bt-seg"></div>
       <h3 class="h3">累積損益曲線（USDT） <small class="mut" id="bt-curve-note"></small></h3>
       <div class="panel"><svg id="bt-equity" viewBox="0 0 360 180" preserveAspectRatio="none"></svg></div>
+      <!-- R013（2026-12-13）：待使用者看完決定；判定無用的部分直接隱藏（SHOW_R013_* in app.js） -->
+      <div id="r013-box">
+      <h3 class="h3">R013 計分卡：命中率對照隨機基準 <small class="mut">（現行實際規則；全期與前後半段）</small></h3>
+      <p class="hint" id="r013-sc-hint"></p>
+      <div class="panel"><table class="tbl" id="r013-sc"></table></div>
+      <h3 class="h3">R013 提前出場對照 <small class="mut">（疊在現行實際規則上；只回測，不影響通知與模擬單；粗體＝現行）</small></h3>
+      <p class="hint" id="r013-exit-hint"></p>
+      <div class="panel"><table class="tbl" id="r013-exit"></table></div>
+      </div>
       <!-- 已定案的一次性對照表（含 R011 研究、止損後冷卻期，使用者 2026-12-11 看完不採用）：預設隱藏，改 app.js 的 SHOW_DONE_COMPARES 可再打開 -->
       <div id="done-compares" hidden>
       <h3 class="h3">R011 研究：放量不漲、爆倉密集帶 <small class="mut">（只作參考，不影響通知與模擬單；有效再由你決定是否納入規則）</small></h3>

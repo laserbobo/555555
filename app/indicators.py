@@ -12,6 +12,7 @@ class Candle:
     low: float
     close: float
     volume: float
+    taker_buy: float | None = None   # 主動買入量（幣安 K 線才有；R013 I-042 用）
 
 
 def ema(values: list[float], period: int) -> list[float | None]:
