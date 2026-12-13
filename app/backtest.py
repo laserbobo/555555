@@ -933,7 +933,8 @@ def _merge(pooled: dict, part: dict) -> None:
 
 
 def backtest_markets(settings: Settings) -> list:
-    """回測的市場範圍：BACKTEST_MARKETS（預設 BTC、ETH、SOL）。雷達幣名單會變，一律不納入；留空＝全部核心＋自選。"""
+    """回測的市場範圍：網頁勾選（以 BACKTEST_MARKETS 傳給子行程）；留空＝全部固定＋自選。
+    雷達幣名單會變、黃金原油只看圖表，一律不納入。"""
     base = [x for x in MARKETS if x.kind not in ("radar", "chart")]   # 只看圖表的黃金、原油不回測（2026-12-13）
     want = [k.upper() for k in (settings.backtest_markets or ())]
     return [x for x in base if x.key in want] if want else base
@@ -997,6 +998,16 @@ def record_aborted(store: Store, run_id: str, started: int, trigger: str, reason
     store.set_meta("backtest_runs", json.dumps(runs[-30:], ensure_ascii=False))
 
 
+def _spans(rep: dict) -> dict:
+    """各市場 4H 歷史的起訖與年數（上市晚的幣樣本較短，要如實標示）。"""
+    out = {}
+    for d in rep.get("data", []):
+        if d["tf"] == "4h" and d.get("from"):
+            out[d["market"]] = {"from": d["from"], "to": d["to"], "bars": d["bars"],
+                                "years": round((d["to"] - d["from"]) / (365.25 * 86400), 1)}
+    return out
+
+
 def _append_history(store: Store, rep: dict) -> None:
     """歷次回測摘要（最多 30 筆），方便比較；完整明細只保留最新一次。"""
     runs = json.loads(store.get_meta("backtest_runs") or "[]")
@@ -1006,7 +1017,8 @@ def _append_history(store: Store, rep: dict) -> None:
         "code_version": rep["code_version"], "synthetic": rep.get("synthetic", False),
         "sources": sorted({d["source"] for d in rep.get("data", []) if d["source"]}),
         "from": min((d["from"] for d in d4), default=None), "to": max((d["to"] for d in d4), default=None),
-        "markets": rep.get("markets", []), "costs": rep.get("costs"),
+        "markets": rep.get("markets", []), "scope": rep.get("scope", []), "costs": rep.get("costs"),
+        "spans": _spans(rep),
         "summary": [{"strategy": x["strategy"], "strategy_name": x["strategy_name"], "tf": x["tf"],
                      "verdict": x["verdict"], "n": x["in_sample"]["closed"] + x["out_of_sample"]["closed"],
                      "total_ret": round(sum(as_ret(t).get("net_r") or 0 for t in rep.get("trades") or []
@@ -1030,6 +1042,15 @@ async def run_backtest(settings: Settings, store: Store, sources: dict, log=prin
     markets = backtest_markets(settings)
     btc_close: dict = {}
     btc_h1: dict = {}   # R013 計分卡：同期 BTC 漲跌用 1H 收盤
+    if markets and "BTC" not in {m.key for m in markets}:
+        # 沒勾 BTC 也要 BTC 收盤（相對強弱評分、R013 對 BTC 超額報酬用），只載入不計算
+        from app.markets import MARKET_BY_KEY
+        if progress:
+            progress("下載 BTC 參考 K 線（相對強弱用，不計入結果）")
+        for tf, dst in (("4h", btc_close), ("1h", btc_h1)):
+            _, data = await load_history(store, sources, MARKET_BY_KEY["BTC"], tf, settings, log)
+            dst.update({c.ts: c.close for c in data})
+            del data
     vf_parts: list[dict] = []
     vf_accum: dict[str, set] = {}
     liq_parts: list[dict] = []

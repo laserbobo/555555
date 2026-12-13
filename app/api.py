@@ -11,7 +11,7 @@ import sys
 import time
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -80,7 +80,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             lim = settings.backtest_mem_mb * 1024 * 1024
             resource.setrlimit(resource.RLIMIT_AS, (lim, lim))
 
-    async def backtest_job(trigger: str) -> None:
+    async def backtest_job(trigger: str, markets: list[str] | None = None) -> None:
         """回測在獨立子行程跑（低優先權、記憶體上限），可隨時中止；網頁與即時訊號不受影響。
         中途中止或失敗：結果整份丟棄，上一次完成的結果照常顯示。"""
         started = int(time.time())
@@ -89,6 +89,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         env = {**os.environ, "DATA_DIR": settings.data_dir, "DEMO_MODE": "1" if settings.demo_mode else "0",
                "DATA_SOURCES": ",".join(settings.sources), "WATCHLIST": ",".join(settings.watchlist),
                "MALLOC_ARENA_MAX": "2", "PYTHONUNBUFFERED": "1"}
+        if markets:
+            env["BACKTEST_MARKETS"] = ",".join(markets)   # 使用者 2026-12-13：網頁勾選這次要回測的幣
         log.info("backtest start (%s)", trigger)
         done = False
         try:
@@ -447,8 +449,12 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         return {"rows": r013.live_scorecard(paper, int(time.time()), names, bt), "has_bt": bool(bt),
                 "bt_run": (rep or {}).get("run_id") if bt else None}
 
+    def _bt_choices() -> list[str]:
+        """可回測的幣：固定＋自選（黃金、原油只看圖表，雷達幣名單會變，都不列）。"""
+        return [m.key for m in MARKETS if m.kind in ("core", "watch")]
+
     @app.post("/api/backtest/run")
-    async def backtest_run() -> dict:
+    async def backtest_run(body: dict | None = Body(None)) -> dict:
         if _running():
             raise HTTPException(409, "回測正在執行中")
         last = bt["started_at"] or 0
@@ -456,7 +462,15 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             raise HTTPException(429, f"剛跑完，{int(180 - (time.time() - last))} 秒後才能再執行")
         if "sources" not in state:
             raise HTTPException(503, "服務尚未就緒")
-        bt["task"] = asyncio.create_task(backtest_job("網頁按鈕"))
+        choices = _bt_choices()
+        want = [str(k).upper() for k in ((body or {}).get("markets") or [])]
+        bad = [k for k in want if k not in choices]
+        if bad:
+            raise HTTPException(400, f"這些幣不能回測：{'、'.join(bad)}")
+        if body is not None and "markets" in body and not want:
+            raise HTTPException(400, "請至少勾選一個幣")
+        sel = [k for k in choices if k in want] if want else None
+        bt["task"] = asyncio.create_task(backtest_job("網頁按鈕", sel))
         return {"ok": True}
 
     @app.post("/api/backtest/cancel")
@@ -496,10 +510,11 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         info = None
         if valid:
             info = {k: rep.get(k) for k in ("run_id", "started_at", "finished_at", "trigger", "costs", "code_version",
-                                             "markets", "data", "synthetic", "is_fraction")}
+                                             "markets", "scope", "data", "synthetic", "is_fraction")}
         return {"status": "running" if _running() else bt["status"], "progress": bt["progress"],
                 "started_at": bt["started_at"], "now": int(time.time()), "cancelling": bt["cancel"] and _running(),
-                "error": bt["error"], "last_run": info,
+                "error": bt["error"], "last_run": info, "choices": _bt_choices(),
+                "default_markets": _bt_choices(),   # 網頁預設全選（使用者「全都加進去」）；.env 的 BACKTEST_MARKETS 只管指令列
                 "stale_report": bool(rep and not valid)}
 
     @app.get("/api/backtest")

@@ -70,7 +70,8 @@ class Settings:
     radar_keep_hours: int = 72
     watchlist: tuple[str, ...] = ()
     max_watchlist: int = 30
-    backtest_markets: tuple[str, ...] = ("BTC", "ETH", "SOL")   # 使用者 2026-12-12：回測只跑這三個（即時不受影響）
+    # 使用者 2026-12-13：回測全部固定＋自選幣都能跑，網頁可勾選；空＝全部（黃金、原油、雷達幣不回測）
+    backtest_markets: tuple[str, ...] = ()
     radar_enabled: bool = True
     radar_interval_sec: int = 900
     radar_min_turnover_usd: float = 20_000_000
@@ -126,7 +127,7 @@ def load_settings() -> Settings:
         radar_keep_hours=_env_int("RADAR_KEEP_HOURS", 72),
         watchlist=tuple(c.strip().upper() for c in os.environ.get("WATCHLIST", "").split(",") if c.strip()),
         max_watchlist=_env_int("MAX_WATCHLIST", 30),
-        backtest_markets=tuple(c.strip().upper() for c in os.environ.get("BACKTEST_MARKETS", "BTC,ETH,SOL").split(",")
+        backtest_markets=tuple(c.strip().upper() for c in os.environ.get("BACKTEST_MARKETS", "").split(",")
                                if c.strip()),
         radar_enabled=_env_bool("RADAR_ENABLED", True),
         radar_interval_sec=_env_int("RADAR_INTERVAL_SEC", 900),

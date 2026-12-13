@@ -50,3 +50,18 @@ def test_backtest_summary_experimental_rows_counted(tmp_path):
         d = cl.get("/api/summary?mode=backtest").json()
     assert "chan_1h" not in d["by_strategy"] and d["by_strategy"]["supertrend"]["closed"] == 10
     assert d["summary"]["closed"] == 10
+
+
+def test_backtest_market_choices_and_validation(tmp_path):
+    """使用者 2026-12-13：回測幣種可勾選；黃金、原油不在選單；預設全部。"""
+    from fastapi.testclient import TestClient
+    from app.api import create_app
+    from app.config import Settings
+    s = Settings(data_dir=str(tmp_path), demo_mode=True, sources=("demo",))
+    with TestClient(create_app(s, start_scheduler=False)) as cl:
+        d = cl.get("/api/backtest/status").json()
+        assert {"BTC", "ETH", "SOL", "XRP", "NEAR", "AAVE", "HYPE", "ZEC"} <= set(d["choices"])
+        assert "XAU" not in d["choices"] and "CL" not in d["choices"]
+        assert d["default_markets"] == d["choices"]
+        assert cl.post("/api/backtest/run", json={"markets": ["XAU"]}).status_code == 400
+        assert cl.post("/api/backtest/run", json={"markets": []}).status_code == 400

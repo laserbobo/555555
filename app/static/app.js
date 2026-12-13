@@ -124,6 +124,25 @@ async function pollBt() {
   renderRunBox();
   if (state.bt.status === "running") setTimeout(() => pollBt().then(() => { if (state.bt.status !== "running") refresh(); }), 2000);
 }
+// 使用者 2026-12-13：回測幣種可勾選（記在瀏覽器）；預設全部固定＋自選幣
+function btPicked(b) {
+  const ch = b.choices || [];
+  let v = null;
+  try { v = JSON.parse(localStorage.getItem("btMarkets") || "null"); } catch (e) { v = null; }
+  const ok = Array.isArray(v) ? ch.filter((k) => v.includes(k)) : [];
+  return ok.length ? ok : (b.default_markets || ch).filter((k) => ch.includes(k));
+}
+function spanText(lr) {
+  // 各幣 4H 歷史長度：上市晚的幣（如 HYPE）樣本較短，如實標示
+  const keys = lr.scope && lr.scope.length ? lr.scope : lr.markets;
+  return keys.map((k) => {
+    const d = lr.data.find((x) => x.market === k && x.tf === "4h" && x.from);
+    if (!d) return `${esc(k)}（無資料）`;
+    const y = (d.to - d.from) / (365.25 * 86400);
+    const len = y >= 1 ? y.toFixed(1) + " 年" : Math.max(1, Math.round(y * 12)) + " 個月";
+    return y < 2 ? `<span class="warn" title="歷史較短，樣本少，結果參考性較低">${esc(k)} ${len}</span>` : `${esc(k)} ${len}`;
+  }).join("、");
+}
 function renderRunBox() {
   const b = state.bt;
   const html = !b ? "" : (() => {
@@ -141,11 +160,13 @@ function renderRunBox() {
       const srcs = [...new Set(lr.data.map((d) => d.source).filter(Boolean))].join("、");
       const d4 = lr.data.filter((d) => d.tf === "4h" && d.from);
       const from = d4.length ? Math.min(...d4.map((d) => d.from)) : null, to = d4.length ? Math.max(...d4.map((d) => d.to)) : null;
-      info = `<div class="sm">資料：${lr.synthetic ? "<b class='warn'>合成示範資料</b>" : "交易所真實歷史 K 線（" + esc(srcs) + "）"}・4H 期間 ${tw(from, true)} ～ ${tw(to, true)}・市場 ${esc(lr.markets.join("、"))}・成本 手續費 ${(lr.costs.fee_rate * 100).toFixed(3)}%＋滑價 ${(lr.costs.slippage_rate * 100).toFixed(3)}%（單邊）、資金費率每 8 小時 ${(lr.costs.funding_rate_8h * 100).toFixed(3)}%・切 5 段滾動檢驗</div>`;
+      info = `<div class="sm">資料：${lr.synthetic ? "<b class='warn'>合成示範資料</b>" : "交易所真實歷史 K 線（" + esc(srcs) + "）"}・4H 期間 ${tw(from, true)} ～ ${tw(to, true)}・回測幣種與歷史長度：${spanText(lr)}・成本 手續費 ${(lr.costs.fee_rate * 100).toFixed(3)}%＋滑價 ${(lr.costs.slippage_rate * 100).toFixed(3)}%（單邊）、資金費率每 8 小時 ${(lr.costs.funding_rate_8h * 100).toFixed(3)}%・切 5 段滾動檢驗</div>`;
     }
     const btn = b.status === "running"
       ? `<button class="btn" id="__STOP__" ${b.cancelling ? "disabled" : ""}>中止回測</button><span class="sm"> 中止後這次結果整份丟棄，上一次完成的結果保留</span>`
-      : `<button class="btn" id="__RUN__">執行回測</button><span class="sm"> 約需幾分鐘，會從交易所下載歷史 K 線；可隨時中止</span>`;
+      : `<div class="sm bt-pick">這次要回測的幣：${(b.choices || []).map((k) => `<label style="margin-right:10px;white-space:nowrap"><input type="checkbox" class="btm" value="${esc(k)}" ${btPicked(b).includes(k) ? "checked" : ""}> ${esc(k)}</label>`).join("")}
+        <a href="#" class="bt-all">全選</a>・<a href="#" class="bt-core">只 BTC/ETH/SOL</a>（黃金、原油只看圖表，不回測）</div>
+        <button class="btn" id="__RUN__">執行回測</button><span class="sm"> 約需幾分鐘，幣越多越久，會從交易所下載歷史 K 線；可隨時中止</span>`;
     return `<div>${st}</div>${info}${btn}`;
   })();
   ["#run-box2"].forEach((sel, i) => {
@@ -157,10 +178,18 @@ function renderRunBox() {
       await fetch("/api/backtest/cancel", { method: "POST" });
       pollBt();
     };
+    const save = () => localStorage.setItem("btMarkets", JSON.stringify([...el.querySelectorAll(".btm:checked")].map((x) => x.value)));
+    el.querySelectorAll(".btm").forEach((x) => x.onchange = save);
+    const setAll = (f) => (e) => { e.preventDefault(); el.querySelectorAll(".btm").forEach((x) => x.checked = f(x.value)); save(); };
+    const a1 = el.querySelector(".bt-all"), a2 = el.querySelector(".bt-core");
+    if (a1) a1.onclick = setAll(() => true);
+    if (a2) a2.onclick = setAll((k) => ["BTC", "ETH", "SOL"].includes(k));
     const btn = $("#run-btn" + i);
     if (btn) btn.onclick = async () => {
+      const markets = [...el.querySelectorAll(".btm:checked")].map((x) => x.value);
+      if (!markets.length) { el.insertAdjacentHTML("beforeend", `<div class="neg sm">請至少勾選一個幣</div>`); return; }
       btn.disabled = true;
-      const res = await fetch("/api/backtest/run", { method: "POST" });
+      const res = await fetch("/api/backtest/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ markets }) });
       if (!res.ok) {
         const j = await res.json().catch(() => ({}));
         el.insertAdjacentHTML("beforeend", `<div class="neg sm">沒有開始：${esc(j.detail || ("錯誤 " + res.status))}</div>`);
@@ -178,7 +207,7 @@ function renderRuns(runs) {
       const main = x.summary.filter((y) => (y.strategy === "adx_stochrsi" ? "1h" : "4h") === y.tf);
       const passed = main.filter((y) => y.verdict === "通過").map((y) => esc(y.strategy_name));
       return `<tr><td>${tw(x.finished_at, true)}<div class="sm">${esc(x.run_id)}・${esc(x.trigger || "")}${x.current ? "" : "・<span class='warn'>舊版程式</span>"}</div></td>
-        <td class="sm">${x.synthetic ? "<b class='warn'>合成示範資料</b>" : "交易所真實歷史（" + esc(x.sources.join("、")) + "）"}<br>${tw(x.from, true)}～${tw(x.to, true)}<br>${esc(x.markets.join("、"))}</td>
+        <td class="sm">${x.synthetic ? "<b class='warn'>合成示範資料</b>" : "交易所真實歷史（" + esc(x.sources.join("、")) + "）"}<br>${tw(x.from, true)}～${tw(x.to, true)}<br>${x.spans ? Object.entries(x.spans).map(([k, v]) => v.years < 2 ? `<span class="warn">${esc(k)} ${v.years} 年</span>` : `${esc(k)} ${v.years} 年`).join("、") : esc((x.scope && x.scope.length ? x.scope : x.markets).join("、"))}</td>
         <td class="sm">${passed.length ? passed.join("、") : "沒有策略通過"}</td>
         <td class="sm">${main.map((y) => `${esc(y.strategy_name)} <span class="${cls(y.total_r)}">${money(y.total_r)}</span>（${y.n} 筆）`).join("<br>")}</td></tr>`;
     }).join("") : '<tr><td colspan="4" class="mut">還沒有執行過回測</td></tr>') + "</tbody>";
