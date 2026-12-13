@@ -13,4 +13,9 @@
 | Phase 5 | 網頁介面 | 未開始 |
 | Phase 6 | Oracle Cloud 部署、HTTPS 公開網址、24 小時監控 | 未開始 |
 
+## 市場範圍（2026-12-13 更新）
+- 完整分析與交易：BTC、ETH、SOL、XRP、NEAR、AAVE、HYPE、ZEC（另有自選、雷達）。
+- 只看圖表：黃金 XAU、WTI 原油（報價列＋圖表，不分析）。
+- 回測：BTC、ETH、SOL。
+
 各階段不必嚴格依序進行，可依研究成果與使用者確認調整。

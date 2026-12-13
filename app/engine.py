@@ -102,6 +102,10 @@ class Engine:
         except (SourceError, KeyError, ValueError) as e:
             status["ticker"] = None
             errors.append(f"{source} 報價：{e}")
+        if market.kind == "chart":
+            # 使用者 2026-12-13：黃金、原油只留報價列與圖表；不跑策略、不做資金異動事件、不通知、不開模擬單
+            self.store.set_market_status(market.key, status, now)
+            return status
         if len(bars) >= MIN_BARS:
             self._process(market, source, bars, now, live_since, allow_live=not stale)
         try:

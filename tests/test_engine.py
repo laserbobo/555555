@@ -72,3 +72,22 @@ def test_store_update_cannot_touch_locked_fields(tmp_path):
     s = store.signal(sid)
     assert s["entry"] == 100 and s["status"] == "CLOSED" and s["net_r"] == 1.0
     assert store.insert_signal(row) is None  # 同一 uid 不重複
+
+
+def test_chart_only_markets_get_quote_but_no_signals(tmp_path):
+    """使用者 2026-12-13：黃金、原油只留報價列與圖表；XRP、NEAR、AAVE 是完整市場。"""
+    from app.backtest import backtest_markets
+    from app.markets import CHART_ONLY, MARKET_BY_KEY
+    assert CHART_ONLY == {"XAU", "CL"}
+    for k in ("XRP", "NEAR", "AAVE"):
+        assert MARKET_BY_KEY[k].kind == "core" and MARKET_BY_KEY[k].group == "crypto"
+        assert MARKET_BY_KEY[k].symbols["binance"] == k + "USDT"
+    eng, store = make(tmp_path, {"demo": DemoSource(lambda: NOW)}, ("demo",))
+    asyncio.run(eng.scan_all())
+    sigs = store.signals()
+    assert not [s for s in sigs if s["market"] in CHART_ONLY]
+    assert {"XRP", "NEAR", "AAVE"} <= {s["market"] for s in sigs}
+    st = store.market_status()
+    assert st["XAU"]["ticker"]["price"] and "panel" not in st["XAU"]
+    assert [m.key for m in backtest_markets(Settings(backtest_markets=()))
+            if m.key in CHART_ONLY] == []

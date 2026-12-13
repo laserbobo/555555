@@ -54,8 +54,8 @@ def checks(store: Store, settings: Settings, now: int, tf_sec: int) -> dict[str,
                 f"最後收盤 {_age(now - lbc)}前，已暫停新訊號" if lbc else "資料過期，已暫停新訊號")
         else:
             add(f"k:{m.key}", f"{name} K 線", "ok", f"來源 {st.get('source')}・最後收盤 {_age(now - lbc)}前" if lbc else "正常")
-        if "binance" not in m.symbols or settings.demo_mode:
-            continue
+        if "binance" not in m.symbols or settings.demo_mode or m.kind == "chart":
+            continue   # 只看圖表的黃金、原油不抓資金數據（2026-12-13）
         fl = st.get("flow") or {}
         oi_ts = fl.get("oi_ts")
         if not fl.get("available"):

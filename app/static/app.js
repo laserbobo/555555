@@ -48,7 +48,7 @@ function resultTag(s) {
 }
 
 function renderTabs() {
-  const tabs = [{ key: "", name: "全部" }].concat(state.overview.markets.filter((m) => m.kind !== "radar" || m.key === state.market).map((m) => ({ key: m.key, name: m.name })), [{ key: "RADAR", name: "小幣雷達" }]);
+  const tabs = [{ key: "", name: "全部" }].concat(state.overview.markets.filter((m) => m.kind !== "chart" && (m.kind !== "radar" || m.key === state.market)).map((m) => ({ key: m.key, name: m.name })), [{ key: "RADAR", name: "小幣雷達" }]);
   $("#market-tabs").innerHTML = tabs.map((t) =>
     `<button data-m="${t.key}" class="${t.key === state.market ? "on" : ""}">${esc(t.name)}</button>`).join("");
   $("#market-tabs").querySelectorAll("button").forEach((b) => b.onclick = () => { state.market = b.dataset.m; refresh(); });
@@ -75,7 +75,12 @@ function renderStrip() {
       ${st.state === "NO_DATA" && st.errors ? `<div class="m neg">${st.errors.map(esc).join("<br>")}</div>` : ""}
     </div>`;
   }).join("");
-  $("#market-strip").querySelectorAll(".mkt").forEach((d) => d.onclick = () => { state.market = d.dataset.m; refresh(); });
+  // 只看圖表的標的（黃金、原油，2026-12-13）沒有分析頁，點卡片直接開圖表
+  $("#market-strip").querySelectorAll(".mkt").forEach((d) => d.onclick = () => {
+    const mk = state.overview.markets.find((x) => x.key === d.dataset.m);
+    if (mk && mk.kind === "chart") { openChart(mk.key); return; }
+    state.market = d.dataset.m; refresh();
+  });
   bindChartBtns($("#market-strip"));
 }
 
@@ -480,7 +485,7 @@ function stateCard(m) {
     </div>`;
 }
 function renderStates() {
-  $("#states").innerHTML = shownMarkets().map(stateCard).join("");
+  $("#states").innerHTML = shownMarkets().filter((m) => m.kind !== "chart").map(stateCard).join("");
   bindChartBtns($("#states"));
 }
 
@@ -948,7 +953,7 @@ function renderStatic() {
     <h3>資金異動</h3>
     <ul>
       <li>資料來自幣安合約公開數據：持倉量（OI）、資金費率、散戶與大戶多空比、主動買賣比。</li>
-      <li>加密貨幣 OI 3 小時變動 ≥ 5% 或 24 小時 ≥ 15%（小幣 10%／30%，黃金、原油 3%／10%）記為事件；依價格與 OI 方向分為新多單進場、新空單進場、空單回補、多單平倉。資金費率 3 天累計超過 ±0.15% 標示擁擠；「3 天」按時間取資料，各幣結算週期（1／4／8 小時）不同，單次費率換算成 8 小時口徑再比較與評分。多空比附 24 小時前的值，標「加多／減多／持平」（變化 ≥ 5%）。</li>
+      <li>加密貨幣 OI 3 小時變動 ≥ 5% 或 24 小時 ≥ 15%（小幣 10%／30%；黃金、原油只看圖表，不做異動事件）記為事件；依價格與 OI 方向分為新多單進場、新空單進場、空單回補、多單平倉。資金費率 3 天累計超過 ±0.15% 標示擁擠；「3 天」按時間取資料，各幣結算週期（1／4／8 小時）不同，單次費率換算成 8 小時口徑再比較與評分。多空比附 24 小時前的值，標「加多／減多／持平」（變化 ≥ 5%）。</li>
       <li>24 小時已大幅移動的事件標「已大幅移動」，避免追高殺低；每個事件都追蹤之後 4／24 小時價格，檢驗它到底有沒有用。</li>
     </ul>
     <h3>統計口徑</h3>
@@ -958,7 +963,6 @@ function renderStatic() {
       <li>同一根 K 線同時碰到止損與目標時，無法判斷先後，一律算止損。</li>
       <li>損益已扣手續費 ${(ov.costs.fee_rate * 100).toFixed(3)}%、滑價 ${(ov.costs.slippage_rate * 100).toFixed(3)}%（進出各一次）與資金費率每 8 小時 ${(ov.costs.funding_rate_8h * 100).toFixed(3)}%。</li>
       <li>「即時」只計入上線後 K 線收盤 15 分鐘內偵測到的訊號；「歷史回測」僅供參考。</li>
-      <li>黃金、原油為交易所 USDT 永續合約，週末與假日流動性較低。</li>
     </ul>`;
   $("#foot").innerHTML = `${esc(ov.disclaimer)}<br>版本 ${esc(ov.version)}・資料來自交易所公開 API${ov.demo ? "（目前為示範資料）" : ""}`;
 }

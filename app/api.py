@@ -23,7 +23,7 @@ from app.backtest import user_verdict, wf_detail, CODE_VERSION, report_ok, MIN_O
 from app.engine import Engine
 from app.flows import fetch_flow, fetch_liq
 from app import radar
-from app.markets import MARKET_BY_KEY, MARKETS, set_watchlist
+from app.markets import MARKET_BY_KEY, MARKETS, CHART_ONLY, set_watchlist
 from app.metrics import as_ret, float_pnl, summarise
 from app.sources.binance import BinanceSource
 from app.sources.bybit import BybitSource
@@ -272,8 +272,11 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                     "summary": summarise(total), "by_strategy": per, "recent": [], "late_count": 0}
         since = int(store.get_meta("paper_since") or 0)
         # 使用者 2026-12-11：遲到訊號不開單、不算績效，也不顯示在最近訊號（資料庫照留）
-        sigs = [as_ret(x) for x in store.signals(market=market, strategy=strategy, mode="live")]
-        late_n = len(store.signals(market=market, strategy=strategy, mode="late"))
+        # 使用者 2026-12-13：黃金、原油改為只看圖表：舊紀錄保留但不顯示、不算進績效
+        sigs = [as_ret(x) for x in store.signals(market=market, strategy=strategy, mode="live")
+                if x["market"] not in CHART_ONLY]
+        late_n = len([x for x in store.signals(market=market, strategy=strategy, mode="late")
+                      if x["market"] not in CHART_ONLY])
         opened = [x for x in sigs if x["detected_at"] >= since and (x.get("params") or {}).get("paper")]
         paper = [x for x in opened if not (x.get("params") or {}).get("trial") and not (x.get("params") or {}).get("radar_paper")]
         radar_sigs = [x for x in opened if (x.get("params") or {}).get("radar_paper")]
@@ -311,7 +314,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         if market == "RADAR":
             rows = [f for f in store.flows(limit=200) if f["market"].startswith(radar.PREFIX)][:40]
         else:
-            rows = store.flows(market=market, limit=40)
+            rows = [f for f in store.flows(market=market, limit=60) if f["market"] not in CHART_ONLY][:40]
         return {"flows": rows}
 
     px_cache: dict[str, tuple[float, float]] = {}  # market -> (取得時間, 價格)
@@ -350,7 +353,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         """模擬持倉：上線後發布、尚未出場的訊號，用即時價算浮動損益（已扣手續費、滑價、資金費率，
         與結算規則一致；TP1 已分批出場的單＝已實現部分（有 TP2 70%、無 TP2 50%）＋其餘浮動）。
         floats：所有進行中的即時訊號（含不開模擬單的）的浮動值，給「最近訊號」表用。"""
-        sigs = [sg for sg in store.signals(status="OPEN") if sg["mode"] == "live"]   # 遲到訊號不顯示（2026-12-11）
+        sigs = [sg for sg in store.signals(status="OPEN") if sg["mode"] == "live"   # 遲到訊號不顯示（2026-12-11）
+                and sg["market"] not in CHART_ONLY]   # 只看圖表的標的不顯示（2026-12-13）
         prices = await _live_prices({sg["market"] for sg in sigs})
         now = time.time()
         since = int(store.get_meta("paper_since") or 0)
@@ -376,6 +380,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         val = _validation(store)
         items = []
         for sg in store.signals(mode="live"):   # 遲到訊號不通知、不顯示（使用者 2026-12-11）
+            if sg["market"] in CHART_ONLY:
+                continue   # 只看圖表的標的（2026-12-13）
             m = MARKET_BY_KEY.get(sg["market"])
             v = val.get(sg["strategy"], "尚未驗證")
             low = v != "通過" or (m is not None and m.kind == "radar")
@@ -401,6 +407,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                           "entry": sg["entry"], "stop": sg["stop"], "tp1": sg["tp1"],
                           "status": sg["status"], "net_r": as_ret(sg)["net_r"]})
         for f in store.flows(limit=limit):
+            if f["market"] in CHART_ONLY:
+                continue
             items.append({"type": "flow", "id": f["id"], "ts": f["ts"], "market": f["market"],
                           "market_name": (f["market"][len(radar.PREFIX):] + "（雷達）") if f["market"].startswith(radar.PREFIX)
                           else (MARKET_BY_KEY[f["market"]].name if f["market"] in MARKET_BY_KEY else f["market"]),
@@ -429,7 +437,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         """R013 I-041 訊號實測計分卡：上線後模擬單（近 30 天、全期）的命中率，附最近一次回測的隨機基準與超額報酬。"""
         from app import r013
         since = int(store.get_meta("paper_since") or 0)
-        sigs = [as_ret(x) for x in store.signals(mode="live") if x["detected_at"] >= since]
+        sigs = [as_ret(x) for x in store.signals(mode="live") if x["detected_at"] >= since
+                and x["market"] not in CHART_ONLY]
         paper = [x for x in sigs if (x.get("params") or {}).get("paper") and not (x.get("params") or {}).get("trial")
                  and not (x.get("params") or {}).get("radar_paper")]
         rep = store.backtest_report()
@@ -599,9 +608,9 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                         c1 = store.load_candles(src, market, "1h", 1200)
                 except Exception as e:  # noqa: BLE001
                     log.warning("chart 1h %s: %s", market, e)
-        sigs = [x for x in store.signals(market=market) if x["mode"] != "late"]   # 即時與歷史回測訊號都標（回測的用空心標記）；遲到的不顯示（2026-12-11）
+        sigs = [] if m.kind == "chart" else [x for x in store.signals(market=market) if x["mode"] != "late"]   # 即時與歷史回測訊號都標（回測的用空心標記）；遲到的不顯示（2026-12-11）
         return {"market": market, "name": m.name, "kind": m.kind, "source": src, "ticker": st.get("ticker"),
-                "panel": st.get("panel"), "liq": st.get("liq"), "volflat": st.get("volflat"),
+                "panel": None if m.kind == "chart" else st.get("panel"), "liq": st.get("liq"), "volflat": st.get("volflat"),
                 **chart_payload(tf, c4, c1, sigs, bars, now, STRATEGY_NAMES)}
 
     @app.get("/")

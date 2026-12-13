@@ -934,7 +934,7 @@ def _merge(pooled: dict, part: dict) -> None:
 
 def backtest_markets(settings: Settings) -> list:
     """回測的市場範圍：BACKTEST_MARKETS（預設 BTC、ETH、SOL）。雷達幣名單會變，一律不納入；留空＝全部核心＋自選。"""
-    base = [x for x in MARKETS if x.kind != "radar"]
+    base = [x for x in MARKETS if x.kind not in ("radar", "chart")]   # 只看圖表的黃金、原油不回測（2026-12-13）
     want = [k.upper() for k in (settings.backtest_markets or ())]
     return [x for x in base if x.key in want] if want else base
 

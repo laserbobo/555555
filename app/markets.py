@@ -1,4 +1,7 @@
 """監控標的。範圍（使用者確認 2026-12-08）：加密貨幣、黃金、原油；不做那斯達克。
+2026-12-13 使用者：補 XRP、NEAR、AAVE（與 BTC/ETH/SOL 同等對待）；黃金 XAU、WTI 原油改成「只看圖表」
+（kind="chart"）：網頁只留頂部報價列與圖表，不掃策略、不做資金異動事件、不通知、不開模擬單、不回測。
+XAU／CL 以前的訊號紀錄留在資料庫，但不顯示在主要區塊（見 CHART_ONLY）。
 
 2026-12-08 使用者要求加入小幣：HYPE、ZEC 列為固定標的（group="alt"，異動門檻較寬）；
 其他小幣由 app/radar.py 每輪動態篩選，只做資金異動監控，不跑策略訊號。
@@ -12,10 +15,10 @@ from dataclasses import dataclass
 class Market:
     key: str
     name: str
-    group: str  # crypto / gold / oil
+    group: str  # crypto / alt / gold / oil
     symbols: dict  # source -> instrument id
     note: str = ""
-    kind: str = "core"  # core 固定／watch 自選／radar 雷達自動加入
+    kind: str = "core"  # core 固定／watch 自選／radar 雷達自動加入／chart 只看圖表（不分析）
 
 
 CORE: tuple[Market, ...] = (
@@ -25,6 +28,12 @@ CORE: tuple[Market, ...] = (
            {"binance": "ETHUSDT", "okx": "ETH-USDT-SWAP", "bybit": "ETHUSDT", "demo": "ETH"}),
     Market("SOL", "Solana SOL", "crypto",
            {"binance": "SOLUSDT", "okx": "SOL-USDT-SWAP", "bybit": "SOLUSDT", "demo": "SOL"}),
+    Market("XRP", "瑞波幣 XRP", "crypto",
+           {"binance": "XRPUSDT", "okx": "XRP-USDT-SWAP", "bybit": "XRPUSDT", "demo": "XRP"}),
+    Market("NEAR", "NEAR Protocol NEAR", "crypto",
+           {"binance": "NEARUSDT", "okx": "NEAR-USDT-SWAP", "bybit": "NEARUSDT", "demo": "NEAR"}),
+    Market("AAVE", "Aave AAVE", "crypto",
+           {"binance": "AAVEUSDT", "okx": "AAVE-USDT-SWAP", "bybit": "AAVEUSDT", "demo": "AAVE"}),
     Market("HYPE", "Hyperliquid HYPE", "alt",
            {"binance": "HYPEUSDT", "okx": "HYPE-USDT-SWAP", "bybit": "HYPEUSDT", "demo": "HYPE"},
            note="小幣：波動大、歷史較短；止損依 ATR 自動放寬，回測樣本較少。"),
@@ -33,11 +42,16 @@ CORE: tuple[Market, ...] = (
            note="小幣：波動大、流動性較主流幣低；止損依 ATR 自動放寬。"),
     Market("XAU", "黃金 XAU", "gold",
            {"binance": "XAUUSDT", "okx": "XAU-USDT-SWAP", "bybit": "XAUUSDT", "demo": "XAU"},
-           note="交易所 USDT 永續合約，24 小時交易；傳統市場休市時（週末、假日）流動性較低、價差較大。"),
+           note="只看圖表與報價（2026-12-13 起不做分析、訊號、通知、模擬單、回測）。交易所 USDT 永續合約，傳統市場休市時流動性較低。",
+           kind="chart"),
     Market("CL", "WTI 原油", "oil",
            {"binance": "CLUSDT", "okx": "CL-USDT-SWAP", "bybit": "CLUSDT", "demo": "CL"},
-           note="追蹤 WTI 原油期貨的 USDT 永續合約；傳統市場休市時流動性較低、價差較大。"),
+           note="只看圖表與報價（2026-12-13 起不做分析、訊號、通知、模擬單、回測）。追蹤 WTI 原油期貨的 USDT 永續合約。",
+           kind="chart"),
 )
+
+# 只看圖表的標的：資料庫舊紀錄保留，網頁主要區塊（持倉、最近訊號、通知、績效、資金異動）不顯示
+CHART_ONLY: frozenset[str] = frozenset(m.key for m in CORE if m.kind == "chart")
 
 # MARKETS／MARKET_BY_KEY 會被 set_watchlist() 就地擴充（其他模組 import 的是同一個物件）
 MARKETS: list[Market] = list(CORE)
