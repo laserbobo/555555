@@ -94,3 +94,9 @@ def test_outcome_pushes_tp1_then_exit_once(monkeypatch):
     stop = {**base, "status": "CLOSED", "exit_reason": "STOP", "net_r": -1.05}
     n.outcome(base, stop, m)
     assert "❌ 止損出場" in sent[2] and "出場 95.0000" in sent[2] and "-788 U" in sent[2]
+
+
+def test_alert_shows_confidence_checklist_line():
+    checks = [{"ok": i < 2} for i in range(8)]
+    t = format_alert(_sig(params={"checks": checks, "score": 2, "confidence": "低"}), "BTC")
+    assert "信心檢查表（2/8，低）" in t

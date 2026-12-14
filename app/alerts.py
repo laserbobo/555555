@@ -97,6 +97,10 @@ def format_alert(sig: dict, market_name: str, public_url: str = "", position_u: 
     if bt:
         lines.append(f"策略回測：勝率 {bt['win_rate'] * 100:.0f}%・平均每筆 {bt['avg_r'] * position_u:+,.0f} U"
                      f"（{bt['n']} 筆{'，策略整體' if radar else ''}）")
+    p = sig.get("params") or {}
+    if p.get("checks") and p.get("confidence"):
+        # 使用者 2026-12-14：跟網頁訊號詳情一樣顯示「信心檢查表（x/8，低）」
+        lines.append(f"信心檢查表（{p.get('score', 0)}/{len(p['checks'])}，{p['confidence']}）")
     lines.append("為什麼：")
     lines += [f"・{r}" for r in sig["reasons"]]
     lines.append(f"資料來源：{sig['source']}")
