@@ -75,6 +75,14 @@ def exit_rule(sig: dict) -> str:
     return ""
 
 
+def _tp1_share(sig: dict) -> str:
+    """使用者 2026-12-14：TP1 那行附上到價出幾成（取自 app/grading.py 的實際規則）。"""
+    if sig.get("exit_plan") == "full_at_tp2":
+        return "・只提示，不出場"
+    from app.grading import tp1_fraction
+    return f"・出 {tp1_fraction(sig.get('exit_plan')) * 100:.0f}%"
+
+
 def format_alert(sig: dict, market_name: str, public_url: str = "", position_u: float = 15000.0,
                  bt: dict | None = None, radar: bool = False, html: bool = False) -> str:
     word = "🟢 做多" if sig["direction"] == "LONG" else "🔴 做空"
@@ -85,7 +93,7 @@ def format_alert(sig: dict, market_name: str, public_url: str = "", position_u: 
              f"進場參考：{_fmt(sig['entry'])}",
              f"止損：{_fmt(sig['stop'])}（{_pnl_pct(sig, sig['stop'])}）"]
     tgts = targets(sig)
-    lines += [f"{k}：{_fmt(v)}（{_pnl_pct(sig, v)}）" for k, v in tgts]
+    lines += [f"{k}：{_fmt(v)}（{_pnl_pct(sig, v)}）" + (_tp1_share(sig) if k == "TP1" else "") for k, v in tgts]
     e = sig["entry"]
     if e and position_u:
         # 使用者 2026-12-09：每筆固定倉位（名目，不加槓桿），金額未扣手續費

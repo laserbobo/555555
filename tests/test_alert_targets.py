@@ -111,3 +111,9 @@ def test_html_bolds_entry_stop_targets_and_escapes():
     assert ls[2] == "<b>進場參考：100.00</b>" and ls[3].startswith("<b>止損：") and ls[4].startswith("<b>TP1：")
     assert ls[5].startswith("<b>TP2：") and not ls[6].startswith("<b>")
     assert "A&lt;B" in ls[0]
+
+
+def test_tp1_line_shows_exit_share():
+    assert "TP1：105.50（+5.50%）・出 100%" in format_alert(_sig(), "BTC")
+    assert "・出 70%" in format_alert(_sig(tp3=110.0, exit_plan="half_tp1_be_tp3"), "BTC")
+    assert "・出 50%" in format_alert(_sig(strategy="vegas_vol", exit_plan="half_tp1_trail"), "BTC")
