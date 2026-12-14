@@ -279,9 +279,9 @@ function exitRule(x, short) {
   return "";
 }
 function planText(x) {
-  const r = exitRule(x);
+  // 使用者 2026-12-14：出場規則、為什麼太繁瑣，不顯示
   return `進場 ${num(x.entry)}・SL ${num(x.stop)}（${pctFrom(x, x.stop)}）・` +
-    targets(x).map(([k, v]) => `${k} ${num(v)}（${pctFrom(x, v)}）`).join("・") + (r ? `・${r}` : "");
+    targets(x).map(([k, v]) => `${k} ${num(v)}（${pctFrom(x, v)}）`).join("・");
 }
 function adopted(k) { return ((state.overview && state.overview.paper_strategies) || []).includes(k); }
 function evidenceTag(v, k) {
@@ -384,7 +384,7 @@ function renderRecent(rows) {
   t.innerHTML = "<thead><tr><th>時間</th><th>標的</th><th>方向</th><th>策略</th><th>SL／TP</th><th>結果</th><th>損益</th></tr></thead><tbody>" +
     (rows.length ? rows.map((s) => `<tr data-id="${s.id}"><td>${tw(s.bar_close_ts)}</td><td>${esc(marketName(s.market))}</td>
       <td class="${s.direction === "LONG" ? "pos" : "neg"}">${s.direction === "LONG" ? "多" : "空"}</td>
-      <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}${s.grade ? " " + gradeTag(s.grade, s) : ""} ${confTag(s)} ${paperTag(s)}</td><td class="sm">進場 ${num(s.entry)}<br><span class="neg">SL ${pctFrom(s, s.stop)}</span>・${targets(s).map(([k, v]) => `<span class="pos">${k} ${pctFrom(s, v)}</span>`).join("・")}${exitRule(s, true) ? `<br><span class="mut" title="${esc(exitRule(s))}">${exitRule(s, true)}</span>` : ""}</td><td>${resultTag(s)}</td>
+      <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}${s.grade ? " " + gradeTag(s.grade, s) : ""} ${confTag(s)} ${paperTag(s)}</td><td class="sm">進場 ${num(s.entry)}<br><span class="neg">SL ${pctFrom(s, s.stop)}</span>・${targets(s).map(([k, v]) => `<span class="pos">${k} ${pctFrom(s, v)}</span>`).join("・")}</td><td>${resultTag(s)}</td>
       <td class="${cls(s.net_r)}">${s.status === "OPEN" && state.floats[s.id] ? floatCell(state.floats[s.id], true) : s.net_r === null ? "" : uR(s.net_r)}</td></tr>`).join("")
       : '<tr><td colspan="7" class="mut">尚無訊號</td></tr>') + "</tbody>";
   t.querySelectorAll("tbody tr[data-id]").forEach((tr) => tr.onclick = () => openSignal(tr.dataset.id));
@@ -426,7 +426,6 @@ async function openSignal(id) {
       <div>進場參考</div><div>${num(s.entry)}</div>
       <div>SL 止損</div><div class="neg">${num(s.stop)}（${pctFrom(s, s.stop)}）</div>
       ${targets(s).map(([k, v]) => `<div>${k}</div><div class="pos">${num(v)}（${pctFrom(s, v)}，報酬風險比 ${rr(Math.abs(v - s.entry) / Math.abs(s.entry - s.stop))}）</div>`).join("")}
-      ${exitRule(s) ? `<div>出場規則</div><div>${esc(exitRule(s))}</div>` : ""}
       ${s.params && s.params.wb && s.params.wb.score !== null && s.params.wb.score !== undefined ? `<div>評分（試算）</div><div>${s.params.wb.score} 分 <span class="sm mut">方向 ${s.params.wb.direction_score}・品質 ${s.params.wb.quality}${(s.params.wb.caps || []).length ? "・被壓：" + esc(s.params.wb.caps.join("、")) : ""}</span></div>` : ""}
       ${s.params && s.params.grade ? `<div>分級</div><div>${gradeTag(s.params.grade, { entry: s.entry, stop: s.stop, checks_n: (s.params.checks || []).length })} ${esc(s.params.trend || "")}；${esc(s.params.location || "")}</div>` : ""}
       <div>結果</div><div>${resultTag(s)} ${exitText}${s.exit_ts ? "・" + tw(s.exit_ts) : ""}${s.ambiguous ? "・同 K 線先後不明（算止損）" : ""}</div>
@@ -436,7 +435,6 @@ async function openSignal(id) {
     <p>${verdictTag(s.strategy)} <span class="hint">回測驗證結果（4 小時、全部市場合計）</span></p>
     ${s.params && s.params.checks ? `<h3>信心檢查表（${s.params.score}/8，${esc(s.params.confidence)}）</h3><ul class="checks">${s.params.checks.map((c) => `<li class="${c.ok ? "ok" : "no"}"><i>${c.ok ? "✓" : "✗"}</i><b>${esc(c.name)}</b> ${esc(c.text)}</li>`).join("")}</ul>
       <p class="hint">${s.params.paper ? "符合模擬單規則：已開模擬單，結果算進損益。" : esc(s.params.paper_reason || "觀察") + "：只追蹤結果，不算進損益。"}</p>` : ""}
-    <h3>為什麼</h3><ul>${s.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
     <p class="hint">進場、止損、目標在發布時就鎖定，之後不會修改。成本假設：手續費 ${(s.costs.fee_rate * 100).toFixed(3)}%、滑價 ${(s.costs.slippage_rate * 100).toFixed(3)}%（單邊），資金費率每 8 小時 ${(s.costs.funding_rate_8h * 100).toFixed(3)}%。</p>
     <p class="warn">${esc(state.overview.disclaimer)}</p>`;
   $("#modal").hidden = false;
@@ -1168,7 +1166,7 @@ function renderChart() {
   const list = (d.signals || []).slice().reverse();
   $("#cv-sigs").innerHTML = list.length ? "<thead><tr><th>時間</th><th>方向・策略</th><th>進場／止損／TP1／TP2</th><th>結果</th></tr></thead><tbody>" + list.map((r) =>
     `<tr data-pick="${r.id}" class="${sel && r.id === sel.id ? "on" : ""}"><td>${tw(r.bar_close_ts)}<div class="sm mut">${r.mode === "backtest" ? "歷史回測" : r.mode === "late" ? "遲到" : "即時"}</div></td><td class="${r.direction === "LONG" ? "pos" : "neg"}">${r.direction === "LONG" ? "做多" : "做空"}・${esc(r.strategy_name)}</td>
-     <td class="sm">${fmtP(r.entry)}／<span class="neg">${fmtP(r.stop)}</span>／${fmtP(r.tp1)}${r.tp2 ? "／" + fmtP(r.tp2) : ""}${exitRule(r, true) ? `<div class="mut" title="${esc(exitRule(r))}">${exitRule(r, true)}</div>` : ""}</td><td>${resultTag(r)} ${r.status === "OPEN" ? "" : `<span class="${cls(r.net_r)}">${uR(r.net_r)}</span>`}</td></tr>`).join("") + "</tbody>"
+     <td class="sm">${fmtP(r.entry)}／<span class="neg">${fmtP(r.stop)}</span>／${fmtP(r.tp1)}${r.tp2 ? "／" + fmtP(r.tp2) : ""}</td><td>${resultTag(r)} ${r.status === "OPEN" ? "" : `<span class="${cls(r.net_r)}">${uR(r.net_r)}</span>`}</td></tr>`).join("") + "</tbody>"
     : '<tbody><tr><td class="mut">這段期間沒有訊號</td></tr></tbody>';
   document.querySelectorAll("#chartview [data-pick], #cv-main [data-sig]").forEach((el) => el.onclick = (e) => {
     e.preventDefault(); const id = +(el.dataset.pick || el.dataset.sig); CV.sel = CV.sel === id ? null : id; renderChart();

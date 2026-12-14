@@ -85,9 +85,6 @@ def format_alert(sig: dict, market_name: str, public_url: str = "", position_u: 
              f"止損：{_fmt(sig['stop'])}（{_pnl_pct(sig, sig['stop'])}）"]
     tgts = targets(sig)
     lines += [f"{k}：{_fmt(v)}（{_pnl_pct(sig, v)}）" for k, v in tgts]
-    rule = exit_rule(sig)
-    if rule:
-        lines.append(f"出場：{rule}")
     e = sig["entry"]
     if e and position_u:
         # 使用者 2026-12-09：每筆固定倉位（名目，不加槓桿），金額未扣手續費
@@ -101,8 +98,6 @@ def format_alert(sig: dict, market_name: str, public_url: str = "", position_u: 
     if p.get("checks") and p.get("confidence"):
         # 使用者 2026-12-14：跟網頁訊號詳情一樣顯示「信心檢查表（x/8，低）」
         lines.append(f"信心檢查表（{p.get('score', 0)}/{len(p['checks'])}，{p['confidence']}）")
-    lines.append("為什麼：")
-    lines += [f"・{r}" for r in sig["reasons"]]
     lines.append(f"資料來源：{sig['source']}")
     if public_url:
         lines.append(f"詳情：{public_url.rstrip('/')}/#signal-{sig['id']}")
