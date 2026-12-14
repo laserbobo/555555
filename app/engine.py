@@ -262,13 +262,13 @@ class Engine:
                     continue
                 stored = self.store.signal(new_id)
                 existing.append(stored)  # type: ignore[arg-type]
-                self._grade(stored, bars, index, now, flags, tf_sec)  # type: ignore[arg-type]
+                self._grade(stored, bars, index, now, flags, tf_sec, market)  # type: ignore[arg-type]
                 existing[-1] = self.store.signal(new_id)  # type: ignore[assignment]
                 if mode == "live" and self.notifier is not None and not (sig.params or {}).get("wb_gate"):
                     self.notifier(self.store.signal(new_id), {"market": market})  # type: ignore[arg-type]
             for e in self.store.signals(market=market.key, strategy=strat, status="OPEN", include_hidden=True):
                 if e["source"] == source and e["tf"] == tf:
-                    self._grade(e, bars, index, now, flags, tf_sec)
+                    self._grade(e, bars, index, now, flags, tf_sec, market)
 
     def _wb_score(self, market: Market, upto: list[Candle], direction: str, tf: str | None) -> dict | None:
         """R010 加密版評分（只試算，不影響通知與模擬單）。即時沒有下一根 1H，所以「1H 確認」一律未完成（最高 89）。"""
@@ -424,7 +424,8 @@ class Engine:
                 "reasons": sig.reasons, "params": sig.params, "costs": self.s.costs.snapshot()}
 
     def _grade(self, sig: dict, bars: list[Candle], index: dict[int, int], now: int,
-               flags: tuple[list[bool], list[bool]] | None = None, tf_sec: int | None = None) -> None:
+               flags: tuple[list[bool], list[bool]] | None = None, tf_sec: int | None = None,
+               market: Market | None = None) -> None:
         i = index.get(sig["bar_ts"])
         if i is None:
             return
@@ -439,6 +440,12 @@ class Engine:
             "exit_ts": o.exit_ts, "exit_reason": o.exit_reason, "gross_r": o.gross_r,
             "net_r": o.net_r, "cost_r": o.cost_r, "ambiguous": int(o.ambiguous),
             "bars_held": o.bars_held, "updated_at": now})
+        if market is not None and self.notifier is not None and hasattr(self.notifier, "outcome") \
+                and (o.status != "OPEN" or (o.tp1_hit and not sig.get("tp1_hit"))) and sig.get("notified") == 1:
+            try:
+                self.notifier.outcome(sig, self.store.signal(sig["id"]), market)  # type: ignore[union-attr]
+            except Exception:  # noqa: BLE001
+                log.exception("telegram outcome %s", sig["id"])
 
     async def scan_radar(self, radar_fn: Callable[[], Any]) -> dict | None:
         """小幣雷達一輪：存快照、記錄異動事件、更新事後表現。radar_fn 回傳 radar.scan() 結果。"""

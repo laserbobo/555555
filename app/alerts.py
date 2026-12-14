@@ -106,6 +106,45 @@ def format_alert(sig: dict, market_name: str, public_url: str = "", position_u: 
     return "\n".join(lines)
 
 
+EXIT_TEXT = {"STOP": "止損出場", "TP": "止盈出場（到最後目標）", "BE": "TP1 後回到進場價・保本出場",
+             "TIMEOUT": "持有到期出場", "RULE": "規則出場（收盤觸發出場條件）", "INVALID": "無效"}
+
+
+def _head(sig: dict, market_name: str) -> str:
+    word = "做多" if sig["direction"] == "LONG" else "做空"
+    return f"{market_name}｜{STRATEGY_NAMES.get(sig['strategy'], sig['strategy'])}｜{word}"
+
+
+def format_tp1(sig: dict, market_name: str, position_u: float = 15000.0) -> str:
+    e = sig["entry"]
+    return "\n".join([f"🎯 TP1 到價｜{_head(sig, market_name)}",
+                      f"進場 {_fmt(e)} → TP1 {_fmt(sig['tp1'])}（{_pnl_pct(sig, sig['tp1'])}，"
+                      f"整筆換算 +{abs(sig['tp1'] - e) / e * position_u:,.0f} U）",
+                      f"依規則部分出場，止損移到進場價 {_fmt(e)}；其餘繼續持有。"])
+
+
+def format_exit(sig: dict, market_name: str, position_u: float = 15000.0, public_url: str = "") -> str:
+    from app.metrics import ret_factor
+    r = sig.get("exit_reason") or ""
+    net = sig.get("net_r")
+    u = net * ret_factor(sig) * position_u if net is not None else None
+    icon = "⚪" if u is None or abs(u) < 0.5 else "✅" if u > 0 else "❌"
+    px = {"STOP": sig["stop"], "BE": sig["entry"]}.get(r)
+    if r == "TP":
+        px = targets(sig)[-1][1]
+    lines = [f"{icon} {EXIT_TEXT.get(r, '出場')}｜{_head(sig, market_name)}",
+             f"進場 {_fmt(sig['entry'])}" + (f" → 出場 {_fmt(px)}" if px else "")]
+    if sig.get("tp1_hit") and r != "TP":
+        lines.append("（TP1 已先部分出場）")
+    if u is not None:
+        lines.append(f"這筆損益：{u:+,.0f} U（{u / position_u * 100:+.2f}%，已扣手續費／滑價／資金費，倉位 {position_u:,.0f} U）")
+    if sig.get("exit_ts"):
+        lines.append("出場時間：" + datetime.fromtimestamp(sig["exit_ts"], TAIPEI).strftime("%Y-%m-%d %H:%M") + "（台灣時間）")
+    if public_url:
+        lines.append(f"詳情：{public_url.rstrip('/')}/#signal-{sig['id']}")
+    return "\n".join(lines)
+
+
 class TelegramNotifier:
     def __init__(self, settings: Settings, store: Store):
         self.s = settings
@@ -151,6 +190,26 @@ class TelegramNotifier:
                             radar=getattr(market, "kind", "") == "radar" or bool(p.get("radar_paper")))
         asyncio.get_event_loop().create_task(self._send(sig["id"], text))
 
+    def outcome(self, before: dict, after: dict, market) -> None:
+        """v0.4.75（使用者 2026-12-14「止盈、止損出場通知也要」）：開單有推過 TG 的單，TP1 到價、最終出場各推一次。
+        已推過的記在 params（tg_tp1／tg_exit），同一筆不重複推。"""
+        if not self.active or before.get("notified") != 1:
+            return
+        p = dict(after.get("params") or {})
+        msgs = []
+        if after.get("tp1_hit") and not p.get("tg_tp1"):
+            p["tg_tp1"] = 1
+            if after.get("status") == "OPEN":  # 已經整筆出場的話，直接用出場通知就好
+                msgs.append(format_tp1(after, market.name, self.s.position_u))
+        if after.get("status") != "OPEN" and not p.get("tg_exit"):
+            p["tg_exit"] = p["tg_tp1"] = 1
+            msgs.append(format_exit(after, market.name, self.s.position_u, self.s.public_url))
+        if not msgs:
+            return
+        self.store.set_params(after["id"], p)  # 先記下來，避免下一輪重複推
+        for m in msgs:
+            asyncio.get_event_loop().create_task(self._send(after["id"], m, mark=False))
+
     def flow(self, ev: dict, market) -> None:
         if not self.active or not self.s.alert_flows or not self._quota():
             return
@@ -163,7 +222,7 @@ class TelegramNotifier:
         lines.append(DISCLAIMER)
         asyncio.get_event_loop().create_task(self._send(ev["id"], "\n".join(lines), flow=True))
 
-    async def _send(self, signal_id: int, text: str, flow: bool = False) -> None:
+    async def _send(self, signal_id: int, text: str, flow: bool = False, mark: bool = True) -> None:
         url = f"https://api.telegram.org/bot{self.s.telegram_bot_token}/sendMessage"
         try:
             async with httpx.AsyncClient(timeout=15) as c:
@@ -172,7 +231,9 @@ class TelegramNotifier:
             ok = r.status_code == 200 and r.json().get("ok") is True
         except httpx.HTTPError:
             ok = False
-        if flow:
+        if not mark:
+            pass
+        elif flow:
             self.store.mark_flow_notified(signal_id, 1 if ok else -1)
         else:
             self.store.mark_notified(signal_id, 1 if ok else -1)

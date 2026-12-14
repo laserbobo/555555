@@ -63,3 +63,34 @@ def test_notifier_sends_only_paper_live_signals(monkeypatch):
     assert st.marks == {1: -2, 3: -4} and not sent
     n(_sig(id=4, mode="live", params={"paper": True}), {"market": m})
     assert sent == [1]
+
+
+def test_outcome_pushes_tp1_then_exit_once(monkeypatch):
+    from types import SimpleNamespace
+    from app.alerts import TelegramNotifier
+    s = SimpleNamespace(alerts_enabled=True, telegram_bot_token="x", telegram_chat_id="1", telegram_max_per_hour=60,
+                        public_url="", position_u=15000)
+    st = _Store()
+    st.params = {}
+    st.set_params = lambda i, p: st.params.update({i: p})
+    n = TelegramNotifier(s, st)
+    sent = []
+
+    def task(c):
+        sent.append(c.cr_frame.f_locals["text"])
+        c.close()
+    monkeypatch.setattr("app.alerts.asyncio.get_event_loop", lambda: SimpleNamespace(create_task=task))
+    m = SimpleNamespace(name="BTC", kind="core")
+    base = _sig(id=9, notified=1, params={"paper": True}, status="OPEN", tp1_hit=0)
+    n.outcome({**base, "notified": 0}, {**base, "tp1_hit": 1}, m)
+    assert not sent  # 開單沒推過 → 出場也不推
+    n.outcome(base, {**base, "tp1_hit": 1}, m)
+    assert len(sent) == 1 and "TP1 到價" in sent[0]
+    after = {**base, "tp1_hit": 1, "status": "CLOSED", "exit_reason": "BE", "net_r": -0.02, "params": st.params[9]}
+    n.outcome(base, after, m)
+    assert len(sent) == 2 and "保本出場" in sent[1] and "TP1 已先部分出場" in sent[1]
+    n.outcome(base, {**after, "params": st.params[9]}, m)
+    assert len(sent) == 2
+    stop = {**base, "status": "CLOSED", "exit_reason": "STOP", "net_r": -1.05}
+    n.outcome(base, stop, m)
+    assert "❌ 止損出場" in sent[2] and "出場 95.0000" in sent[2] and "-788 U" in sent[2]
