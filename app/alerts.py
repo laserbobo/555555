@@ -116,7 +116,7 @@ class TelegramNotifier:
         return bool(self.s.alerts_enabled and self.s.telegram_bot_token and self.s.telegram_chat_id)
 
     def _quota(self) -> bool:
-        """每小時最多 telegram_max_per_hour 則（訊號＋資金異動合計）。"""
+        """資金異動每小時最多 telegram_max_per_hour 則（開單訊號不受限，一則都不漏）。"""
         import time
         now = time.time()
         self._sent = [t for t in getattr(self, "_sent", []) if now - t < 3600]
@@ -136,10 +136,6 @@ class TelegramNotifier:
             return
         if sig.get("entry") and abs(sig["entry"] - sig["stop"]) / sig["entry"] * 100 > MAX_STOP_PCT:
             self.store.mark_notified(sig["id"], -4)  # 止損超過 10%，不推播
-            return
-        if not self._quota():
-            self.store.mark_notified(sig["id"], -3)  # 超過每小時上限，避免洗版
-            log.warning("telegram hourly cap reached, signal %s not sent", sig["id"])
             return
         try:
             from app.api import _bt_stats
@@ -180,23 +176,73 @@ class TelegramNotifier:
             log.warning("telegram send failed for signal %s", signal_id)
 
 
-def _test() -> None:
-    """python -m app.alerts --test：用 .env 的設定送一則測試訊息，確認 Telegram 設定正確。"""
+def _bt(store: Store) -> dict:
+    try:
+        from app.api import _bt_stats
+        return _bt_stats(store)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _tg(token: str, method: str, **payload) -> httpx.Response:
+    return httpx.post(f"https://api.telegram.org/bot{token}/{method}", json=payload, timeout=15)
+
+
+def _chat_id() -> None:
+    """python -m app.alerts --chat-id：先在 Telegram 對你的 bot 傳一句話，再執行這個，列出 chat id（token 不用貼到瀏覽器）。"""
+    from app.config import load_settings
+    s = load_settings()
+    if not s.telegram_bot_token:
+        print("❌ .env 還沒有 TELEGRAM_BOT_TOKEN")
+        return
+    r = _tg(s.telegram_bot_token, "getUpdates")
+    if r.status_code != 200:
+        print(f"❌ 失敗：HTTP {r.status_code}（token 可能貼錯）")
+        return
+    seen = {}
+    for u in r.json().get("result", []):
+        m = u.get("message") or u.get("channel_post") or {}
+        c = m.get("chat") or {}
+        if "id" in c:
+            seen[c["id"]] = c.get("title") or c.get("username") or c.get("first_name") or ""
+    if not seen:
+        print("找不到對話：請先在 Telegram 打開你的 bot，按「開始」或傳一句話，再執行一次。")
+    for cid, name in seen.items():
+        print(f"TELEGRAM_CHAT_ID={cid}   （{name}）")
+
+
+def _test(sample: bool = False) -> None:
+    """python -m app.alerts --test：送一則測試訊息。加 --sample：再用最近一筆開單訊號的格式送一則（標「範例」）。"""
     from app.config import load_settings
     s = load_settings()
     if not (s.telegram_bot_token and s.telegram_chat_id):
         print("❌ .env 沒有 TELEGRAM_BOT_TOKEN 或 TELEGRAM_CHAT_ID")
         return
-    r = httpx.post(f"https://api.telegram.org/bot{s.telegram_bot_token}/sendMessage",
-                   json={"chat_id": s.telegram_chat_id, "text": "✅ 交易情報站測試訊息：Telegram 設定正確"},
-                   timeout=15)
+    r = _tg(s.telegram_bot_token, "sendMessage", chat_id=s.telegram_chat_id,
+            text="✅ 交易情報站測試訊息：Telegram 設定正確")
     ok = r.status_code == 200 and r.json().get("ok") is True
     print("✅ 已送出，請到 Telegram 查看" if ok else f"❌ 失敗：HTTP {r.status_code} {r.text[:200]}")
+    if ok and sample:
+        from app.markets import MARKET_BY_KEY
+        store = Store(s.db_path)
+        sigs = [x for x in store.signals(mode="live") if (x.get("params") or {}).get("paper")]
+        if not sigs:
+            print("還沒有開單訊號可當範例。")
+        else:
+            x = max(sigs, key=lambda z: z["bar_close_ts"])
+            m = MARKET_BY_KEY.get(x["market"])
+            text = format_alert(x, m.name if m else x["market"], s.public_url, s.position_u,
+                                _bt(store).get(x["strategy"]), bool(m and m.kind == "radar"))
+            _tg(s.telegram_bot_token, "sendMessage", chat_id=s.telegram_chat_id,
+                text="🧪 範例（最近一筆開單訊號，不是新訊號）\n\n" + text, disable_web_page_preview=True)
+            print(f"✅ 範例已送出（訊號 #{x['id']}）")
     if ok and not s.alerts_enabled:
         print("提醒：ALERTS_ENABLED 目前是 0，正式播報還沒開。")
 
 
 if __name__ == "__main__":
     import sys
-    if "--test" in sys.argv:
-        _test()
+    if "--chat-id" in sys.argv:
+        _chat_id()
+    elif "--test" in sys.argv:
+        _test(sample="--sample" in sys.argv)

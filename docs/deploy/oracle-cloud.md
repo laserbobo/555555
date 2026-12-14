@@ -274,18 +274,19 @@ docker compose --profile https up -d --build
 
 **預設只用網頁通知**：網頁右上角 🔔 只列出 A／B／C 級的即時訊號（有未讀數字），同一則只通知一次。資金異動預設不通知（在「資金異動」區與小幣雷達頁照樣看得到），想要可勾「也通知資金異動」。在通知面板勾「瀏覽器通知」「提示音」，以及要收哪些等級的訊號（預設 A、B 開、C 關；A＝趨勢一致且在關鍵位，B＝其中一項不符、標「B 級・觀察」，C＝兩項都不符），開著網頁時有新通知就會跳出／響一聲（設定存在你自己的瀏覽器，不需要任何金鑰）。網頁頂端會顯示每個通知管道目前是開還是關。
 
-## 開啟 Telegram 開單通知（v0.4.74）
+## 開啟 Telegram 開單通知（v0.4.75）
 
-模組已經做好，預設關閉。哪天要開：
-1. 在 Telegram 搜尋 `@BotFather`，輸入 `/newbot` 建立 bot，取得 token。**token 只貼在主機的 .env，不要貼到聊天或 git。**
-2. 傳一則訊息給你的 bot，然後在瀏覽器打開 `https://api.telegram.org/bot<你的token>/getUpdates`，找到 `"chat":{"id":數字`，這個數字就是 chat id。
-3. 編輯主機的 `.env`：
+1. 在 Telegram 搜尋 `@BotFather` → 傳 `/newbot` → 照提示取名字、取帳號（要以 `bot` 結尾）→ 它會回一串 token（像 `123456:ABC...`）。**token 只放主機的 .env，不要貼到聊天或 git。**
+2. 在 Telegram 打開你剛建的 bot，按「開始」（或隨便傳一句話）。
+3. SSH 進主機，編輯 `.env`：`cd ~/trading-intel && nano .env`，改成：
    ```
    ALERTS_ENABLED=1
    TELEGRAM_BOT_TOKEN=你的token
-   TELEGRAM_CHAT_ID=你的chat id
+   PUBLIC_URL=https://168-110-2-184.sslip.io
    ```
-4. `sudo docker compose --profile https up -d` 重新套用。
-5. 測試：`sudo docker compose exec app python -m app.alerts --test`，Telegram 收到「測試訊息」就代表設定正確；網頁頂端的 Telegram 會顯示「開」。
+   存檔（Ctrl+O、Enter、Ctrl+X），套用：`sudo docker compose --profile https up -d`
+4. 查 chat id：`sudo docker compose exec app python -m app.alerts --chat-id`，會印出 `TELEGRAM_CHAT_ID=數字`，把這一行加進 `.env`，再跑一次 `sudo docker compose --profile https up -d`。
+5. 測試：`sudo docker compose exec app python -m app.alerts --test --sample`。Telegram 會收到一則「測試訊息」和一則用最近一筆開單訊號做的「範例」；網頁頂端 Telegram 會顯示「開」。
 
-播報規則（v0.4.74）：只推「開模擬單」的即時訊號，跟網頁「模擬持倉」一致（含雷達小幣，標「損益另計」）；遲到訊號、止損超過 10%、只是觀察的訊號都不推。超級趨勢要等 1H 收盤確認、評分 ≥ 90 通過後才推。每則只送一次；內容有方向、進場、止損、TP、出場規則、固定倉位的虧損／獲利金額、策略最近一次回測的勝率與平均每筆。每小時最多 `TELEGRAM_MAX_PER_HOUR`（預設 60）則。
+推送規則：只推「開模擬單」的即時訊號，和網頁模擬持倉同一套規則（止損 >10% 不算訊號、遲到不開單、超級趨勢要 1H 確認且評分 ≥ 90），每則只送一次、不重送；開單訊號不受每小時上限。資金異動預設不推（`ALERT_FLOWS=1` 才推，受 `TELEGRAM_MAX_PER_HOUR` 限制）。要關掉就把 `ALERTS_ENABLED=0` 再 `up -d`。
+
