@@ -55,7 +55,7 @@ class Settings:
     backtest_interval_sec: int = 86400
     alert_unvalidated: bool = False
     alert_flows: bool = False
-    telegram_max_per_hour: int = 20
+    telegram_max_per_hour: int = 60
     account_usdt: float = 15000.0   # （舊）以風險 % 算倉位時的本金；固定倉位後不再用於金額
     position_u: float = 15000.0     # 使用者 2026-12-09：每筆交易固定倉位 15000 U（名目，不加槓桿）
     paper_grades: tuple[str, ...] = ("A", "B1", "B2")
@@ -113,7 +113,7 @@ def load_settings() -> Settings:
         backtest_interval_sec=_env_int("BACKTEST_INTERVAL_SEC", 86400),
         alert_unvalidated=_env_bool("ALERT_UNVALIDATED", False),
         alert_flows=_env_bool("ALERT_FLOWS", False),
-        telegram_max_per_hour=_env_int("TELEGRAM_MAX_PER_HOUR", 20),
+        telegram_max_per_hour=_env_int("TELEGRAM_MAX_PER_HOUR", 60),
         account_usdt=_env_float("SIM_CAPITAL_U", 15000.0),
         position_u=_env_float("SIM_POSITION_U", 15000.0),
         paper_grades=tuple(g.strip().upper() for g in os.environ.get("PAPER_GRADES", "A,B1,B2").split(",") if g.strip()),

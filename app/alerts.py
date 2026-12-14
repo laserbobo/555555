@@ -1,5 +1,7 @@
 """選用的 Telegram 播報（預設關閉）。機密只從環境變數讀取。
 
+v0.4.74（使用者 2026-12-14「把開單訊號同步發到 TG」）：只推「開模擬單」的訊號（params.paper=True），
+跟網頁的模擬持倉完全一致；遲到、止損 > 10%、觀察訊號都不推。
 只播報「即時」訊號；每則只嘗試一次，結果記錄在 notified 欄位（1=成功、-1=失敗），
 不自動重送，避免重複推播。
 """
@@ -72,10 +74,12 @@ def exit_rule(sig: dict) -> str:
     return ""
 
 
-def format_alert(sig: dict, market_name: str, public_url: str = "", risk_u: float = 10.0) -> str:
+def format_alert(sig: dict, market_name: str, public_url: str = "", position_u: float = 15000.0,
+                 bt: dict | None = None, radar: bool = False) -> str:
     word = "🟢 做多" if sig["direction"] == "LONG" else "🔴 做空"
     t = datetime.fromtimestamp(sig["bar_close_ts"], TAIPEI).strftime("%Y-%m-%d %H:%M")
-    lines = [f"{word}｜{market_name}｜{STRATEGY_NAMES.get(sig['strategy'], sig['strategy'])}",
+    lines = [f"📣 開單｜{word}｜{market_name}｜{STRATEGY_NAMES.get(sig['strategy'], sig['strategy'])}"
+             + ("（雷達小幣・損益另計）" if radar else ""),
              f"訊號時間：{t}（台灣時間，{sig['tf'].upper()} K 線收盤）",
              f"進場參考：{_fmt(sig['entry'])}",
              f"止損：{_fmt(sig['stop'])}（{_pnl_pct(sig, sig['stop'])}）"]
@@ -84,11 +88,15 @@ def format_alert(sig: dict, market_name: str, public_url: str = "", risk_u: floa
     rule = exit_rule(sig)
     if rule:
         lines.append(f"出場：{rule}")
-    risk = abs(sig["entry"] - sig["stop"])
-    if risk:
-        qty = risk_u / risk
-        lines.append(f"模擬部位：數量 {_fmt(qty)}、名目 {qty * sig['entry']:,.0f} U、止損虧 {risk_u:.2f} U")
-        lines.append("到價獲利：" + "、".join(f"{k} +{abs(t - sig['entry']) / risk * risk_u:.2f} U" for k, t in tgts))
+    e = sig["entry"]
+    if e and position_u:
+        # 使用者 2026-12-09：每筆固定倉位（名目，不加槓桿），金額未扣手續費
+        lines.append(f"模擬倉位：{position_u:,.0f} U（數量 {_fmt(position_u / e)}）、"
+                     f"止損虧 {abs(sig['stop'] - e) / e * position_u:,.0f} U")
+        lines.append("到價獲利：" + "、".join(f"{k} +{abs(v - e) / e * position_u:,.0f} U" for k, v in tgts))
+    if bt:
+        lines.append(f"策略回測：勝率 {bt['win_rate'] * 100:.0f}%・平均每筆 {bt['avg_r'] * position_u:+,.0f} U"
+                     f"（{bt['n']} 筆{'，策略整體' if radar else ''}）")
     lines.append("為什麼：")
     lines += [f"・{r}" for r in sig["reasons"]]
     lines.append(f"資料來源：{sig['source']}")
@@ -117,39 +125,30 @@ class TelegramNotifier:
         self._sent.append(now)
         return True
 
-    def verdict(self, strategy: str) -> str:
-        from app.backtest import report_ok
-        rep = self.store.backtest_report()
-        if not report_ok(rep):
-            return "尚未驗證"
-        tf = "4h"
-        for s in rep.get("summary", []):
-            if s["strategy"] == strategy and s["tf"] == tf:
-                return s["verdict"]
-        return "尚未驗證"
-
     def __call__(self, sig: dict, ctx: dict) -> None:
-        if not self.active or sig.get("notified"):
+        """只推開模擬單的即時訊號（與網頁模擬持倉一致）。"""
+        if not self.active or sig.get("notified") or sig.get("mode") != "live":
             return
-        v = self.verdict(sig["strategy"])
-        if v != "通過" and not self.s.alert_unvalidated:
-            self.store.mark_notified(sig["id"], -2)  # 只推播回測「通過」的策略（未通過、樣本不足都不推；網頁通知中心仍會顯示）
+        p = sig.get("params") or {}
+        from app.state import MAX_STOP_PCT
+        if not p.get("paper") or p.get("trial"):
+            self.store.mark_notified(sig["id"], -2)  # 沒開模擬單（觀察）→ 不推；網頁照樣顯示
             return
-        grade = (sig.get("params") or {}).get("grade")
-        from app.state import MAX_STOP_PCT, grade_in
         if sig.get("entry") and abs(sig["entry"] - sig["stop"]) / sig["entry"] * 100 > MAX_STOP_PCT:
             self.store.mark_notified(sig["id"], -4)  # 止損超過 10%，不推播
             return
-        if not self.s.paper_any_grade and grade and not grade_in(grade, self.s.alert_grades):
-            self.store.mark_notified(sig["id"], -4)  # 等級不在 ALERT_GRADES，不推播；網頁照樣顯示
-            return
         if not self._quota():
             self.store.mark_notified(sig["id"], -3)  # 超過每小時上限，避免洗版
+            log.warning("telegram hourly cap reached, signal %s not sent", sig["id"])
             return
-        text = format_alert(sig, ctx["market"].name, self.s.public_url,
-                            self.s.account_usdt * self.s.risk_pct / 100)
-        label = "回測通過" if v == "通過" else f"{v}（信心較低）"
-        text = text.replace(DISCLAIMER, f"策略驗證：{label}\n{DISCLAIMER}")
+        try:
+            from app.api import _bt_stats
+            bt = _bt_stats(self.store).get(sig["strategy"])
+        except Exception:  # noqa: BLE001
+            bt = None
+        market = ctx["market"]
+        text = format_alert(sig, market.name, self.s.public_url, self.s.position_u, bt,
+                            radar=getattr(market, "kind", "") == "radar" or bool(p.get("radar_paper")))
         asyncio.get_event_loop().create_task(self._send(sig["id"], text))
 
     def flow(self, ev: dict, market) -> None:

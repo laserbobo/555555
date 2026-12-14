@@ -30,3 +30,36 @@ def test_no_tp2_rules():
     st = exit_rule(_sig(strategy="supertrend", direction="SHORT", exit_plan="half_tp1_trail", max_hold_bars=180))
     assert "超級趨勢翻多" in st
     assert "\nTP2：" not in format_alert(_sig(strategy="supertrend", exit_plan="half_tp1_trail"), "BTC")
+
+
+def test_open_trade_alert_fixed_position_and_backtest_line():
+    t = format_alert(_sig(), "BTC", position_u=15000, bt={"win_rate": 0.55, "avg_r": 0.01, "n": 120})
+    assert "📣 開單" in t and "止損虧 750 U" in t and "TP1 +825 U" in t
+    assert "勝率 55%・平均每筆 +150 U（120 筆）" in t
+
+
+class _Store:
+    def __init__(self):
+        self.marks = {}
+
+    def mark_notified(self, i, v):
+        self.marks[i] = v
+
+
+def test_notifier_sends_only_paper_live_signals(monkeypatch):
+    from types import SimpleNamespace
+    from app.alerts import TelegramNotifier
+    s = SimpleNamespace(alerts_enabled=True, telegram_bot_token="x", telegram_chat_id="1", telegram_max_per_hour=60,
+                        public_url="", position_u=15000)
+    st = _Store()
+    n = TelegramNotifier(s, st)
+    sent = []
+    monkeypatch.setattr("app.alerts.asyncio.get_event_loop",
+                        lambda: SimpleNamespace(create_task=lambda c: (sent.append(1), c.close())))
+    m = SimpleNamespace(name="BTC", kind="core")
+    n(_sig(id=1, mode="live", params={"paper": False}), {"market": m})
+    n(_sig(id=2, mode="late", params={"paper": True}), {"market": m})
+    n(_sig(id=3, mode="live", stop=80.0, params={"paper": True}), {"market": m})
+    assert st.marks == {1: -2, 3: -4} and not sent
+    n(_sig(id=4, mode="live", params={"paper": True}), {"market": m})
+    assert sent == [1]
