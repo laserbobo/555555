@@ -8,6 +8,7 @@ v0.4.74（使用者 2026-12-14「把開單訊號同步發到 TG」）：只推�
 from __future__ import annotations
 
 import asyncio
+from html import escape
 import logging
 from datetime import datetime
 
@@ -75,7 +76,7 @@ def exit_rule(sig: dict) -> str:
 
 
 def format_alert(sig: dict, market_name: str, public_url: str = "", position_u: float = 15000.0,
-                 bt: dict | None = None, radar: bool = False) -> str:
+                 bt: dict | None = None, radar: bool = False, html: bool = False) -> str:
     word = "🟢 做多" if sig["direction"] == "LONG" else "🔴 做空"
     t = datetime.fromtimestamp(sig["bar_close_ts"], TAIPEI).strftime("%Y-%m-%d %H:%M")
     lines = [f"📣 開單｜{word}｜{market_name}｜{STRATEGY_NAMES.get(sig['strategy'], sig['strategy'])}"
@@ -102,6 +103,11 @@ def format_alert(sig: dict, market_name: str, public_url: str = "", position_u: 
     if public_url:
         lines.append(f"詳情：{public_url.rstrip('/')}/#signal-{sig['id']}")
     lines.append(DISCLAIMER)
+    if html:
+        # 使用者 2026-12-14：進場、止損、TP 三行加粗（Telegram HTML，其餘文字一律跳脫）
+        bold = set(range(2, 4 + len(tgts)))
+        return "\n".join(f"<b>{escape(x, quote=False)}</b>" if i in bold else escape(x, quote=False)
+                         for i, x in enumerate(lines))
     return "\n".join(lines)
 
 
@@ -181,9 +187,9 @@ class TelegramNotifier:
         except Exception:  # noqa: BLE001
             bt = None
         market = ctx["market"]
-        text = format_alert(sig, market.name, self.s.public_url, self.s.position_u, bt,
+        text = format_alert(sig, market.name, self.s.public_url, self.s.position_u, bt, html=True,
                             radar=getattr(market, "kind", "") == "radar" or bool(p.get("radar_paper")))
-        asyncio.get_event_loop().create_task(self._send(sig["id"], text))
+        asyncio.get_event_loop().create_task(self._send(sig["id"], text, html=True))
 
     def outcome(self, before: dict, after: dict, market) -> None:
         """v0.4.75（使用者 2026-12-14「止盈、止損出場通知也要」）：開單有推過 TG 的單，TP1 到價、最終出場各推一次。
@@ -217,12 +223,14 @@ class TelegramNotifier:
         lines.append(DISCLAIMER)
         asyncio.get_event_loop().create_task(self._send(ev["id"], "\n".join(lines), flow=True))
 
-    async def _send(self, signal_id: int, text: str, flow: bool = False, mark: bool = True) -> None:
+    async def _send(self, signal_id: int, text: str, flow: bool = False, mark: bool = True,
+                    html: bool = False) -> None:
         url = f"https://api.telegram.org/bot{self.s.telegram_bot_token}/sendMessage"
         try:
             async with httpx.AsyncClient(timeout=15) as c:
                 r = await c.post(url, json={"chat_id": self.s.telegram_chat_id, "text": text,
-                                            "disable_web_page_preview": True})
+                                            "disable_web_page_preview": True,
+                                            **({"parse_mode": "HTML"} if html else {})})
             ok = r.status_code == 200 and r.json().get("ok") is True
         except httpx.HTTPError:
             ok = False
@@ -292,9 +300,10 @@ def _test(sample: bool = False) -> None:
             x = max(sigs, key=lambda z: z["bar_close_ts"])
             m = MARKET_BY_KEY.get(x["market"])
             text = format_alert(x, m.name if m else x["market"], s.public_url, s.position_u,
-                                _bt(store).get(x["strategy"]), bool(m and m.kind == "radar"))
+                                _bt(store).get(x["strategy"]), bool(m and m.kind == "radar"), html=True)
             _tg(s.telegram_bot_token, "sendMessage", chat_id=s.telegram_chat_id,
-                text="🧪 範例（最近一筆開單訊號，不是新訊號）\n\n" + text, disable_web_page_preview=True)
+                text="🧪 範例（最近一筆開單訊號，不是新訊號）\n\n" + text, disable_web_page_preview=True,
+                parse_mode="HTML")
             print(f"✅ 範例已送出（訊號 #{x['id']}）")
     if ok and not s.alerts_enabled:
         print("提醒：ALERTS_ENABLED 目前是 0，正式播報還沒開。")

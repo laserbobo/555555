@@ -103,3 +103,11 @@ def test_alert_shows_confidence_checklist_line():
     checks = [{"ok": i < 2} for i in range(8)]
     t = format_alert(_sig(params={"checks": checks, "score": 2, "confidence": "低"}), "BTC")
     assert "信心檢查表（2/8，低）" in t
+
+
+def test_html_bolds_entry_stop_targets_and_escapes():
+    t = format_alert(_sig(tp3=110.0, exit_plan="half_tp1_be_tp3"), "A<B", html=True)
+    ls = t.split("\n")
+    assert ls[2] == "<b>進場參考：100.00</b>" and ls[3].startswith("<b>止損：") and ls[4].startswith("<b>TP1：")
+    assert ls[5].startswith("<b>TP2：") and not ls[6].startswith("<b>")
+    assert "A&lt;B" in ls[0]
