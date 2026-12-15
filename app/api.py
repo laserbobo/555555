@@ -596,7 +596,20 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             window = [c.__dict__ for c in bars[max(0, idx - 40): end]]
         return {**as_ret(s), "strategy_name": STRATEGY_NAMES.get(s["strategy"], s["strategy"]),
                 "market_name": MARKET_BY_KEY[s["market"]].name if s["market"] in MARKET_BY_KEY else s["market"],
-                "market_kind": MARKET_BY_KEY[s["market"]].kind if s["market"] in MARKET_BY_KEY else "radar", "candles": window}
+                "market_kind": MARKET_BY_KEY[s["market"]].kind if s["market"] in MARKET_BY_KEY else "radar",
+                "funding": _funding_text(s), "candles": window}
+
+    def _funding_text(s: dict) -> str:
+        """使用者 2026-12-15：詳情視窗顯示目前資金費率（與 Telegram 開單通知同一套文字）。抓不到就空字串。
+        已出場的訊號不算「這筆每期付/收多少 U」。"""
+        from app.alerts import _funding_line
+        try:
+            flow = (store.market_status().get(s["market"]) or {}).get("flow") or {}
+            open_ = s.get("exit_reason") is None and s.get("mode") != "backtest"
+            line = _funding_line(s, flow, settings.position_u if open_ else 0)
+        except Exception:  # noqa: BLE001
+            return ""
+        return line.removeprefix("資金費率：")
 
     @app.get("/api/chart/{market}")
     async def chart(market: str, tf: str = Query("4h", pattern="^(1h|4h|1d)$"),

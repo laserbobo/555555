@@ -74,3 +74,31 @@ def test_api_open_returns_live_float(tmp_path):
     assert len(d["floats"]) == 2                        # 最近訊號表：所有進行中訊號都有浮動值
     p = d["positions"][0]
     assert p["price"] and p["float_r"] is not None and p["float_cost"] > 0
+
+
+def test_signal_detail_funding_line(tmp_path):
+    """v0.4.86：詳情視窗資金費率列（與 Telegram 同一段文字）；沒有費率資料就空字串。"""
+    import time
+    from fastapi.testclient import TestClient
+    from app.api import create_app
+    from app.config import Settings
+    s = Settings(data_dir=str(tmp_path), demo_mode=True, sources=("demo",))
+    app = create_app(s, start_scheduler=False)
+    store = app.state.store
+    now = int(time.time())
+    ids = []
+    for i, m in enumerate(("BTC", "ETH")):
+        ids.append(store.insert_signal({"uid": f"f{i}", "market": m, "strategy": "supertrend", "strategy_version": "x",
+                                        "direction": "SHORT", "tf": "4h", "source": "demo", "bar_ts": now - 14400,
+                                        "bar_close_ts": now - 3600, "detected_at": now + 10, "mode": "live",
+                                        "entry": 50000.0, "stop": 51000.0, "tp1": 49000.0, "tp2": None, "tp3": None,
+                                        "exit_plan": "half_tp1_be_tp3", "max_hold_bars": 30, "reasons": [],
+                                        "params": {}, "costs": {}}))
+    store.set_market_status("BTC", {"source": "demo", "flow": {"funding_last": 0.0001, "funding_interval_h": 4},
+                                    "checked_at": now}, now)
+    with TestClient(app) as cl:
+        a = cl.get(f"/api/signals/{ids[0]}").json()
+        b = cl.get(f"/api/signals/{ids[1]}").json()
+    assert a["funding"].startswith("+0.0100%（每 4 小時結算，多方付給空方）")
+    assert "這筆每期收約 1.5 U" in a["funding"]
+    assert b["funding"] == ""
