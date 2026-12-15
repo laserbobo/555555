@@ -117,3 +117,9 @@ def test_tp1_line_shows_exit_share():
     assert "TP1：105.50（+5.50%）・出 100%" in format_alert(_sig(), "BTC")
     assert "・出 70%" in format_alert(_sig(tp3=110.0, exit_plan="half_tp1_be_tp3"), "BTC")
     assert "・出 50%" in format_alert(_sig(strategy="vegas_vol", exit_plan="half_tp1_trail"), "BTC")
+
+
+def test_html_bolds_confidence_line():
+    checks = [{"ok": True}] * 5
+    t = format_alert(_sig(params={"checks": checks, "score": 5, "confidence": "高"}), "BTC", html=True)
+    assert "<b>信心檢查表（5/5，高）</b>" in t

@@ -113,7 +113,7 @@ def format_alert(sig: dict, market_name: str, public_url: str = "", position_u: 
     lines.append(DISCLAIMER)
     if html:
         # 使用者 2026-12-14：進場、止損、TP 三行加粗（Telegram HTML，其餘文字一律跳脫）
-        bold = set(range(2, 4 + len(tgts)))
+        bold = set(range(2, 4 + len(tgts))) | {i for i, x in enumerate(lines) if x.startswith("信心檢查表")}
         return "\n".join(f"<b>{escape(x, quote=False)}</b>" if i in bold else escape(x, quote=False)
                          for i, x in enumerate(lines))
     return "\n".join(lines)
