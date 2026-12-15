@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
-from app.alerts import DISCLAIMER, TelegramNotifier
+from app.alerts import DISCLAIMER, TelegramNotifier, market_ticks
 from app.config import Settings, load_settings
 from app.state import LIVE_GATES
 from app.backtest import user_verdict, wf_detail, CODE_VERSION, report_ok, MIN_OOS, MIN_OOS_POOLED, WF_MIN_TOTAL, diagnose, record_aborted, verdict_detail
@@ -168,7 +168,11 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
 
             async def klines(symbol: str):
                 return await src.fetch_klines(symbol, "4h", 1500)  # EMA676 需要足夠歷史才可靠
-            return await radar.scan(client, settings, exclude, klines_fn=klines if src else None)
+            snap = await radar.scan(client, settings, exclude, klines_fn=klines if src else None)
+            tk = radar.ticks()
+            if tk:  # 使用者 2026-12-15：價格照幣安最小跳動單位顯示（SOL 只能下到小數 2 位）
+                store.set_meta("ticks", json.dumps(tk))
+            return snap
         task = None
         state["sources"] = sources
         if start_scheduler:
@@ -242,6 +246,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             "live_strategies": list(STRATEGIES) + list(LIVE_1H),
             "paper_strategies": sorted(PAPER_STRATEGIES),
             "validation": _validation(store),
+            "ticks": market_ticks(store),
             "markets": [{"key": m.key, "name": m.name, "group": m.group, "note": m.note, "kind": m.kind,
                          "status": status.get(m.key)} for m in MARKETS],
         }

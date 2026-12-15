@@ -17,6 +17,14 @@ function num(x, d = 2) {
   const dig = a >= 1000 ? 2 : a >= 1 ? Math.max(d, 2) : a === 0 ? 2 : Math.min(12, Math.max(5, 3 - Math.floor(Math.log10(a))));
   return x.toLocaleString("en-US", { maximumFractionDigits: dig, minimumFractionDigits: Math.min(dig, 2) });
 }
+// 使用者 2026-12-15：進場／止損／TP 照幣安最小跳動單位顯示（SOL 0.01 → 2 位），方便直接照著下單；沒有資料就用 num()
+function px(x, m) {
+  const t = state.overview && state.overview.ticks && state.overview.ticks[m];
+  if (x === null || x === undefined || !t || !(+t > 0)) return num(x);
+  const dec = (t.replace(/0+$/, "").split(".")[1] || "").length;
+  const v = Math.round(x / +t) * +t;
+  return v.toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec });
+}
 function r(x) { return x === null || x === undefined ? "—" : (x > 0 ? "+" : "") + x.toFixed(2) + "R"; }
 // 金額（USDT）：使用者 2026-12-09 → 每筆交易固定倉位（預設 15000 U，名目、不加槓桿）。
 // 主機傳來的金額欄位是「占倉位的報酬率」（R × 止損距離 ÷ 進場價），這裡乘上每筆倉位。
@@ -281,8 +289,8 @@ function exitRule(x, short) {
 }
 function planText(x) {
   // 使用者 2026-12-14：出場規則、為什麼太繁瑣，不顯示
-  return `進場 ${num(x.entry)}・SL ${num(x.stop)}（${pctFrom(x, x.stop)}）・` +
-    targets(x).map(([k, v]) => `${k} ${num(v)}（${pctFrom(x, v)}）`).join("・");
+  return `進場 ${px(x.entry, x.market)}・SL ${px(x.stop, x.market)}（${pctFrom(x, x.stop)}）・` +
+    targets(x).map(([k, v]) => `${k} ${px(v, x.market)}（${pctFrom(x, v)}）`).join("・");
 }
 function adopted(k) { return ((state.overview && state.overview.paper_strategies) || []).includes(k); }
 function evidenceTag(v, k) {
@@ -385,7 +393,7 @@ function renderRecent(rows) {
   t.innerHTML = "<thead><tr><th>時間</th><th>標的</th><th>方向</th><th>策略</th><th>SL／TP</th><th>結果</th><th>損益</th></tr></thead><tbody>" +
     (rows.length ? rows.map((s) => `<tr data-id="${s.id}"><td>${tw(s.bar_close_ts)}</td><td>${esc(marketName(s.market))}</td>
       <td class="${s.direction === "LONG" ? "pos" : "neg"}">${s.direction === "LONG" ? "多" : "空"}</td>
-      <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}${s.grade ? " " + gradeTag(s.grade, s) : ""} ${confTag(s)} ${paperTag(s)}</td><td class="sm">進場 ${num(s.entry)}<br><span class="neg">SL ${pctFrom(s, s.stop)}</span>・${targets(s).map(([k, v]) => `<span class="pos">${k} ${pctFrom(s, v)}</span>`).join("・")}</td><td>${resultTag(s)}</td>
+      <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}${s.grade ? " " + gradeTag(s.grade, s) : ""} ${confTag(s)} ${paperTag(s)}</td><td class="sm">進場 ${px(s.entry, s.market)}<br><span class="neg">SL ${pctFrom(s, s.stop)}</span>・${targets(s).map(([k, v]) => `<span class="pos">${k} ${pctFrom(s, v)}</span>`).join("・")}</td><td>${resultTag(s)}</td>
       <td class="${cls(s.net_r)}">${s.status === "OPEN" && state.floats[s.id] ? floatCell(state.floats[s.id], true) : s.net_r === null ? "" : uR(s.net_r)}</td></tr>`).join("")
       : '<tr><td colspan="7" class="mut">尚無訊號</td></tr>') + "</tbody>";
   t.querySelectorAll("tbody tr[data-id]").forEach((tr) => tr.onclick = () => openSignal(tr.dataset.id));
@@ -424,9 +432,9 @@ async function openSignal(id) {
     <div class="kv">
       <div>訊號時間</div><div>${tw(s.bar_close_ts, true)}（K 線收盤）</div>
       <div>發布時間</div><div>${s.mode === "backtest" ? "回測（未即時發布）" : tw(s.detected_at, true)}</div>
-      <div>進場參考</div><div>${num(s.entry)}</div>
-      <div>SL 止損</div><div class="neg">${num(s.stop)}（${pctFrom(s, s.stop)}）</div>
-      ${targets(s).map(([k, v]) => `<div>${k}</div><div class="pos">${num(v)}（${pctFrom(s, v)}，報酬風險比 ${rr(Math.abs(v - s.entry) / Math.abs(s.entry - s.stop))}）</div>`).join("")}
+      <div>進場參考</div><div>${px(s.entry, s.market)}</div>
+      <div>SL 止損</div><div class="neg">${px(s.stop, s.market)}（${pctFrom(s, s.stop)}）</div>
+      ${targets(s).map(([k, v]) => `<div>${k}</div><div class="pos">${px(v, s.market)}（${pctFrom(s, v)}，報酬風險比 ${rr(Math.abs(v - s.entry) / Math.abs(s.entry - s.stop))}）</div>`).join("")}
       ${s.params && s.params.wb && s.params.wb.score !== null && s.params.wb.score !== undefined ? `<div>評分（試算）</div><div>${s.params.wb.score} 分 <span class="sm mut">方向 ${s.params.wb.direction_score}・品質 ${s.params.wb.quality}${(s.params.wb.caps || []).length ? "・被壓：" + esc(s.params.wb.caps.join("、")) : ""}</span></div>` : ""}
       ${s.params && s.params.grade ? `<div>分級</div><div>${gradeTag(s.params.grade, { entry: s.entry, stop: s.stop, checks_n: (s.params.checks || []).length })} ${esc(s.params.trend || "")}；${esc(s.params.location || "")}</div>` : ""}
       <div>結果</div><div>${resultTag(s)} ${exitText}${s.exit_ts ? "・" + tw(s.exit_ts) : ""}${s.ambiguous ? "・同 K 線先後不明（算止損）" : ""}</div>
@@ -1167,7 +1175,7 @@ function renderChart() {
   const list = (d.signals || []).slice().reverse();
   $("#cv-sigs").innerHTML = list.length ? "<thead><tr><th>時間</th><th>方向・策略</th><th>進場／止損／TP1／TP2</th><th>結果</th></tr></thead><tbody>" + list.map((r) =>
     `<tr data-pick="${r.id}" class="${sel && r.id === sel.id ? "on" : ""}"><td>${tw(r.bar_close_ts)}<div class="sm mut">${r.mode === "backtest" ? "歷史回測" : r.mode === "late" ? "遲到" : "即時"}</div></td><td class="${r.direction === "LONG" ? "pos" : "neg"}">${r.direction === "LONG" ? "做多" : "做空"}・${esc(r.strategy_name)}</td>
-     <td class="sm">${fmtP(r.entry)}／<span class="neg">${fmtP(r.stop)}</span>／${fmtP(r.tp1)}${r.tp2 ? "／" + fmtP(r.tp2) : ""}</td><td>${resultTag(r)} ${r.status === "OPEN" ? "" : `<span class="${cls(r.net_r)}">${uR(r.net_r)}</span>`}</td></tr>`).join("") + "</tbody>"
+     <td class="sm">${px(r.entry, CV.market)}／<span class="neg">${px(r.stop, CV.market)}</span>／${px(r.tp1, CV.market)}${r.tp2 ? "／" + px(r.tp2, CV.market) : ""}</td><td>${resultTag(r)} ${r.status === "OPEN" ? "" : `<span class="${cls(r.net_r)}">${uR(r.net_r)}</span>`}</td></tr>`).join("") + "</tbody>"
     : '<tbody><tr><td class="mut">這段期間沒有訊號</td></tr></tbody>';
   document.querySelectorAll("#chartview [data-pick], #cv-main [data-sig]").forEach((el) => el.onclick = (e) => {
     e.preventDefault(); const id = +(el.dataset.pick || el.dataset.sig); CV.sel = CV.sel === id ? null : id; renderChart();

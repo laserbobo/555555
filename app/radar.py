@@ -130,13 +130,26 @@ async def _coin_flow(client: httpx.AsyncClient, symbol: str) -> dict[str, Any]:
 _INFO: dict[str, Any] = {"ts": 0, "data": None}
 
 
+def _tick_of(x: dict) -> str | None:
+    for f in x.get("filters") or []:
+        if f.get("filterType") == "PRICE_FILTER" and f.get("tickSize"):
+            return f["tickSize"]
+    return None
+
+
+def ticks() -> dict[str, str]:
+    """幣安合約各 symbol 的最小跳動單位（tickSize，字串），來自最近一次 exchangeInfo。"""
+    d = _INFO["data"] or {}
+    return {x["symbol"]: x["tick"] for x in d.get("symbols", []) if x.get("tick")}
+
+
 async def _exchange_info(client: httpx.AsyncClient, now: int) -> dict:
     """合約清單 6 小時更新一次，只留需要的欄位（原始回應很大）。"""
     if _INFO["data"] is None or now - _INFO["ts"] > 6 * 3600:
         raw = await get_json(client, BASE + "/fapi/v1/exchangeInfo", {})
         keep = ("symbol", "baseAsset", "quoteAsset", "contractType", "status", "underlyingType",
                 "onboardDate")
-        _INFO["data"] = {"symbols": [{k: x.get(k) for k in keep} for x in raw.get("symbols", [])]}
+        _INFO["data"] = {"symbols": [{**{k: x.get(k) for k in keep}, "tick": _tick_of(x)} for x in raw.get("symbols", [])]}
         _INFO["ts"] = now
     return _INFO["data"]
 

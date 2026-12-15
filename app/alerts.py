@@ -37,6 +37,49 @@ def _fmt(x: float | None) -> str:
     return f"{x:.{max(4, 3 - math.floor(math.log10(a)))}f}"
 
 
+_TICKS: dict = {"raw": None, "map": {}}
+
+
+def market_ticks(store: Store) -> dict[str, str]:
+    """市場 key → 幣安 tickSize（字串）。資料來自小幣雷達每輪抓的 exchangeInfo（存在 meta "ticks"）。"""
+    import json
+    raw = store.get_meta("ticks")
+    if not raw:
+        return {}
+    if raw != _TICKS["raw"]:
+        _TICKS["raw"], _TICKS["map"] = raw, json.loads(raw)
+    from app.markets import MARKETS
+    by_sym = _TICKS["map"]
+    return {m.key: by_sym[m.symbols["binance"]] for m in MARKETS
+            if m.symbols.get("binance") in by_sym}
+
+
+def tick_for(store: Store | None, market_key: str) -> str | None:
+    if store is None:
+        return None
+    try:
+        t = market_ticks(store).get(market_key)
+        return t or _TICKS["map"].get(f"{market_key}USDT")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _px(x: float | None, tick: str | None = None) -> str:
+    """價格照幣安最小跳動單位（例如 SOL 0.01 → 2 位小數）四捨五入到 tick 的整數倍；沒有 tick 就用 _fmt。只影響顯示。"""
+    if x is None or not tick:
+        return _fmt(x)
+    try:
+        from decimal import ROUND_HALF_UP, Decimal
+        t = Decimal(tick).normalize()
+        if t <= 0:
+            return _fmt(x)
+        v = (Decimal(repr(x)) / t).quantize(Decimal(1), rounding=ROUND_HALF_UP) * t
+        dec = max(0, -t.as_tuple().exponent)
+        return f"{v:,.{dec}f}"
+    except Exception:  # noqa: BLE001
+        return _fmt(x)
+
+
 def _pnl_pct(sig: dict, price: float) -> str:
     """盈虧方向的百分比（使用者 2026-12-10）：目標 +、止損 −，做多做空一致。"""
     v = (price / sig["entry"] - 1) * 100 * (-1 if sig["direction"] == "SHORT" else 1)
@@ -106,16 +149,16 @@ def _funding_line(sig: dict, flow: dict, position_u: float) -> str:
 
 def format_alert(sig: dict, market_name: str, public_url: str = "", position_u: float = 15000.0,
                  bt: dict | None = None, radar: bool = False, html: bool = False,
-                 flow: dict | None = None) -> str:
+                 flow: dict | None = None, tick: str | None = None) -> str:
     word = "🟢 做多" if sig["direction"] == "LONG" else "🔴 做空"
     t = datetime.fromtimestamp(sig["bar_close_ts"], TAIPEI).strftime("%Y-%m-%d %H:%M")
     lines = [f"📣 開單｜{word}｜{market_name}｜{STRATEGY_NAMES.get(sig['strategy'], sig['strategy'])}"
              + ("（雷達小幣・損益另計）" if radar else ""),
              f"訊號時間：{t}（台灣時間，{sig['tf'].upper()} K 線收盤）",
-             f"進場參考：{_fmt(sig['entry'])}",
-             f"止損：{_fmt(sig['stop'])}（{_pnl_pct(sig, sig['stop'])}）"]
+             f"進場參考：{_px(sig['entry'], tick)}",
+             f"止損：{_px(sig['stop'], tick)}（{_pnl_pct(sig, sig['stop'])}）"]
     tgts = targets(sig)
-    lines += [f"{k}：{_fmt(v)}（{_pnl_pct(sig, v)}）" + (_tp1_share(sig) if k == "TP1" else "") for k, v in tgts]
+    lines += [f"{k}：{_px(v, tick)}（{_pnl_pct(sig, v)}）" + (_tp1_share(sig) if k == "TP1" else "") for k, v in tgts]
     e = sig["entry"]
     if e and position_u:
         # 使用者 2026-12-09：每筆固定倉位（名目，不加槓桿），金額未扣手續費
@@ -153,15 +196,16 @@ def _head(sig: dict, market_name: str) -> str:
     return f"{market_name}｜{STRATEGY_NAMES.get(sig['strategy'], sig['strategy'])}｜{word}"
 
 
-def format_tp1(sig: dict, market_name: str, position_u: float = 15000.0) -> str:
+def format_tp1(sig: dict, market_name: str, position_u: float = 15000.0, tick: str | None = None) -> str:
     e = sig["entry"]
     return "\n".join([f"🎯 TP1 到價｜{_head(sig, market_name)}",
-                      f"進場 {_fmt(e)} → TP1 {_fmt(sig['tp1'])}（{_pnl_pct(sig, sig['tp1'])}，"
+                      f"進場 {_px(e, tick)} → TP1 {_px(sig['tp1'], tick)}（{_pnl_pct(sig, sig['tp1'])}，"
                       f"整筆換算 +{abs(sig['tp1'] - e) / e * position_u:,.0f} U）",
-                      f"依規則部分出場，止損移到進場價 {_fmt(e)}；其餘繼續持有。"])
+                      f"依規則部分出場，止損移到進場價 {_px(e, tick)}；其餘繼續持有。"])
 
 
-def format_exit(sig: dict, market_name: str, position_u: float = 15000.0, public_url: str = "") -> str:
+def format_exit(sig: dict, market_name: str, position_u: float = 15000.0, public_url: str = "",
+                tick: str | None = None) -> str:
     from app.metrics import ret_factor
     r = sig.get("exit_reason") or ""
     net = sig.get("net_r")
@@ -171,7 +215,7 @@ def format_exit(sig: dict, market_name: str, position_u: float = 15000.0, public
     if r == "TP":
         px = targets(sig)[-1][1]
     lines = [f"{icon} {EXIT_TEXT.get(r, '出場')}｜{_head(sig, market_name)}",
-             f"進場 {_fmt(sig['entry'])}" + (f" → 出場 {_fmt(px)}" if px else "")]
+             f"進場 {_px(sig['entry'], tick)}" + (f" → 出場 {_px(px, tick)}" if px else "")]
     if sig.get("tp1_hit") and r != "TP":
         lines.append("（TP1 已先部分出場）")
     if u is not None:
@@ -225,6 +269,7 @@ class TelegramNotifier:
         except Exception:  # noqa: BLE001
             flow = {}
         text = format_alert(sig, market.name, self.s.public_url, self.s.position_u, bt, html=True, flow=flow,
+                            tick=tick_for(self.store, market.key),
                             radar=getattr(market, "kind", "") == "radar" or bool(p.get("radar_paper")))
         asyncio.get_event_loop().create_task(self._send(sig["id"], text, html=True))
 
@@ -238,10 +283,11 @@ class TelegramNotifier:
         if after.get("tp1_hit") and not p.get("tg_tp1"):
             p["tg_tp1"] = 1
             if after.get("status") == "OPEN":  # 已經整筆出場的話，直接用出場通知就好
-                msgs.append(format_tp1(after, market.name, self.s.position_u))
+                msgs.append(format_tp1(after, market.name, self.s.position_u, tick_for(self.store, market.key)))
         if after.get("status") != "OPEN" and not p.get("tg_exit"):
             p["tg_exit"] = p["tg_tp1"] = 1
-            msgs.append(format_exit(after, market.name, self.s.position_u, self.s.public_url))
+            msgs.append(format_exit(after, market.name, self.s.position_u, self.s.public_url,
+                                    tick_for(self.store, market.key)))
         if not msgs:
             return
         self.store.set_params(after["id"], p)  # 先記下來，避免下一輪重複推
@@ -338,7 +384,8 @@ def _test(sample: bool = False) -> None:
             m = MARKET_BY_KEY.get(x["market"])
             text = format_alert(x, m.name if m else x["market"], s.public_url, s.position_u,
                                 _bt(store).get(x["strategy"]), bool(m and m.kind == "radar"), html=True,
-                               flow=(store.market_status().get(x["market"]) or {}).get("flow") or {})
+                               flow=(store.market_status().get(x["market"]) or {}).get("flow") or {},
+                               tick=tick_for(store, x["market"]))
             _tg(s.telegram_bot_token, "sendMessage", chat_id=s.telegram_chat_id,
                 text="🧪 範例（最近一筆開單訊號，不是新訊號）\n\n" + text, disable_web_page_preview=True,
                 parse_mode="HTML")

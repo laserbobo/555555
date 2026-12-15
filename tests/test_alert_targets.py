@@ -59,7 +59,7 @@ def test_notifier_sends_only_paper_live_signals(monkeypatch):
     sent = []
     monkeypatch.setattr("app.alerts.asyncio.get_event_loop",
                         lambda: SimpleNamespace(create_task=lambda c: (sent.append(1), c.close())))
-    m = SimpleNamespace(name="BTC", kind="core")
+    m = SimpleNamespace(key="BTC", name="BTC", kind="core")
     n(_sig(id=1, mode="live", params={"paper": False}), {"market": m})
     n(_sig(id=2, mode="late", params={"paper": True}), {"market": m})
     n(_sig(id=3, mode="live", stop=80.0, params={"paper": True}), {"market": m})
@@ -83,7 +83,7 @@ def test_outcome_pushes_tp1_then_exit_once(monkeypatch):
         sent.append(c.cr_frame.f_locals["text"])
         c.close()
     monkeypatch.setattr("app.alerts.asyncio.get_event_loop", lambda: SimpleNamespace(create_task=task))
-    m = SimpleNamespace(name="BTC", kind="core")
+    m = SimpleNamespace(key="BTC", name="BTC", kind="core")
     base = _sig(id=9, notified=1, params={"paper": True}, status="OPEN", tp1_hit=0)
     n.outcome({**base, "notified": 0}, {**base, "tp1_hit": 1}, m)
     assert not sent  # 開單沒推過 → 出場也不推
@@ -136,3 +136,23 @@ def test_funding_line():
 def test_small_price_keeps_significant_digits():
     t = format_alert(_sig(direction="SHORT", entry=0.0003485, stop=0.0003803, tp1=0.0003167), "MEME")
     assert "進場參考：0.0003485" in t and "止損：0.0003803" in t and "TP1：0.0003167" in t
+
+
+def test_price_follows_binance_tick():
+    from app.alerts import _px
+    assert _px(55.85, "0.0100") == "55.85" and _px(58.4492, "0.010") == "58.45" and _px(52.9909, "0.01") == "52.99"
+    assert _px(0.0003485, "0.0000001") == "0.0003485" and _px(0.00034856, "0.0000001") == "0.0003486"
+    assert _px(1.234, None) == "1.2340"
+    t = format_alert(_sig(entry=55.85, stop=58.4492, tp1=52.9909, direction="SHORT"), "SOL", tick="0.0100")
+    assert "進場參考：55.85" in t and "止損：58.45（-4.65%）" in t and "TP1：52.99（+5.12%）" in t
+
+
+def test_market_ticks_from_meta():
+    import json
+    from app.alerts import market_ticks, tick_for
+
+    class S:
+        def get_meta(self, k):
+            return json.dumps({"SOLUSDT": "0.0100", "MEMEUSDT": "0.0000001"})
+    assert market_ticks(S())["SOL"] == "0.0100"
+    assert tick_for(S(), "MEME") == "0.0000001"
