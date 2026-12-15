@@ -1128,12 +1128,14 @@ function renderChart() {
     const x0 = sel.i !== null && sel.i >= 0 ? X(sel.i) : 0;
     const x1 = sel.exit_i !== null && sel.exit_i >= 0 && sel.status !== "OPEN" ? X(sel.exit_i) : W - PR;
     const L = [["止損", sel.stop, "#ff6b6b"], ["進場", sel.entry, "#e6edf3"], ["TP1", sel.tp1, "#7fe0b4"], ["TP2", sel.tp2, "#2ecc8f"]].filter(([, v]) => v);
-    if (sel.tp1) g += `<rect x="${x0}" width="${Math.max(2, x1 - x0)}" y="${Math.min(Y(sel.entry), Y(sel.tp2 || sel.tp1))}" height="${Math.abs(Y(sel.entry) - Y(sel.tp2 || sel.tp1))}" fill="#2ecc8f" opacity=".07"/>`;
-    g += `<rect x="${x0}" width="${Math.max(2, x1 - x0)}" y="${Math.min(Y(sel.entry), Y(sel.stop))}" height="${Math.abs(Y(sel.entry) - Y(sel.stop))}" fill="#ff6b6b" opacity=".08"/>`;
-    const used = [];
+    if (sel.tp1 && localStorage.getItem("chartHideLevels") !== "1") g += `<rect x="${x0}" width="${Math.max(2, x1 - x0)}" y="${Math.min(Y(sel.entry), Y(sel.tp2 || sel.tp1))}" height="${Math.abs(Y(sel.entry) - Y(sel.tp2 || sel.tp1))}" fill="#2ecc8f" opacity=".07"/>`;
+    if (localStorage.getItem("chartHideLevels") !== "1") g += `<rect x="${x0}" width="${Math.max(2, x1 - x0)}" y="${Math.min(Y(sel.entry), Y(sel.stop))}" height="${Math.abs(Y(sel.entry) - Y(sel.stop))}" fill="#ff6b6b" opacity=".08"/>`;
+    const used = [], hideLv = localStorage.getItem("chartHideLevels") === "1";
     L.forEach(([name, v, col]) => {
       const y = Y(v);
-      g += `<line x1="${x0}" x2="${W - PR}" y1="${y}" y2="${y}" stroke="${col}" stroke-width="1.6" stroke-dasharray="6 4"/>`;
+      // 使用者 2026-12-15：在圖上點兩下隱藏右側價位標籤（只留細虛線，不擋 K 線），再點兩下恢復
+      g += `<line x1="${x0}" x2="${W - PR}" y1="${y}" y2="${y}" stroke="${col}" stroke-width="${hideLv ? 1 : 1.6}" stroke-dasharray="6 4" opacity="${hideLv ? 0.55 : 1}"/>`;
+      if (hideLv) return;
       let ly = Math.min(H - 14, Math.max(PT + 14, y));
       used.forEach((u) => { if (Math.abs(u - ly) < 26) ly = u + (ly >= u ? 26 : -26); });
       used.push(ly);
@@ -1180,7 +1182,7 @@ function renderChart() {
   document.querySelectorAll("#chartview [data-pick], #cv-main [data-sig]").forEach((el) => el.onclick = (e) => {
     e.preventDefault(); const id = +(el.dataset.pick || el.dataset.sig); CV.sel = CV.sel === id ? null : id; renderChart();
   });
-  $("#cv-hint").textContent = sel ? `圖上價位：${sel.direction === "LONG" ? "做多" : "做空"}・${sel.strategy_name}（${tw(sel.bar_close_ts)}）。點同一筆可取消，點列表其他筆換一筆。` : "點圖上的 ▲▼ 或下方列表看那筆訊號的進場、止損、TP1、TP2。▲ 做多、▼ 做空（空心＝上線前的歷史回測訊號），● 出場（綠賺紅賠）。";
+  $("#cv-hint").textContent = sel ? `圖上價位：${sel.direction === "LONG" ? "做多" : "做空"}・${sel.strategy_name}（${tw(sel.bar_close_ts)}）。點同一筆可取消，點列表其他筆換一筆；在圖上點兩下可隱藏／顯示價位標籤。` : "點圖上的 ▲▼ 或下方列表看那筆訊號的進場、止損、TP1、TP2。▲ 做多、▼ 做空（空心＝上線前的歷史回測訊號），● 出場（綠賺紅賠）。";
 }
 function chartHover(e) {
   const d = CV.data; if (!d || !d.candles || !d.candles.length) return;
@@ -1194,6 +1196,19 @@ function chartHover(e) {
 (function initChart() {
   $("#cv-close").onclick = closeChart;
   $("#cv-main").addEventListener("pointermove", chartHover);
+  // 點兩下（手機連點兩下）切換價位標籤隱藏／顯示，記在瀏覽器
+  let lastTap = 0;
+  $("#cv-main").style.touchAction = "manipulation";
+  $("#cv-main").addEventListener("pointerup", (e) => {
+    if (e.target.closest && e.target.closest("[data-sig]")) return;   // 點訊號標記是選取，不算
+    const t = Date.now();
+    if (t - lastTap < 350) {
+      lastTap = 0;
+      localStorage.setItem("chartHideLevels", localStorage.getItem("chartHideLevels") === "1" ? "0" : "1");
+      if (CV.data) renderChart();
+      e.preventDefault();
+    } else lastTap = t;
+  });
   $("#cv-main").addEventListener("pointerleave", () => { CV.hover = null; if (CV.data) renderChart(); });
   $("#cv-bars").innerHTML = [120, 180, 300].map((k) => `<button data-b="${k}" class="${k === CV.bars ? "on" : ""}">${k} 根</button>`).join("");
   $("#cv-bars").querySelectorAll("button").forEach((b) => b.onclick = () => {
