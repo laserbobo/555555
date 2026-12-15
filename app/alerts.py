@@ -83,8 +83,23 @@ def _tp1_share(sig: dict) -> str:
     return f"・出 {tp1_fraction(sig.get('exit_plan')) * 100:.0f}%"
 
 
+def _funding_line(sig: dict, flow: dict, position_u: float) -> str:
+    """使用者 2026-12-15：通知加資金費率（最新一期、結算間隔、誰付誰、這筆倉位每期約多少 U）。沒資料就不寫。"""
+    rate = flow.get("funding_last")
+    if rate is None:
+        return ""
+    h = flow.get("funding_interval_h") or 8
+    who = "多方付給空方" if rate > 0 else "空方付給多方" if rate < 0 else "多空互不付"
+    line = f"資金費率：{rate * 100:+.4f}%（每 {h:g} 小時結算，{who}）"
+    if rate and position_u:
+        pays = (rate > 0) == (sig["direction"] == "LONG")
+        line += f"・這筆每期{'付' if pays else '收'}約 {abs(rate) * position_u:,.1f} U"
+    return line
+
+
 def format_alert(sig: dict, market_name: str, public_url: str = "", position_u: float = 15000.0,
-                 bt: dict | None = None, radar: bool = False, html: bool = False) -> str:
+                 bt: dict | None = None, radar: bool = False, html: bool = False,
+                 flow: dict | None = None) -> str:
     word = "🟢 做多" if sig["direction"] == "LONG" else "🔴 做空"
     t = datetime.fromtimestamp(sig["bar_close_ts"], TAIPEI).strftime("%Y-%m-%d %H:%M")
     lines = [f"📣 開單｜{word}｜{market_name}｜{STRATEGY_NAMES.get(sig['strategy'], sig['strategy'])}"
@@ -103,6 +118,9 @@ def format_alert(sig: dict, market_name: str, public_url: str = "", position_u: 
     if bt:
         lines.append(f"策略回測：勝率 {bt['win_rate'] * 100:.0f}%・平均每筆 {bt['avg_r'] * position_u:+,.0f} U"
                      f"（{bt['n']} 筆{'，策略整體' if radar else ''}）")
+    fr = _funding_line(sig, flow or {}, position_u)
+    if fr:
+        lines.append(fr)
     p = sig.get("params") or {}
     if p.get("checks") and p.get("confidence"):
         # 使用者 2026-12-14：跟網頁訊號詳情一樣顯示「信心檢查表（x/8，低）」
@@ -195,7 +213,11 @@ class TelegramNotifier:
         except Exception:  # noqa: BLE001
             bt = None
         market = ctx["market"]
-        text = format_alert(sig, market.name, self.s.public_url, self.s.position_u, bt, html=True,
+        try:
+            flow = (self.store.market_status().get(market.key) or {}).get("flow") or {}
+        except Exception:  # noqa: BLE001
+            flow = {}
+        text = format_alert(sig, market.name, self.s.public_url, self.s.position_u, bt, html=True, flow=flow,
                             radar=getattr(market, "kind", "") == "radar" or bool(p.get("radar_paper")))
         asyncio.get_event_loop().create_task(self._send(sig["id"], text, html=True))
 
@@ -308,7 +330,8 @@ def _test(sample: bool = False) -> None:
             x = max(sigs, key=lambda z: z["bar_close_ts"])
             m = MARKET_BY_KEY.get(x["market"])
             text = format_alert(x, m.name if m else x["market"], s.public_url, s.position_u,
-                                _bt(store).get(x["strategy"]), bool(m and m.kind == "radar"), html=True)
+                                _bt(store).get(x["strategy"]), bool(m and m.kind == "radar"), html=True,
+                               flow=(store.market_status().get(x["market"]) or {}).get("flow") or {})
             _tg(s.telegram_bot_token, "sendMessage", chat_id=s.telegram_chat_id,
                 text="🧪 範例（最近一筆開單訊號，不是新訊號）\n\n" + text, disable_web_page_preview=True,
                 parse_mode="HTML")

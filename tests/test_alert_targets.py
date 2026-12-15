@@ -123,3 +123,11 @@ def test_html_bolds_confidence_line():
     checks = [{"ok": True}] * 5
     t = format_alert(_sig(params={"checks": checks, "score": 5, "confidence": "高"}), "BTC", html=True)
     assert "<b>信心檢查表（5/5，高）</b>" in t
+
+
+def test_funding_line():
+    t = format_alert(_sig(), "BTC", flow={"funding_last": 0.0001, "funding_interval_h": 8})
+    assert "資金費率：+0.0100%（每 8 小時結算，多方付給空方）・這筆每期付約 1.5 U" in t
+    t = format_alert(_sig(direction="SHORT", stop=105.0, tp1=94.5), "BTC", flow={"funding_last": 0.0001, "funding_interval_h": 4})
+    assert "每 4 小時結算" in t and "每期收約 1.5 U" in t
+    assert "資金費率" not in format_alert(_sig(), "BTC")
