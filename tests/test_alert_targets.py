@@ -131,3 +131,8 @@ def test_funding_line():
     t = format_alert(_sig(direction="SHORT", stop=105.0, tp1=94.5), "BTC", flow={"funding_last": 0.0001, "funding_interval_h": 4})
     assert "每 4 小時結算" in t and "每期收約 1.5 U" in t
     assert "資金費率" not in format_alert(_sig(), "BTC")
+
+
+def test_small_price_keeps_significant_digits():
+    t = format_alert(_sig(direction="SHORT", entry=0.0003485, stop=0.0003803, tp1=0.0003167), "MEME")
+    assert "進場參考：0.0003485" in t and "止損：0.0003803" in t and "TP1：0.0003167" in t

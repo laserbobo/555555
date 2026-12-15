@@ -8,6 +8,7 @@ v0.4.74（使用者 2026-12-14「把開單訊號同步發到 TG」）：只推�
 from __future__ import annotations
 
 import asyncio
+import math
 from html import escape
 import logging
 from datetime import datetime
@@ -25,9 +26,15 @@ DISCLAIMER = "此為依固定規則產生的分析提醒，不是投資建議；
 
 
 def _fmt(x: float | None) -> str:
+    """價格格式：≥100 兩位小數、≥1 四位；< 1 保留 4 位有效數字（使用者 2026-12-15：MEME 0.0003485 被捨成 0.0003）。"""
     if x is None:
         return "—"
-    return f"{x:,.2f}" if abs(x) >= 100 else f"{x:,.4f}"
+    a = abs(x)
+    if a >= 100:
+        return f"{x:,.2f}"
+    if a >= 1 or a == 0:
+        return f"{x:,.4f}"
+    return f"{x:.{max(4, 3 - math.floor(math.log10(a)))}f}"
 
 
 def _pnl_pct(sig: dict, price: float) -> str:

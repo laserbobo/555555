@@ -13,7 +13,8 @@ function tw(ts, withYear) {
 function num(x, d = 2) {
   if (x === null || x === undefined || Number.isNaN(x)) return "—";
   const a = Math.abs(x);
-  const dig = a >= 1000 ? 2 : a >= 1 ? Math.max(d, 2) : 5;
+  // 使用者 2026-12-15：小價幣（< 1）保留 4 位有效數字，避免 0.0003485 被捨成 0.00035／0.0003
+  const dig = a >= 1000 ? 2 : a >= 1 ? Math.max(d, 2) : a === 0 ? 2 : Math.min(12, Math.max(5, 3 - Math.floor(Math.log10(a))));
   return x.toLocaleString("en-US", { maximumFractionDigits: dig, minimumFractionDigits: Math.min(dig, 2) });
 }
 function r(x) { return x === null || x === undefined ? "—" : (x > 0 ? "+" : "") + x.toFixed(2) + "R"; }
