@@ -317,7 +317,7 @@ function renderOpen(rows) {
   const list = rows.filter((x) => !state.market || state.market === "RADAR" ? true : x.market === state.market);
   $("#open").innerHTML = "<thead><tr><th>開單</th><th>標的／策略</th><th>計畫（進場・止損・目標）</th><th>現價</th><th>浮動損益（U／%）</th></tr></thead><tbody>" +
     (list.length ? list.map((x) => `<tr data-id="${x.id}"><td>${tw(x.detected_at)}</td>
-      <td><span class="${x.direction === "LONG" ? "pos" : "neg"}">${x.direction === "LONG" ? "多" : "空"}</span> ${esc(x.market_name)}<div class="sm">${esc(x.strategy_name)} ${gradeTag(x.grade, x)}${x.trial ? ' <span class="tag to">試驗組</span>' : ""}${x.mtf ? " " + mtfTag(x.mtf) : ""}${x.realized !== null && x.realized !== undefined ? ` <span class="tag tp1">TP1 已出 ${x.tp1_frac ? Math.round(x.tp1_frac * 100) + "%" : "一半"}</span>` : ""}</div></td>
+      <td><span class="${x.direction === "LONG" ? "pos" : "neg"}">${x.direction === "LONG" ? "多" : "空"}</span> ${esc(x.market_name)}<div class="sm">${esc(x.strategy_name)} ${gradeTag(x.grade, x)}${x.trial ? ' <span class="tag to">試驗組</span>' : ""}${x.mtf ? " " + mtfTag(x.mtf, x.direction) : ""}${x.realized !== null && x.realized !== undefined ? ` <span class="tag tp1">TP1 已出 ${x.tp1_frac ? Math.round(x.tp1_frac * 100) + "%" : "一半"}</span>` : ""}</div></td>
       <td class="sm">${planText(x)}</td><td>${num(x.price)}${x.price_ts ? `<div class="sm">${tw(x.price_ts).slice(-5)}</div>` : ""}</td><td>${floatCell(x)}</td></tr>`).join("")
       : '<tr><td colspan="5" class="mut">目前沒有持倉中的模擬單（符合模擬單規則的即時訊號才會自動開單）</td></tr>') + "</tbody>";
   $("#open").querySelectorAll("tr[data-id]").forEach((tr) => { tr.style.cursor = "pointer"; tr.onclick = () => openSignal(tr.dataset.id); });
@@ -340,10 +340,28 @@ function mtfText(m) {
   const c = Object.entries(m.chg || {}).map(([k, v]) => `${k} ${v > 0 ? "+" : ""}${(v * 100).toFixed(2)}%`).join("・");
   return `${c}；主導 ${m.lead}${m.tag ? "・" + m.tag + (m.oi_chg !== undefined ? `（OI ${m.oi_chg > 0 ? "+" : ""}${(m.oi_chg * 100).toFixed(1)}%）` : "") : ""}`;
 }
-function mtfTag(m) {
+// 持倉變化對訊號方向的意思：[短備註, 說明]
+const MTF_MEAN = {
+  "新多增倉": ["上漲有新多單推動，漲勢較有力", "LONG"],
+  "空頭平倉": ["上漲主要靠空單回補，漲勢較虛", null],
+  "新空增倉": ["下跌有新空單推動，跌勢較有力", "SHORT"],
+  "多頭平倉": ["下跌主要靠多單出場，跌勢較虛、可能接近尾聲", null],
+};
+function mtfNote(m, dir) {
+  if (!m || !m.tag || !MTF_MEAN[m.tag]) return null;
+  const [why, side] = MTF_MEAN[m.tag];
+  const up = m.tag === "新多增倉" || m.tag === "空頭平倉";
+  const withDir = (dir === "LONG") === up;
+  const word = side ? (side === dir ? "有利" : "不利") : (withDir ? "順向但較虛" : "逆向但較虛");
+  return { word, why, good: side === dir };
+}
+function mtfTag(m, dir) {
   if (!m) return "";
   const c = m.n >= 3 ? "tp2" : m.n === 2 ? "to" : "be";
-  return `<span class="tag ${c}" title="${esc("多周期共振（只顯示，不影響判斷）：" + mtfText(m))}">共振 ${m.n}/${m.of}${m.tag ? "・" + m.tag : ""}</span>`;
+  const nt = mtfNote(m, dir);
+  const tip = "多周期共振（只顯示，不影響判斷）：" + mtfText(m) + (nt ? "。" + m.tag + "：" + nt.why : "");
+  return `<span class="tag ${c}" title="${esc(tip)}">共振 ${m.n}/${m.of}${m.tag ? "・" + m.tag : ""}</span>` +
+    (nt ? ` <span class="sm ${nt.good ? "pos" : nt.word === "不利" ? "neg" : "mut"}">${nt.word}</span>` : "");
 }
 function paperTag(x) {
   if (x.archived) return '<span class="tag late">舊規則・封存</span>';
@@ -404,7 +422,7 @@ function renderRecent(rows) {
   t.innerHTML = "<thead><tr><th>時間</th><th>標的</th><th>方向</th><th>策略</th><th>SL／TP</th><th>結果</th><th>損益</th></tr></thead><tbody>" +
     (rows.length ? rows.map((s) => `<tr data-id="${s.id}"><td>${tw(s.bar_close_ts)}</td><td>${esc(marketName(s.market))}</td>
       <td class="${s.direction === "LONG" ? "pos" : "neg"}">${s.direction === "LONG" ? "多" : "空"}</td>
-      <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}${s.grade ? " " + gradeTag(s.grade, s) : ""} ${confTag(s)} ${paperTag(s)}${s.mtf ? " " + mtfTag(s.mtf) : ""}</td><td class="sm">進場 ${px(s.entry, s.market)}<br><span class="neg">SL ${pctFrom(s, s.stop)}</span>・${targets(s).map(([k, v]) => `<span class="pos">${k} ${pctFrom(s, v)}</span>`).join("・")}</td><td>${resultTag(s)}</td>
+      <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}${s.grade ? " " + gradeTag(s.grade, s) : ""} ${confTag(s)} ${paperTag(s)}${s.mtf ? " " + mtfTag(s.mtf, s.direction) : ""}</td><td class="sm">進場 ${px(s.entry, s.market)}<br><span class="neg">SL ${pctFrom(s, s.stop)}</span>・${targets(s).map(([k, v]) => `<span class="pos">${k} ${pctFrom(s, v)}</span>`).join("・")}</td><td>${resultTag(s)}</td>
       <td class="${cls(s.net_r)}">${s.status === "OPEN" && state.floats[s.id] ? floatCell(state.floats[s.id], true) : s.net_r === null ? "" : uR(s.net_r)}</td></tr>`).join("")
       : '<tr><td colspan="7" class="mut">尚無訊號</td></tr>') + "</tbody>";
   t.querySelectorAll("tbody tr[data-id]").forEach((tr) => tr.onclick = () => openSignal(tr.dataset.id));
@@ -448,7 +466,7 @@ async function openSignal(id) {
       <div>SL 止損</div><div class="neg">${px(s.stop, s.market)}（${pctFrom(s, s.stop)}）</div>
       ${targets(s).map(([k, v]) => `<div>${k}</div><div class="pos">${px(v, s.market)}（${pctFrom(s, v)}，報酬風險比 ${rr(Math.abs(v - s.entry) / Math.abs(s.entry - s.stop))}）</div>`).join("")}
       ${s.params && s.params.wb && s.params.wb.score !== null && s.params.wb.score !== undefined ? `<div>評分（試算）</div><div>${s.params.wb.score} 分 <span class="sm mut">方向 ${s.params.wb.direction_score}・品質 ${s.params.wb.quality}${(s.params.wb.caps || []).length ? "・被壓：" + esc(s.params.wb.caps.join("、")) : ""}</span></div>` : ""}
-      ${s.params && s.params.mtf ? `<div>多周期共振</div><div>${mtfTag(s.params.mtf)} <span class="sm mut">${esc(mtfText(s.params.mtf))}（訊號收盤時；只顯示，不影響判斷）</span></div>` : ""}
+      ${s.params && s.params.mtf ? `<div>多周期共振</div><div>${mtfTag(s.params.mtf, s.direction)} <span class="sm mut">${esc(mtfText(s.params.mtf))}${mtfNote(s.params.mtf, s.direction) ? "。" + esc(s.params.mtf.tag + "：" + mtfNote(s.params.mtf, s.direction).why) : ""}（訊號收盤時；只顯示，不影響判斷）</span></div>` : ""}
       ${s.params && s.params.grade ? `<div>分級</div><div>${gradeTag(s.params.grade, { entry: s.entry, stop: s.stop, checks_n: (s.params.checks || []).length })} ${esc(s.params.trend || "")}；${esc(s.params.location || "")}</div>` : ""}
       <div>結果</div><div>${resultTag(s)} ${exitText}${s.exit_ts ? "・" + tw(s.exit_ts) : ""}${s.ambiguous ? "・同 K 線先後不明（算止損）" : ""}</div>
       <div>損益（扣成本）</div><div class="${cls(s.net_r)}">${uR(s.net_r)}（未扣成本 ${money(s.gross_r)}，成本 ${s.cost_r === null ? "—" : money(-s.cost_r)}）</div>
