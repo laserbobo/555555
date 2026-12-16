@@ -48,6 +48,7 @@ class Engine:
         self.flow_notifier = flow_notifier
         self.liq_fetcher = liq_fetcher
         self.mtf_fetcher = mtf_fetcher
+        self._notify_queue: list[tuple[int, Market]] = []
         self.now_fn = now_fn
         self.tf = settings.timeframe
         self.tf_sec = TF_SECONDS[self.tf]
@@ -110,7 +111,7 @@ class Engine:
             return status
         if len(bars) >= MIN_BARS:
             self._process(market, source, bars, now, live_since, allow_live=not stale)
-        await self._attach_mtf(market, now)
+        await self._attach_and_flush(market, now)
         try:
             await self._wb_confirm(market, source, bars, now)
         except Exception:  # noqa: BLE001
@@ -129,6 +130,7 @@ class Engine:
                     errors.extend(e1)
             except Exception:  # noqa: BLE001
                 log.exception("1h scan %s", market.key)
+            await self._attach_and_flush(market, now)
         recent = [s for s in self.store.signals(market=market.key)
                   if s["source"] == source and s["bar_ts"] >= (bars[-1].ts - self.tf_sec if bars else 0)]
         try:
@@ -268,7 +270,8 @@ class Engine:
                 self._grade(stored, bars, index, now, flags, tf_sec, market)  # type: ignore[arg-type]
                 existing[-1] = self.store.signal(new_id)  # type: ignore[assignment]
                 if mode == "live" and self.notifier is not None and not (sig.params or {}).get("wb_gate"):
-                    self.notifier(self.store.signal(new_id), {"market": market})  # type: ignore[arg-type]
+                    # 先排隊：等多周期共振附上後再推（_attach_and_flush），推不推的判斷不變
+                    self._notify_queue.append((new_id, market))
             for e in self.store.signals(market=market.key, strategy=strat, status="OPEN", include_hidden=True):
                 if e["source"] == source and e["tf"] == tf:
                     self._grade(e, bars, index, now, flags, tf_sec, market)
@@ -338,6 +341,17 @@ class Engine:
             self.store.set_params(x["id"], p)
             if ok and self.notifier is not None and p.get("wb_pass"):
                 self.notifier(self.store.signal(x["id"]), {"market": market})  # type: ignore[arg-type]
+
+    async def _attach_and_flush(self, market: Market, now: int) -> None:
+        """附上多周期共振後，再送出排隊中的開單通知（共振只是通知裡多一行，不影響要不要推）。"""
+        try:
+            await self._attach_mtf(market, now)
+        except Exception:  # noqa: BLE001
+            log.exception("mtf %s", market.key)
+        queue, self._notify_queue = self._notify_queue, []
+        for sid, m in queue:
+            if self.notifier is not None:
+                self.notifier(self.store.signal(sid), {"market": m})  # type: ignore[arg-type]
 
     async def _attach_mtf(self, market: Market, now: int) -> None:
         """多周期共振（I-048）：新的即時訊號附上 30m／1h／2h／4h 共振數與持倉變化標籤。

@@ -58,3 +58,15 @@ def test_engine_attaches_mtf_only_to_fresh_live(tmp_path):
     asyncio.run(eng._attach_mtf(MARKET_BY_KEY["BTC"], now))   # 已附上就不再抓
     assert len(calls) == 1
     assert store.signal(sig["id"])["params"]["mtf"]["n"] == 3
+
+
+def test_note_and_tg_line():
+    from app.resonance import line, note
+    assert note({"tag": "新多增倉"}, "LONG") == "有利"
+    assert note({"tag": "新多增倉"}, "SHORT") == "不利"
+    assert note({"tag": "空頭平倉"}, "LONG") == "順向但較虛"
+    assert note({"tag": "多頭平倉"}, "LONG") == "逆向但較虛"
+    assert note({"tag": "多頭平倉"}, "SHORT") == "順向但較虛"
+    assert line({"n": 3, "of": 4, "tag": "新空增倉"}, "SHORT") == "多周期共振：3/4・新空增倉（有利）"
+    assert line({"n": 2, "of": 4}, "LONG") == "多周期共振：2/4"
+    assert line(None, "LONG") is None

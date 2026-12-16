@@ -68,3 +68,33 @@ async def fetch_mtf(client: httpx.AsyncClient, symbol: str, direction: str, anch
     except (SourceError, KeyError, ValueError, TypeError):
         oi = []
     return compute(bars, oi, direction, anchor)
+
+
+# 持倉變化對訊號方向的意思（網頁 app.js MTF_MEAN 同一套）
+MEANING = {
+    "新多增倉": ("上漲有新多單推動，漲勢較有力", "LONG"),
+    "空頭平倉": ("上漲主要靠空單回補，漲勢較虛", None),
+    "新空增倉": ("下跌有新空單推動，跌勢較有力", "SHORT"),
+    "多頭平倉": ("下跌主要靠多單出場，跌勢較虛、可能接近尾聲", None),
+}
+
+
+def note(m: dict | None, direction: str) -> str | None:
+    """有利／不利／順向但較虛／逆向但較虛。"""
+    if not m or m.get("tag") not in MEANING:
+        return None
+    side = MEANING[m["tag"]][1]
+    if side:
+        return "有利" if side == direction else "不利"
+    up = m["tag"] == "空頭平倉"
+    return "順向但較虛" if (direction == "LONG") == up else "逆向但較虛"
+
+
+def line(m: dict | None, direction: str) -> str | None:
+    """Telegram 一行：多周期共振：3/4・新多增倉（有利）。只顯示。"""
+    if not m or m.get("n") is None:
+        return None
+    out = f"多周期共振：{m['n']}/{m.get('of', 4)}"
+    if m.get("tag"):
+        out += f"・{m['tag']}（{note(m, direction)}）"
+    return out
