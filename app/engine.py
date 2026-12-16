@@ -28,6 +28,20 @@ def closed_only(candles: list[Candle], tf_sec: int, now: int) -> list[Candle]:
     return [c for c in candles if c.ts + tf_sec <= now]
 
 
+def forming_bar(candles: list[Candle], closed: list[Candle], tf_sec: int, now: int) -> Candle | None:
+    """緊接在最後一根已收盤 K 線之後、還沒收完的那根（沒有就 None）。只拿來檢查止盈／止損是否已碰到。"""
+    if not closed:
+        return None
+    nxt = closed[-1].ts + tf_sec
+    for c in candles:
+        if c.ts == nxt and c.ts <= now < c.ts + tf_sec:
+            return c
+    return None
+
+
+INTRABAR_EXITS = ("STOP", "TP", "BE")  # 碰到價位就成立的出場；RULE（看收盤）與 TIMEOUT 一律等收盤
+
+
 def count_gaps(candles: list[Candle], tf_sec: int) -> int:
     return sum(1 for a, b in zip(candles, candles[1:]) if b.ts - a.ts != tf_sec)
 
@@ -110,7 +124,8 @@ class Engine:
             self.store.set_market_status(market.key, status, now)
             return status
         if len(bars) >= MIN_BARS:
-            self._process(market, source, bars, now, live_since, allow_live=not stale)
+            self._process(market, source, bars, now, live_since, allow_live=not stale,
+                          forming=forming_bar(candles, bars, self.tf_sec, now))
         await self._attach_and_flush(market, now)
         try:
             await self._wb_confirm(market, source, bars, now)
@@ -125,7 +140,8 @@ class Engine:
                     stale1 = not b1 or now - (b1[-1].ts + 3600) > 7200
                     if len(b1) >= MIN_BARS:
                         self._process(market, s1, b1, now, live_since, allow_live=not stale1,
-                                      tf="1h", strategies=LIVE_1H)
+                                      tf="1h", strategies=LIVE_1H,
+                                      forming=forming_bar(c1, b1, TF_SECONDS["1h"], now))
                 else:
                     errors.extend(e1)
             except Exception:  # noqa: BLE001
@@ -206,7 +222,7 @@ class Engine:
 
     def _process(self, market: Market, source: str, bars: list[Candle], now: int,
                  live_since: int, allow_live: bool, tf: str | None = None,
-                 strategies: dict | None = None) -> None:
+                 strategies: dict | None = None, forming: Candle | None = None) -> None:
         tf = tf or self.tf
         tf_sec = TF_SECONDS[tf]
         index = {c.ts: i for i, c in enumerate(bars)}
@@ -267,14 +283,14 @@ class Engine:
                     continue
                 stored = self.store.signal(new_id)
                 existing.append(stored)  # type: ignore[arg-type]
-                self._grade(stored, bars, index, now, flags, tf_sec, market)  # type: ignore[arg-type]
+                self._grade(stored, bars, index, now, flags, tf_sec, market, forming)  # type: ignore[arg-type]
                 existing[-1] = self.store.signal(new_id)  # type: ignore[assignment]
                 if mode == "live" and self.notifier is not None and not (sig.params or {}).get("wb_gate"):
                     # 先排隊：等多周期共振附上後再推（_attach_and_flush），推不推的判斷不變
                     self._notify_queue.append((new_id, market))
             for e in self.store.signals(market=market.key, strategy=strat, status="OPEN", include_hidden=True):
                 if e["source"] == source and e["tf"] == tf:
-                    self._grade(e, bars, index, now, flags, tf_sec, market)
+                    self._grade(e, bars, index, now, flags, tf_sec, market, forming)
 
     def _wb_score(self, market: Market, upto: list[Candle], direction: str, tf: str | None) -> dict | None:
         """R010 加密版評分（只試算，不影響通知與模擬單）。即時沒有下一根 1H，所以「1H 確認」一律未完成（最高 89）。"""
@@ -460,7 +476,7 @@ class Engine:
 
     def _grade(self, sig: dict, bars: list[Candle], index: dict[int, int], now: int,
                flags: tuple[list[bool], list[bool]] | None = None, tf_sec: int | None = None,
-               market: Market | None = None) -> None:
+               market: Market | None = None, forming: Candle | None = None) -> None:
         i = index.get(sig["bar_ts"])
         if i is None:
             return
@@ -470,6 +486,18 @@ class Engine:
         o = grade(sig["direction"], sig["entry"], sig["stop"], sig["tp1"], sig["tp2"],
                   sig["tp3"], sig["exit_plan"], sig["max_hold_bars"], bars[i + 1:],
                   tf_sec or self.tf_sec, self.s.costs, exit_flags=ef)
+        if o.status == "OPEN" and forming is not None:
+            # 使用者 2026-12-17：止盈／止損一碰到就通知，不等 4H 收盤。用還沒收完那根的最高／最低價檢查，
+            # 出場價、損益算法與回測完全一樣（都是用止盈／止損價），出場時間記「偵測到碰到」的時間。
+            # 趨勢反轉（RULE，看收盤）與持有到期（TIMEOUT）還是等收盤才判斷。
+            o2 = grade(sig["direction"], sig["entry"], sig["stop"], sig["tp1"], sig["tp2"],
+                       sig["tp3"], sig["exit_plan"], sig["max_hold_bars"], bars[i + 1:] + [forming],
+                       tf_sec or self.tf_sec, self.s.costs, exit_flags=ef)
+            if o2.status == "OPEN" and o2.tp1_hit and not o.tp1_hit:
+                o = o2
+            elif o2.status != "OPEN" and o2.exit_reason in INTRABAR_EXITS and o2.exit_ts == forming.ts + (tf_sec or self.tf_sec):
+                o2.exit_ts = now
+                o = o2
         self.store.update_outcome(sig["id"], {
             "status": o.status, "tp1_hit": int(o.tp1_hit), "best_tp": o.best_tp,
             "exit_ts": o.exit_ts, "exit_reason": o.exit_reason, "gross_r": o.gross_r,
