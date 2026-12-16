@@ -38,6 +38,7 @@ class Engine:
                  flow_fetcher: Callable[[str], Any] | None = None,
                  flow_notifier: Callable[[dict, Market], Any] | None = None,
                  liq_fetcher: Callable[[str], Any] | None = None,
+                 mtf_fetcher: Callable[[str, str, int], Any] | None = None,
                  now_fn: Callable[[], float] = time.time):
         self.s = settings
         self.store = store
@@ -46,6 +47,7 @@ class Engine:
         self.flow_fetcher = flow_fetcher
         self.flow_notifier = flow_notifier
         self.liq_fetcher = liq_fetcher
+        self.mtf_fetcher = mtf_fetcher
         self.now_fn = now_fn
         self.tf = settings.timeframe
         self.tf_sec = TF_SECONDS[self.tf]
@@ -108,6 +110,7 @@ class Engine:
             return status
         if len(bars) >= MIN_BARS:
             self._process(market, source, bars, now, live_since, allow_live=not stale)
+        await self._attach_mtf(market, now)
         try:
             await self._wb_confirm(market, source, bars, now)
         except Exception:  # noqa: BLE001
@@ -335,6 +338,24 @@ class Engine:
             self.store.set_params(x["id"], p)
             if ok and self.notifier is not None and p.get("wb_pass"):
                 self.notifier(self.store.signal(x["id"]), {"market": market})  # type: ignore[arg-type]
+
+    async def _attach_mtf(self, market: Market, now: int) -> None:
+        """多周期共振（I-048）：新的即時訊號附上 30m／1h／2h／4h 共振數與持倉變化標籤。
+        只寫進 params["mtf"] 給網頁顯示，不影響通知、模擬單或任何判斷（使用者 2026-12-16）。"""
+        if self.mtf_fetcher is None or "binance" not in market.symbols:
+            return
+        for x in self.store.signals(market=market.key, include_hidden=True):
+            p = x.get("params") or {}
+            if x["mode"] != "live" or "mtf" in p or now - x["bar_close_ts"] > 3600:
+                continue
+            try:
+                m = await self.mtf_fetcher(market.symbols["binance"], x["direction"], x["bar_close_ts"])
+            except Exception as e:  # noqa: BLE001
+                log.warning("mtf %s: %s", market.key, e)
+                continue
+            if m:
+                cur = self.store.signal(x["id"]) or x
+                self.store.set_params(x["id"], {**(cur.get("params") or {}), "mtf": m})
 
     def _src_of(self, key: str) -> str:
         st = self.store.market_status().get(key) or {}

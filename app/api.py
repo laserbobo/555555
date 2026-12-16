@@ -22,6 +22,7 @@ from app.state import LIVE_GATES
 from app.backtest import user_verdict, wf_detail, CODE_VERSION, report_ok, MIN_OOS, MIN_OOS_POOLED, WF_MIN_TOTAL, diagnose, record_aborted, verdict_detail
 from app.engine import Engine
 from app.flows import fetch_flow, fetch_liq
+from app.resonance import fetch_mtf
 from app import radar
 from app.markets import MARKET_BY_KEY, MARKETS, CHART_ONLY, set_watchlist
 from app.metrics import as_ret, float_pnl, summarise
@@ -147,15 +148,19 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                                    headers={"User-Agent": "crypto-ai-trading-intel/" + __version__})
         notifier = TelegramNotifier(settings, store)
         sources = build_sources(settings, client)
-        flow_fetcher = liq_fetcher = None
+        flow_fetcher = liq_fetcher = mtf_fetcher = None
         if not settings.demo_mode and "binance" in settings.sources:
+            async def mtf_fetcher(symbol: str, direction: str, anchor: int):  # noqa: E306
+                return await fetch_mtf(client, symbol, direction, anchor)
+
             async def flow_fetcher(symbol: str):  # noqa: E306
                 return await fetch_flow(client, symbol)
 
             async def liq_fetcher(symbol: str):  # noqa: E306
                 return await fetch_liq(client, symbol)
         engine = Engine(settings, store, sources, notifier=notifier,
-                        flow_fetcher=flow_fetcher, flow_notifier=notifier.flow, liq_fetcher=liq_fetcher)
+                        flow_fetcher=flow_fetcher, flow_notifier=notifier.flow, liq_fetcher=liq_fetcher,
+                        mtf_fetcher=mtf_fetcher)
         state["engine"] = engine
         engine.restore_radar_markets()
 
@@ -744,4 +749,5 @@ def _brief(s: dict) -> dict:
     out["trial"] = bool(p.get("trial"))
     out["confidence"] = p.get("confidence")
     out["score"] = p.get("score")
+    out["mtf"] = p.get("mtf")
     return out
