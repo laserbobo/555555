@@ -180,16 +180,14 @@ def format_alert(sig: dict, market_name: str, public_url: str = "", position_u: 
     cl = cvd_line(p.get("cvd"))   # 資金流（CVD）：只顯示，不影響推不推；抓不到就不寫
     if cl:
         lines.append(cl)
-    if p.get("checks") and p.get("confidence"):
-        # 使用者 2026-12-14：跟網頁訊號詳情一樣顯示「信心檢查表（x/8，低）」
-        lines.append(f"信心檢查表（{p.get('score', 0)}/{len(p['checks'])}，{p['confidence']}）")
+    # 信心檢查表那行：使用者 2026-12-17「感覺沒啥用」→ 拿掉（2026-12-14 加的）
     lines.append(f"資料來源：{sig['source']}")
     if public_url:
         lines.append(f"詳情：{public_url.rstrip('/')}/#signal-{sig['id']}")
     lines.append(DISCLAIMER)
     if html:
         # 使用者 2026-12-14：進場、止損、TP 三行加粗（Telegram HTML，其餘文字一律跳脫）
-        bold = set(range(2, 4 + len(tgts))) | {i for i, x in enumerate(lines) if x.startswith("信心檢查表")}
+        bold = set(range(2, 4 + len(tgts)))
         return "\n".join(f"<b>{escape(x, quote=False)}</b>" if i in bold else escape(x, quote=False)
                          for i, x in enumerate(lines))
     return "\n".join(lines)

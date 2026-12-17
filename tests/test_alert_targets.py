@@ -99,10 +99,10 @@ def test_outcome_pushes_tp1_then_exit_once(monkeypatch):
     assert "❌ 止損出場" in sent[2] and "出場 95.0000" in sent[2] and "-788 U" in sent[2]
 
 
-def test_alert_shows_confidence_checklist_line():
+def test_alert_has_no_confidence_checklist_line():
     checks = [{"ok": i < 2} for i in range(8)]
     t = format_alert(_sig(params={"checks": checks, "score": 2, "confidence": "低"}), "BTC")
-    assert "信心檢查表（2/8，低）" in t
+    assert "信心" not in t
 
 
 def test_html_bolds_entry_stop_targets_and_escapes():
@@ -118,11 +118,6 @@ def test_tp1_line_shows_exit_share():
     assert "・出 70%" in format_alert(_sig(tp3=110.0, exit_plan="half_tp1_be_tp3"), "BTC")
     assert "・出 50%" in format_alert(_sig(strategy="vegas_vol", exit_plan="half_tp1_trail"), "BTC")
 
-
-def test_html_bolds_confidence_line():
-    checks = [{"ok": True}] * 5
-    t = format_alert(_sig(params={"checks": checks, "score": 5, "confidence": "高"}), "BTC", html=True)
-    assert "<b>信心檢查表（5/5，高）</b>" in t
 
 
 def test_funding_line():

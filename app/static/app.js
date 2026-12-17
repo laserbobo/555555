@@ -329,11 +329,8 @@ async function refreshOpen() {
   if (state.recent) renderRecent(state.recent);
 }
 
-function confTag(x) {
-  if (!x.confidence) return "";
-  const c = x.confidence === "高" ? "tp2" : x.confidence === "中" ? "to" : "late";
-  return `<span class="tag ${c}">信心${x.confidence} ${x.score}/${x.checks_n || 8}</span>`;
-}
+// 信心檢查表／信心標籤：使用者 2026-12-17「感覺沒啥用」→ 網頁不再顯示（後端照算，不影響通知與開單）
+function confTag() { return ""; }
 // 多周期共振（I-048）：30m／1h／2h／4h 有幾個和訊號同向；只顯示，不影響通知與開單
 function mtfText(m) {
   if (!m) return "";
@@ -481,8 +478,7 @@ async function openSignal(id) {
       <div>持有</div><div>${s.bars_held} 根 K 線</div>
     </div>
     <p>${verdictTag(s.strategy)} <span class="hint">回測驗證結果（4 小時、全部市場合計）</span></p>
-    ${s.params && s.params.checks ? `<h3>信心檢查表（${s.params.score}/8，${esc(s.params.confidence)}）</h3><ul class="checks">${s.params.checks.map((c) => `<li class="${c.ok ? "ok" : "no"}"><i>${c.ok ? "✓" : "✗"}</i><b>${esc(c.name)}</b> ${esc(c.text)}</li>`).join("")}</ul>
-      <p class="hint">${s.params.paper ? "符合模擬單規則：已開模擬單，結果算進損益。" : esc(s.params.paper_reason || "觀察") + "：只追蹤結果，不算進損益。"}</p>` : ""}
+    ${s.params && s.params.checks ? `<p class="hint">${s.params.paper ? "符合模擬單規則：已開模擬單，結果算進損益。" : esc(s.params.paper_reason || "觀察") + "：只追蹤結果，不算進損益。"}</p>` : ""}
     <p class="hint">進場、止損、目標在發布時就鎖定，之後不會修改。成本假設：手續費 ${(s.costs.fee_rate * 100).toFixed(3)}%、滑價 ${(s.costs.slippage_rate * 100).toFixed(3)}%（單邊），資金費率每 8 小時 ${(s.costs.funding_rate_8h * 100).toFixed(3)}%。</p>
     <p class="warn">${esc(state.overview.disclaimer)}</p>`;
   $("#modal").hidden = false;
