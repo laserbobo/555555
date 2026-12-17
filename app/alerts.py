@@ -176,6 +176,10 @@ def format_alert(sig: dict, market_name: str, public_url: str = "", position_u: 
     ml = mtf_line(p.get("mtf"), sig["direction"])   # I-048：只顯示，不影響推不推
     if ml:
         lines.append(ml)
+    from app.cvd import line as cvd_line
+    cl = cvd_line(p.get("cvd"))   # 資金流（CVD）：只顯示，不影響推不推；抓不到就不寫
+    if cl:
+        lines.append(cl)
     if p.get("checks") and p.get("confidence"):
         # 使用者 2026-12-14：跟網頁訊號詳情一樣顯示「信心檢查表（x/8，低）」
         lines.append(f"信心檢查表（{p.get('score', 0)}/{len(p['checks'])}，{p['confidence']}）")

@@ -53,6 +53,7 @@ class Engine:
                  flow_notifier: Callable[[dict, Market], Any] | None = None,
                  liq_fetcher: Callable[[str], Any] | None = None,
                  mtf_fetcher: Callable[[str, str, int], Any] | None = None,
+                 cvd_fetcher: Callable[[str, str, int], Any] | None = None,
                  now_fn: Callable[[], float] = time.time):
         self.s = settings
         self.store = store
@@ -62,6 +63,7 @@ class Engine:
         self.flow_notifier = flow_notifier
         self.liq_fetcher = liq_fetcher
         self.mtf_fetcher = mtf_fetcher
+        self.cvd_fetcher = cvd_fetcher
         self._notify_queue: list[tuple[int, Market]] = []
         self.now_fn = now_fn
         self.tf = settings.timeframe
@@ -372,20 +374,25 @@ class Engine:
     async def _attach_mtf(self, market: Market, now: int) -> None:
         """多周期共振（I-048）：新的即時訊號附上 30m／1h／2h／4h 共振數與持倉變化標籤。
         只寫進 params["mtf"] 給網頁顯示，不影響通知、模擬單或任何判斷（使用者 2026-12-16）。"""
-        if self.mtf_fetcher is None or "binance" not in market.symbols:
+        if "binance" not in market.symbols:
             return
+        # 資金流（CVD，使用者 2026-12-17）同樣只寫進 params["cvd"] 給網頁與 Telegram 顯示
+        jobs = [(k, f) for k, f in (("mtf", self.mtf_fetcher), ("cvd", self.cvd_fetcher)) if f is not None]
         for x in self.store.signals(market=market.key, include_hidden=True):
             p = x.get("params") or {}
-            if x["mode"] != "live" or "mtf" in p or now - x["bar_close_ts"] > 3600:
+            if x["mode"] != "live" or now - x["bar_close_ts"] > 3600:
                 continue
-            try:
-                m = await self.mtf_fetcher(market.symbols["binance"], x["direction"], x["bar_close_ts"])
-            except Exception as e:  # noqa: BLE001
-                log.warning("mtf %s: %s", market.key, e)
-                continue
-            if m:
-                cur = self.store.signal(x["id"]) or x
-                self.store.set_params(x["id"], {**(cur.get("params") or {}), "mtf": m})
+            for key, fetch in jobs:
+                if key in p:
+                    continue
+                try:
+                    m = await fetch(market.symbols["binance"], x["direction"], x["bar_close_ts"])
+                except Exception as e:  # noqa: BLE001
+                    log.warning("%s %s: %s", key, market.key, e)
+                    continue
+                if m:
+                    cur = self.store.signal(x["id"]) or x
+                    self.store.set_params(x["id"], {**(cur.get("params") or {}), key: m})
 
     def _src_of(self, key: str) -> str:
         st = self.store.market_status().get(key) or {}
