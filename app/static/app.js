@@ -327,6 +327,8 @@ async function refreshOpen() {
   state.floats = d.floats || {};
   renderOpen(d.positions);
   if (state.recent) renderRecent(state.recent);
+  const mini = document.getElementById("mini-sig");   // 訊號詳情開著：小圖的現價線跟著更新
+  if (mini && state.modalSig && livePx(state.modalSig)) mini.outerHTML = miniChart(state.modalSig);
 }
 
 // 信心檢查表／信心標籤：使用者 2026-12-17「感覺沒啥用」→ 網頁不再顯示（後端照算，不影響通知與開單）
@@ -432,11 +434,17 @@ function renderRecent(rows) {
   t.querySelectorAll("tbody tr[data-id]").forEach((tr) => tr.onclick = () => openSignal(tr.dataset.id));
 }
 
+// 訊號詳情小圖；進行中的單多畫一條「現價」線（跟持倉表同一個即時價，15 秒更新一次）
+function livePx(sig) {
+  const f = sig && sig.status === "OPEN" && state.floats ? state.floats[sig.id] : null;
+  return f && f.price ? f.price : null;
+}
 function miniChart(sig) {
   const cs = sig.candles;
   if (!cs.length) return "";
   const W = 600, H = 220, P = 6;
-  const lv = [sig.entry, sig.stop, sig.tp1, sig.tp2, sig.tp3].filter((v) => v);
+  const now = livePx(sig);
+  const lv = [sig.entry, sig.stop, sig.tp1, sig.tp2, sig.tp3, now].filter((v) => v);
   const lo = Math.min(...cs.map((c) => c.low), ...lv), hi = Math.max(...cs.map((c) => c.high), ...lv);
   const bw = (W - 2 * P) / cs.length;
   const Y = (v) => P + (H - 2 * P) * (1 - (v - lo) / (hi - lo || 1));
@@ -448,7 +456,8 @@ function miniChart(sig) {
   }).join("");
   const line = (v, col, label) => v ? `<line x1="0" x2="${W}" y1="${Y(v)}" y2="${Y(v)}" stroke="${col}" stroke-dasharray="4 3"/><text x="4" y="${Y(v) - 3}" fill="${col}" font-size="11">${label} ${num(v)}</text>` : "";
   out += line(sig.entry, "#e6edf3", "進場") + line(sig.stop, "#ff6b6b", "止損") + line(sig.tp1, "#7fe0b4", "TP1") + line(sig.tp2, "#2ecc8f", "TP2") + line(sig.tp3, "#2ecc8f", "TP3");
-  return `<svg class="mini" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${out}</svg>`;
+  if (now) out += `<line x1="0" x2="${W}" y1="${Y(now)}" y2="${Y(now)}" stroke="#f5b942" stroke-width="1.5"/><text x="${W - 4}" y="${Y(now) - 3}" fill="#f5b942" font-size="11" text-anchor="end">現價 ${num(now)}</text>`;
+  return `<svg class="mini" id="mini-sig" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${out}</svg>`;
 }
 
 async function openSignal(id) {
@@ -456,6 +465,7 @@ async function openSignal(id) {
   const modeText = { live: "即時發布", late: "遲到（偵測晚於收盤 15 分鐘，不開模擬單、不計入績效、不通知）", backtest: "歷史回測" }[s.mode];
   const exitText = { STOP: "止損", TP: "達到目標", BE: "保本出場", TIMEOUT: "持有到期", RULE: "規則出場（收盤觸發出場條件）", INVALID: "無效" }[s.exit_reason] || "進行中";
   location.hash = `signal-${id}`;
+  state.modalSig = s;
   $("#modal-body").innerHTML = `
     <h2 class="${s.direction === "LONG" ? "pos" : "neg"}">${s.direction === "LONG" ? "做多" : "做空"}｜${esc(s.market_name)}</h2>
     <div class="sub">${esc(s.strategy_name)}（${esc(s.strategy_version)}）・${s.tf.toUpperCase()}・來源 ${esc(s.source)}・${modeText}</div>

@@ -347,10 +347,13 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             if hit and now - hit[0] < 15:
                 return mk, (hit[1], hit[0])
             m, ms = MARKET_BY_KEY.get(mk), st.get(mk) or {}
-            src = srcs.get(ms.get("source"))
-            if m and src and ms.get("source") in m.symbols:
+            name = ms.get("source") if m and ms.get("source") in m.symbols else None
+            if not name and srcs.get("binance") and (not m or "binance" in m.symbols):
+                name = "binance"   # 已不在掃描名單的雷達幣（或來源未記錄）：直接向幣安要價，不用舊快照
+            src = srcs.get(name)
+            if src:
                 try:
-                    sym = m.symbols[ms["source"]]
+                    sym = m.symbols[name] if m else f"{mk}USDT"
                     if hasattr(src, "fetch_price"):
                         p = await asyncio.wait_for(src.fetch_price(sym), 6)
                     else:

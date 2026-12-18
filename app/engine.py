@@ -552,13 +552,16 @@ class Engine:
         for c in snap["coins"][: self.s.radar_deep]:
             if c.get("symbol") == c["coin"] + "USDT":
                 seen[c["coin"]] = now
-        keep = {}
+        # 有未結束訊號的幣一定留著（不受 radar_signal_max 限制），否則會停止掃描：
+        # 止損／止盈不再結算、持倉現價也停在最後一次掃描（2026-12-18 修）
+        held, fresh = {}, {}
         for coin, ts in seen.items():
-            has_open = bool(self.store.signals(market=coin, status="OPEN"))
-            if now - ts <= self.s.radar_keep_hours * 3600 or has_open:
-                keep[coin] = ts
-        ranked = sorted(keep.items(), key=lambda kv: kv[1], reverse=True)[: self.s.radar_signal_max]
-        keep = dict(ranked)
+            if self.store.signals(market=coin, status="OPEN", include_hidden=True):
+                held[coin] = ts
+            elif now - ts <= self.s.radar_keep_hours * 3600:
+                fresh[coin] = ts
+        room = max(0, self.s.radar_signal_max - len(held))
+        keep = {**held, **dict(sorted(fresh.items(), key=lambda kv: kv[1], reverse=True)[:room])}
         self.store.set_meta("radar_markets", json.dumps(keep))
         set_radar_markets(list(keep))
 
