@@ -184,7 +184,7 @@ def format_alert(sig: dict, market_name: str, public_url: str = "", position_u: 
     lines.append(f"資料來源：{sig['source']}")
     if public_url:
         lines.append(f"詳情：{public_url.rstrip('/')}/#signal-{sig['id']}")
-    lines.append(DISCLAIMER)
+    # 免責說明那行：使用者 2026-12-18 要求拿掉（網頁、Telegram 都不放）
     if html:
         # 使用者 2026-12-14：進場、止損、TP 三行加粗（Telegram HTML，其餘文字一律跳脫）
         bold = set(range(2, 4 + len(tgts)))
@@ -309,7 +309,6 @@ class TelegramNotifier:
         lines += [f"・{r}" for r in ev["reasons"]]
         if self.s.public_url:
             lines.append(f"網頁：{self.s.public_url}")
-        lines.append(DISCLAIMER)
         asyncio.get_event_loop().create_task(self._send(ev["id"], "\n".join(lines), flow=True))
 
     async def _send(self, signal_id: int, text: str, flow: bool = False, mark: bool = True,
