@@ -326,6 +326,8 @@ async function refreshOpen() {
   if (state.recent) renderRecent(state.recent);
   const mini = document.getElementById("mini-sig");   // 訊號詳情開著：小圖的現價線跟著更新
   if (mini && state.modalSig && livePx(state.modalSig)) mini.outerHTML = miniChart(state.modalSig);
+  const nowEl = document.getElementById("sig-now");
+  if (nowEl && state.modalSig) nowEl.innerHTML = nowCell(state.modalSig);
 }
 
 // 信心檢查表／信心標籤：使用者 2026-12-17「感覺沒啥用」→ 網頁不再顯示（後端照算，不影響通知與開單）
@@ -439,6 +441,13 @@ function livePx(sig) {
   const f = sig && sig.status === "OPEN" && state.floats ? state.floats[sig.id] : null;
   return f && f.price ? f.price : null;
 }
+// 訊號詳情「現價」欄：價格、相對進場（損益方向）、抓價時間（台灣時間）
+function nowCell(sig) {
+  const f = state.floats && state.floats[sig.id];
+  if (!f || !f.price) return '<span class="mut">更新中…</span>';
+  const d = pctFrom(sig, f.price);
+  return `${px(f.price, sig.market)} <span class="${d.startsWith("-") ? "neg" : d.startsWith("+") ? "pos" : ""}">（${d}）</span>${f.price_ts ? ` <span class="sm mut">${tw(f.price_ts).slice(-5)}</span>` : ""}`;
+}
 function miniChart(sig) {
   const cs = sig.candles;
   if (!cs.length) return "";
@@ -476,6 +485,7 @@ async function openSignal(id) {
       <div>訊號時間</div><div>${tw(s.bar_close_ts, true)}（K 線收盤）</div>
       <div>發布時間</div><div>${s.mode === "backtest" ? "回測（未即時發布）" : tw(s.detected_at, true)}</div>
       <div>進場參考</div><div>${px(s.entry, s.market)}</div>
+      ${s.status === "OPEN" ? `<div>現價</div><div id="sig-now">${nowCell(s)}</div>` : ""}
       ${s.funding ? `<div>資金費率（目前）</div><div>${esc(s.funding)}</div>` : ""}
       <div>SL 止損</div><div class="neg">${px(s.stop, s.market)}（${pctFrom(s, s.stop)}）</div>
       ${targets(s).map(([k, v]) => `<div>${k}</div><div class="pos">${px(v, s.market)}（${pctFrom(s, v)}，報酬風險比 ${rr(Math.abs(v - s.entry) / Math.abs(s.entry - s.stop))}）</div>`).join("")}
