@@ -444,12 +444,13 @@ function livePx(sig) {
   const f = sig && sig.status === "OPEN" && state.floats ? state.floats[sig.id] : null;
   return f && f.price ? f.price : null;
 }
-// 訊號詳情「現價」欄：價格、相對進場（損益方向）、抓價時間（台灣時間）
+// 訊號詳情「現價」欄：價格、浮動損益 %（已扣成本）、抓價時間（台灣時間）
 function nowCell(sig) {
   const f = state.floats && state.floats[sig.id];
   if (!f || !f.price) return '<span class="mut">更新中…</span>';
-  const d = pctFrom(sig, f.price);
-  return `<span class="${pxCls(sig, f.price)}">${px(f.price, sig.market)}</span> <span class="${d.startsWith("-") ? "neg" : d.startsWith("+") ? "pos" : ""}">（${d}）</span>${f.price_ts ? ` <span class="sm mut">${tw(f.price_ts).slice(-5)}</span>` : ""}`;
+  // 百分比＝浮動損益（已扣手續費、滑價、資金費，含 TP1 已實現），和模擬持倉表同一個數字（使用者 2026-12-18）
+  const d = f.float_r === null || f.float_r === undefined ? "" : ` <span class="${cls(f.float_r)}">（${fpct(f.float_r)}・已扣成本）</span>`;
+  return `<span class="${pxCls(sig, f.price)}">${px(f.price, sig.market)}</span>${d}${f.price_ts ? ` <span class="sm mut">${tw(f.price_ts).slice(-5)}</span>` : ""}`;
 }
 function miniChart(sig) {
   const cs = sig.candles;
