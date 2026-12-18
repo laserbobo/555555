@@ -489,7 +489,6 @@ async function openSignal(id) {
       ${s.funding ? `<div>資金費率（目前）</div><div>${esc(s.funding)}</div>` : ""}
       <div>SL 止損</div><div class="neg">${px(s.stop, s.market)}（${pctFrom(s, s.stop)}）</div>
       ${targets(s).map(([k, v]) => `<div>${k}</div><div class="pos">${px(v, s.market)}（${pctFrom(s, v)}，報酬風險比 ${rr(Math.abs(v - s.entry) / Math.abs(s.entry - s.stop))}）</div>`).join("")}
-      ${s.params && s.params.wb && s.params.wb.score !== null && s.params.wb.score !== undefined ? `<div>評分（試算）</div><div>${s.params.wb.score} 分 <span class="sm mut">方向 ${s.params.wb.direction_score}・品質 ${s.params.wb.quality}${(s.params.wb.caps || []).length ? "・被壓：" + esc(s.params.wb.caps.join("、")) : ""}</span></div>` : ""}
       ${s.params && s.params.mtf ? `<div>多周期共振</div><div>${mtfTag(s.params.mtf, s.direction)} <span class="sm mut">${esc(mtfText(s.params.mtf))}${mtfNote(s.params.mtf, s.direction) ? "。" + esc(s.params.mtf.tag + "：" + mtfNote(s.params.mtf, s.direction).why) : ""}（訊號收盤時；只顯示，不影響判斷）</span></div>` : ""}
       ${s.params && s.params.cvd ? `<div>資金流</div><div>${cvdTag(s.params.cvd)} <span class="sm mut">${esc(s.params.cvd.text)}（訊號收盤前 24 小時合約主動買賣；只顯示，不影響判斷）</span></div>` : ""}
       ${s.params && s.params.grade ? `<div>分級</div><div>${gradeTag(s.params.grade, { entry: s.entry, stop: s.stop, checks_n: (s.params.checks || []).length })} ${esc(s.params.trend || "")}；${esc(s.params.location || "")}</div>` : ""}
