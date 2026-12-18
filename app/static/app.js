@@ -49,8 +49,7 @@ function resultTag(s) {
   if (s.exit_reason === "STOP") return '<span class="tag sl">止損</span>';
   if (s.exit_reason === "TIMEOUT") return '<span class="tag to">到期</span>';
   if (s.exit_reason === "RULE" && !s.tp1_hit) return `<span class="tag ${s.net_r > 0 ? "tp1" : "be"}">規則出場</span>`;
-  if (s.best_tp >= 3) return '<span class="tag tp3">TP3</span>';
-  if (s.best_tp >= 2) return '<span class="tag tp2">TP2</span>';
+  if (s.best_tp >= 2) return '<span class="tag tp2">TP2</span>';  // 第二目標（MACD 類存在 tp3）一律叫 TP2
   if (s.exit_reason === "BE") return '<span class="tag tp1">TP1・保本</span>';
   if (s.tp1_hit) return '<span class="tag tp1">TP1</span>';
   return '<span class="tag be">' + esc(s.exit_reason || "—") + "</span>";
@@ -114,11 +113,9 @@ function renderSummary(data) {
     card("訊號數", s.closed, `贏 ${s.wins}・輸 ${s.losses}・進行中 ${s.open}`),
     card("勝率（碰到 TP1）", pct(s.tp1_rate), "曾經碰到第一目標的比例"),
     card("勝率（最終出場）", pct(s.win_rate), "扣成本後最終仍賺錢的比例"),
-    card("TP2／TP3", `${s.tp2} / ${s.tp3}`, "碰到第二、第三目標的筆數"),
     card("平均每筆", uR(s.avg_r), `未扣成本 ${money(s.avg_gross_r)}`, cls(s.avg_r)),
     card("合計損益", uR(s.total_r), `每筆倉位 ${posU()} U・已扣成本`, cls(s.total_r)),
     card("最大回撤", uR(s.max_drawdown_r), "從高點最多回落", s.max_drawdown_r < 0 ? "neg" : "mut"),
-    card("同 K 線先後不明", s.ambiguous, "同一根同時碰到止損與目標、1 小時 K 線也分不出先後，算止損"),
   ].join("");
   const w = $("#sample-warn");
   w.hidden = !s.small_sample;
