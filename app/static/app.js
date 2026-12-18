@@ -248,6 +248,9 @@ function sizeText(x) {
 }
 // 使用者 2026-12-10：括號內 % 一律用「盈虧方向」，不是價格漲跌。目標（TP）顯示 +、止損顯示 −，做多做空一致。
 // 只改顯示，價位本身與計算不變。x 需有 entry、direction。
+// 現價顏色：依這筆單的損益方向（做多漲＝賺、做空跌＝賺），賺綠、虧紅
+function pxSide(x, p) { if (!p || !x.entry) return 0; const v = (p - x.entry) * (x.direction === "SHORT" ? -1 : 1); return v > 0 ? 1 : v < 0 ? -1 : 0; }
+function pxCls(x, p) { const d = pxSide(x, p); return "pxnow " + (d > 0 ? "pos" : d < 0 ? "neg" : ""); }
 function pctFrom(x, p) {
   const v = (p / x.entry - 1) * 100 * (x.direction === "SHORT" ? -1 : 1);
   return (v > 0 ? "+" : v < 0 ? "-" : "") + Math.abs(v).toFixed(Math.abs(v) < 10 ? 2 : 1) + "%";
@@ -315,7 +318,7 @@ function renderOpen(rows) {
   $("#open").innerHTML = "<thead><tr><th>開單</th><th>標的／策略</th><th>計畫（進場・止損・目標）</th><th>現價</th><th>浮動損益（U／%）</th></tr></thead><tbody>" +
     (list.length ? list.map((x) => `<tr data-id="${x.id}"><td>${tw(x.detected_at)}</td>
       <td><span class="${x.direction === "LONG" ? "pos" : "neg"}">${x.direction === "LONG" ? "多" : "空"}</span> ${esc(x.market_name)}<div class="sm">${esc(x.strategy_name)} ${gradeTag(x.grade, x)}${x.trial ? ' <span class="tag to">試驗組</span>' : ""}${x.mtf ? " " + mtfTag(x.mtf, x.direction) : ""}${x.cvd ? " " + cvdTag(x.cvd) : ""}${x.realized !== null && x.realized !== undefined ? ` <span class="tag tp1">TP1 已出 ${x.tp1_frac ? Math.round(x.tp1_frac * 100) + "%" : "一半"}</span>` : ""}</div></td>
-      <td class="sm">${planText(x)}</td><td>${num(x.price)}${x.price_ts ? `<div class="sm">${tw(x.price_ts).slice(-5)}</div>` : ""}</td><td>${floatCell(x)}</td></tr>`).join("")
+      <td class="sm">${planText(x)}</td><td><span class="${pxCls(x, x.price)}">${num(x.price)}</span>${x.price_ts ? `<div class="sm">${tw(x.price_ts).slice(-5)}</div>` : ""}</td><td>${floatCell(x)}</td></tr>`).join("")
       : '<tr><td colspan="5" class="mut">目前沒有持倉中的模擬單（符合模擬單規則的即時訊號才會自動開單）</td></tr>') + "</tbody>";
   $("#open").querySelectorAll("tr[data-id]").forEach((tr) => { tr.style.cursor = "pointer"; tr.onclick = () => openSignal(tr.dataset.id); });
 }
@@ -446,7 +449,7 @@ function nowCell(sig) {
   const f = state.floats && state.floats[sig.id];
   if (!f || !f.price) return '<span class="mut">更新中…</span>';
   const d = pctFrom(sig, f.price);
-  return `${px(f.price, sig.market)} <span class="${d.startsWith("-") ? "neg" : d.startsWith("+") ? "pos" : ""}">（${d}）</span>${f.price_ts ? ` <span class="sm mut">${tw(f.price_ts).slice(-5)}</span>` : ""}`;
+  return `<span class="${pxCls(sig, f.price)}">${px(f.price, sig.market)}</span> <span class="${d.startsWith("-") ? "neg" : d.startsWith("+") ? "pos" : ""}">（${d}）</span>${f.price_ts ? ` <span class="sm mut">${tw(f.price_ts).slice(-5)}</span>` : ""}`;
 }
 function miniChart(sig) {
   const cs = sig.candles;
@@ -465,7 +468,8 @@ function miniChart(sig) {
   }).join("");
   const line = (v, col, label) => v ? `<line x1="0" x2="${W}" y1="${Y(v)}" y2="${Y(v)}" stroke="${col}" stroke-dasharray="4 3"/><text x="4" y="${Y(v) - 3}" fill="${col}" font-size="11">${label} ${num(v)}</text>` : "";
   out += line(sig.entry, "#e6edf3", "進場") + line(sig.stop, "#ff6b6b", "止損") + line(sig.tp1, "#7fe0b4", "TP1") + line(sig.tp2, "#2ecc8f", "TP2") + line(sig.tp3, "#2ecc8f", "TP3");
-  if (now) out += `<line x1="0" x2="${W}" y1="${Y(now)}" y2="${Y(now)}" stroke="#f5b942" stroke-width="1.5"/><text x="${W - 4}" y="${Y(now) - 3}" fill="#f5b942" font-size="11" text-anchor="end">現價 ${num(now)}</text>`;
+  if (now) { const nc = pxSide(sig, now) > 0 ? "#2ecc8f" : pxSide(sig, now) < 0 ? "#ff6b6b" : "#f5b942";
+    out += `<line x1="0" x2="${W}" y1="${Y(now)}" y2="${Y(now)}" stroke="${nc}" stroke-width="2"/><text x="${W - 4}" y="${Y(now) - 3}" fill="${nc}" font-size="13" font-weight="700" text-anchor="end">現價 ${num(now)}</text>`; }
   return `<svg class="mini" id="mini-sig" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${out}</svg>`;
 }
 
@@ -498,8 +502,7 @@ async function openSignal(id) {
     </div>
     <p>${verdictTag(s.strategy)} <span class="hint">回測驗證結果（4 小時、全部市場合計）</span></p>
     ${s.params && s.params.checks ? `<p class="hint">${s.params.paper ? "符合模擬單規則：已開模擬單，結果算進損益。" : esc(s.params.paper_reason || "觀察") + "：只追蹤結果，不算進損益。"}</p>` : ""}
-    <p class="hint">進場、止損、目標在發布時就鎖定，之後不會修改。成本假設：手續費 ${(s.costs.fee_rate * 100).toFixed(3)}%、滑價 ${(s.costs.slippage_rate * 100).toFixed(3)}%（單邊），資金費率每 8 小時 ${(s.costs.funding_rate_8h * 100).toFixed(3)}%。</p>
-    <p class="warn">${esc(state.overview.disclaimer)}</p>`;
+    <p class="hint">進場、止損、目標在發布時就鎖定，之後不會修改。成本假設：手續費 ${(s.costs.fee_rate * 100).toFixed(3)}%、滑價 ${(s.costs.slippage_rate * 100).toFixed(3)}%（單邊），資金費率每 8 小時 ${(s.costs.funding_rate_8h * 100).toFixed(3)}%。</p>`;
   $("#modal").hidden = false;
   $("#sig-chart").onclick = () => openChart(s.market, s.id);
 }
@@ -1046,7 +1049,7 @@ function renderStatic() {
       <li>損益已扣手續費 ${(ov.costs.fee_rate * 100).toFixed(3)}%、滑價 ${(ov.costs.slippage_rate * 100).toFixed(3)}%（進出各一次）與資金費率每 8 小時 ${(ov.costs.funding_rate_8h * 100).toFixed(3)}%。</li>
       <li>「即時」只計入上線後 K 線收盤 15 分鐘內偵測到的訊號；「歷史回測」僅供參考。</li>
     </ul>`;
-  $("#foot").innerHTML = `${esc(ov.disclaimer)}<br>版本 ${esc(ov.version)}・資料來自交易所公開 API${ov.demo ? "（目前為示範資料）" : ""}`;
+  $("#foot").innerHTML = `版本 ${esc(ov.version)}・資料來自交易所公開 API${ov.demo ? "（目前為示範資料）" : ""}`;
 }
 
 async function refresh() {
