@@ -385,11 +385,14 @@ function renderByStrategy(by) {
 function renderTrial(tr, rp) {
   const rows = Object.values(tr);
   const rr = rp ? Object.values(rp.by_strategy || {}) : [];
-  const radar = !rp ? "" : `<h3 class="h3">雷達小幣模擬單 <small class="mut">（策略通過、止損 ≤ 10% 的雷達小幣也開；損益另計，不算進上面的績效）</small></h3>
-    <div class="panel"><table class="tbl"><thead><tr><th>策略</th><th>模擬單</th><th>勝率</th><th>合計損益</th></tr></thead><tbody>` +
-    (rr.length ? rr.map((t) => { const s = t.summary; return `<tr><td>${esc(t.name)}</td><td>${s.closed} 筆${s.open ? `（進行中 ${s.open}）` : ""}</td><td>${pct(s.win_rate)}</td><td class="${cls(s.total_r)}">${s.closed ? uR(s.total_r) : "—"}</td></tr>`; }).join("")
-      : '<tr><td colspan="4" class="mut">還沒有雷達小幣模擬單</td></tr>') + "</tbody></table></div>";
-  $("#trial").innerHTML = radar + (!rows.length ? "" : `<h3 class="h3">試驗組・樣本不足 <small class="mut">（你指定照開模擬單；損益另計，不算進上面的績效，也不跳通知）</small></h3>
+  // v0.4.95：雷達小幣是另一批單，移到主績效（卡片、曲線）下面自成一區，附合計列，筆數拆成「已結束／進行中」兩欄，避免看起來跟上面卡片是同一組
+  const rs = rp ? rp.summary || {} : null;
+  const rrow = (name, s, b) => `<tr${b ? ' class="b"' : ""}><td>${b ? "<b>" + esc(name) + "</b>" : esc(name)}</td><td>${s.closed} 筆</td><td>${s.open || 0} 筆</td><td>${pct(s.win_rate)}</td><td class="${cls(s.total_r)}">${s.closed ? uR(s.total_r) : "—"}</td></tr>`;
+  $("#radar-paper").innerHTML = !rp ? "" : `<h3 class="h3">雷達小幣模擬單（另計） <small class="mut">（策略通過、止損 ≤ 10% 的雷達小幣也開；這是另一批單，不算進上面的卡片與曲線。勝率、損益只算已結束的單）</small></h3>
+    <div class="panel"><table class="tbl"><thead><tr><th>策略</th><th>已結束</th><th>進行中</th><th>勝率</th><th>合計損益</th></tr></thead><tbody>` +
+    (rr.length ? rr.map((t) => rrow(t.name, t.summary)).join("") + (rr.length > 1 ? rrow("雷達合計", rs, true) : "")
+      : '<tr><td colspan="5" class="mut">還沒有雷達小幣模擬單</td></tr>') + "</tbody></table></div>";
+  $("#trial").innerHTML = (!rows.length ? "" : `<h3 class="h3">試驗組・樣本不足 <small class="mut">（你指定照開模擬單；損益另計，不算進上面的績效，也不跳通知）</small></h3>
     <div class="panel"><table class="tbl"><thead><tr><th>策略</th><th>模擬單</th><th>勝率</th><th>合計損益</th><th>回測樣本</th></tr></thead><tbody>` +
     rows.map((t) => { const s = t.summary; return `<tr><td>${esc(t.name)}<div class="sm">驗證：${esc(t.verdict)}</div></td><td>${s.closed} 筆${s.open ? `（進行中 ${s.open}）` : ""}</td><td>${pct(s.win_rate)}</td>
       <td class="${cls(s.total_r)}">${s.closed ? uR(s.total_r) : "—"}</td><td>${t.backtest_n ?? "—"}／${t.need} 筆${t.backtest_n !== null && t.backtest_n !== undefined ? `（還差 ${Math.max(0, t.need - t.backtest_n)} 筆）` : ""}</td></tr>`; }).join("") + "</tbody></table></div>");
