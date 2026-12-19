@@ -58,3 +58,10 @@ sudo docker compose exec app python -m app.trader --on
 ## 正式盤（之後，等測試網跑順再說）
 - 在幣安正式帳號建立新金鑰：只開「合約交易」、不開提幣、**綁 IP 168.110.2.184**。
 - `.env` 改 `TRADE_ENV=live`、`TRADE_LIVE_CONFIRM=I_UNDERSTAND`，並換成正式盤金鑰。
+
+## 演練（只限測試網）
+不用等訊號，直接用假訊號跑一次完整流程（進場 → 掛止損／TP1／TP3 → 假裝 TP1 成交 → 止損移保本 → 平倉）：
+```
+sudo docker compose exec app python -m app.trader --test-order BTC LONG
+```
+可換幣或方向，例如 `--test-order ETH SHORT`。演練單在網頁標「測試 BTC」，不算模擬單績效、不算當日虧損。

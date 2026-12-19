@@ -221,7 +221,8 @@ class Trader:
     def today_pnl(self) -> float:
         day = tpe_day(self.now_fn())
         return sum((r["pnl_u"] or 0) for r in self.store._all(
-            "SELECT pnl_u, closed_at FROM live_trades WHERE status='CLOSED' AND closed_at IS NOT NULL")
+            "SELECT pnl_u, closed_at FROM live_trades WHERE status='CLOSED' AND closed_at IS NOT NULL"
+            " AND signal_id > 0")
             if tpe_day(r["closed_at"]) == day)
 
     def summary(self) -> dict:
@@ -516,18 +517,66 @@ class Trader:
         self._say(f"{'🟢' if net >= 0 else '🔴'} 實單出場｜{row['market']} {'做多' if row['direction'] == 'LONG' else '做空'}："
                   f"{net:+,.2f} U（含手續費 {fee:,.2f} U）｜{reason}")
 
+    async def _close_row(self, row: dict, note: str) -> None:
+        info = await self._symbol_info(row["symbol"])
+        await self._cancel_all(row["symbol"])
+        amt = await self._position_amt(row["symbol"])
+        await self._market_close(row["symbol"], amt, info["step"])
+        await self._finish(row, self.store.signal(row["signal_id"]) or {}, info, note=note)
+
     async def close_all(self) -> int:
         """手動全部平倉（網頁按鈕或指令）。"""
         n = 0
         async with self._lock:
             for row in self._open_rows():
-                info = await self._symbol_info(row["symbol"])
-                await self._cancel_all(row["symbol"])
-                amt = await self._position_amt(row["symbol"])
-                await self._market_close(row["symbol"], amt, info["step"])
-                await self._finish(row, self.store.signal(row["signal_id"]) or {}, info, note="手動全部平倉")
+                await self._close_row(row, "手動全部平倉")
                 n += 1
         return n
+
+    async def test_run(self, market: str = "BTC", direction: str = "LONG", say=print) -> bool:
+        """測試網演練（使用者 2026-12-19「假裝開幾單測試」）：用假訊號走完整流程
+        進場 → 止損／TP1／TP3 → 模擬 TP1 成交（手動減倉）→ 對帳把止損移保本 → 平倉。
+        不經過訊號表，不算進模擬單績效；只在測試網能跑，不看開關與四個下單條件。"""
+        if self.env != "testnet":
+            say("只能在測試網演練（TRADE_ENV=testnet）。")
+            return False
+        if self.http is None:
+            say("沒有設定 API 金鑰（BINANCE_API_KEY／BINANCE_API_SECRET）。")
+            return False
+        symbol = f"{market.upper()}USDT"
+        d = direction.upper()
+        sgn = 1 if d == "LONG" else -1
+        mark = float((await self.http("GET", "/fapi/v1/premiumIndex", {"symbol": symbol}, signed=False))["markPrice"])
+        sid = -(int(self.now_fn() * 1000) % 2_000_000_000) - 1   # 負數 id：不會撞到真訊號
+        sig = {"id": sid, "market": f"測試 {market.upper()}", "direction": d, "mode": "live",
+               "entry": mark, "stop": mark * (1 - sgn * 0.02), "tp1": mark * (1 + sgn * 0.01), "tp2": None,
+               "tp3": mark * (1 + sgn * 0.03), "exit_plan": "half_tp1_be_tp3", "status": "OPEN", "params": {}}
+        say(f"1/4 測試進場：{symbol} {'做多' if d == 'LONG' else '做空'}，現價 {mark:g}"
+            f"（止損 −2%、TP1 +1%、TP3 +3%）")
+        async with self._lock:
+            rid = await self._open(sig, symbol)
+        row = next((r for r in self._open_rows() if r["id"] == rid), None)
+        if row is None:
+            bad = self.store._one("SELECT status, reason FROM live_trades WHERE id=?", (rid,))
+            say(f"❌ 進場失敗：{bad['reason'] if bad else '?'}")
+            return False
+        o = row["orders"]
+        say(f"2/4 已成交 {row['qty']:g} @ {row['entry']:g}；掛單：止損 {'✅' if 'sl' in o else '❌'}、"
+            f"TP1 {'✅' if 'tp1' in o else '❌'}、TP3 {'✅' if 'tp3' in o else '❌'}")
+        info = await self._symbol_info(symbol)
+        await self._cancel(symbol, o.get("tp1"))
+        await self._market_close(symbol, sgn * (row["tp1_qty"] or 0), info["step"])   # 假裝 TP1 成交
+        async with self._lock:
+            await self._reconcile_one(row)
+        row = next((r for r in self._open_rows() if r["id"] == rid), None)
+        ok_be = bool(row and row["be_moved"])
+        say(f"3/4 模擬 TP1 成交後，止損移到保本：{'✅' if ok_be else '❌'}")
+        if row is not None:
+            async with self._lock:
+                await self._close_row(row, "測試單：演練結束平倉")
+        left = await self._position_amt(symbol)
+        say(f"4/4 平倉完成，剩餘部位 {left:g} {'✅' if left == 0 else '❌'}")
+        return ok_be and left == 0
 
 
 def build(settings: Settings, store, client: httpx.AsyncClient, notify: Callable[[str], Any] | None = None) -> Trader:
@@ -544,7 +593,7 @@ def build(settings: Settings, store, client: httpx.AsyncClient, notify: Callable
 
 # ------------------------------------------------------------------ CLI
 def _cli() -> None:
-    """python -m app.trader --check | --on | --off | --close-all"""
+    """python -m app.trader --check | --on | --off | --close-all | --test-order [幣] [LONG|SHORT]"""
     import sys
 
     from app.config import load_settings
@@ -555,13 +604,29 @@ def _cli() -> None:
 
     async def run() -> None:
         async with httpx.AsyncClient(timeout=15) as client:
-            t = build(s, store, client, notify=lambda m: print(m))
+            def notify(m: str) -> None:
+                print(m)
+                if s.alerts_enabled and s.telegram_bot_token and s.telegram_chat_id:
+                    try:
+                        await_tg(m)
+                    except Exception:  # noqa: BLE001
+                        print("（Telegram 送出失敗）")
+
+            def await_tg(m: str) -> None:
+                from app.alerts import _tg
+                _tg(s.telegram_bot_token, "sendMessage", chat_id=s.telegram_chat_id, text=m)
+            t = build(s, store, client, notify=notify)
             if arg == "--on":
                 t.set_switch(True)
                 print("自動下單開關：開。", "目前狀態：" + (t.blocked_reason() or f"可以下單（{t.env}）"))
             elif arg == "--off":
                 t.set_switch(False)
                 print("自動下單開關：關（不再開新單；已有部位的止損／止盈照常）")
+            elif arg == "--test-order":
+                mk = sys.argv[2] if len(sys.argv) > 2 else "BTC"
+                dr = sys.argv[3] if len(sys.argv) > 3 else "LONG"
+                ok = await t.test_run(mk, dr)
+                print("✅ 測試網演練全部通過" if ok else "❌ 演練沒有全部通過，請把上面的訊息截圖給我（不要截到金鑰）")
             elif arg == "--close-all":
                 print(f"已平倉 {await t.close_all()} 筆")
             else:

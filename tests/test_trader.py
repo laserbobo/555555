@@ -240,3 +240,21 @@ def test_dual_mode_rejected():
 def test_secret_not_in_repr():
     s = S(binance_api_secret="SUPERSECRET", binance_api_key="KEYVALUE")
     assert "SUPERSECRET" not in repr(s) and "KEYVALUE" not in repr(s)
+
+
+def test_testnet_drill_full_path():
+    ex = FakeEx(mark=100.0)
+    t, store, msgs = mk(ex)
+    t.set_switch(False)                       # 演練不看開關
+    out = []
+    assert run(t.test_run("BTC", "LONG", say=out.append)) is True
+    assert ex.pos == 0
+    row = t.rows()[0]
+    assert row["status"] == "CLOSED" and row["market"] == "測試 BTC" and row["signal_id"] < 0 and row["be_moved"] == 1
+    assert store.signals() == []
+
+
+def test_drill_refuses_live():
+    t, _, _ = mk(FakeEx(), S(trade_env="live", trade_live_confirm="I_UNDERSTAND"))
+    out = []
+    assert run(t.test_run(say=out.append)) is False and "測試網" in out[0]
