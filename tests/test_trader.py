@@ -14,6 +14,8 @@ class FakeEx:
         self.mark, self.dual, self.algo_404, self.sl_fail, self.be_fail = mark, dual, algo_404, sl_fail, be_fail
         self.calls = []
         self.pos = 0.0
+        self.ext = 0.0          # 手動部位（同一個幣）
+        self.manual_orders = []
         self.algos = {}
         self.next_id = 1
         self.trades = []
@@ -29,7 +31,14 @@ class FakeEx:
         if path == "/fapi/v1/positionSide/dual":
             return {"dualSidePosition": self.dual}
         if path == "/fapi/v3/positionRisk":
-            return [{"symbol": p["symbol"], "positionAmt": str(self.pos)}]
+            if self.dual:
+                return [{"symbol": p["symbol"], "positionSide": "LONG", "positionAmt": str(max(self.pos, 0))},
+                        {"symbol": p["symbol"], "positionSide": "SHORT", "positionAmt": str(min(self.pos, 0) + self.ext)}]
+            return [{"symbol": p["symbol"], "positionSide": "BOTH", "positionAmt": str(self.pos + self.ext)}]
+        if path == "/fapi/v1/openOrders":
+            return list(self.manual_orders)
+        if path == "/fapi/v1/openAlgoOrders":
+            return {"total": 0, "orders": []}
         if path == "/fapi/v1/marginType":
             raise BinanceError("No need to change margin type.", code=-4046, status=400)
         if path == "/fapi/v1/leverage":
@@ -41,9 +50,13 @@ class FakeEx:
                 self.next_id += 1
                 return {"orderId": self.next_id}
             q = float(p["quantity"])
+            if self.dual:
+                assert "reduceOnly" not in p and p["positionSide"] in ("LONG", "SHORT")
             self.pos += q if p["side"] == "BUY" else -q
             return {"orderId": 1, "executedQty": p["quantity"], "avgPrice": str(self.mark)}
         if path == "/fapi/v1/algoOrder" and method == "POST":
+            if self.dual:
+                assert "reduceOnly" not in p and p.get("positionSide") in ("LONG", "SHORT")
             if self.algo_404:
                 raise BinanceError("not found", status=404)
             if self.be_fail and p["type"] == "STOP_MARKET" and p["triggerPrice"] == "100.0":
@@ -231,12 +244,38 @@ def test_reconcile_follows_paper_rule_exit():
     assert ex.pos == 0 and t.rows()[0]["status"] == "CLOSED"
 
 
-def test_dual_mode_rejected():
+def test_hedge_mode_supported():
     ex = FakeEx(dual=True)
+    t, store, _ = mk(ex)
+    run(t.execute(sig(), M()))
+    r = t.rows()[0]
+    assert r["status"] == "OPEN" and r["orders"]["ps"] == "LONG" and ex.pos == pytest.approx(100)
+    assert run(t.close_all()) == 1 and ex.pos == 0
+
+
+def test_skip_when_manual_position_exists():
+    ex = FakeEx()
+    ex.ext = -5.0                      # 手動空單
     t, _, _ = mk(ex)
     run(t.execute(sig(), M()))
     r = t.rows()[0]
-    assert r["status"] == "ERROR" and "單向" in r["reason"] and ex.pos == 0
+    assert r["status"] == "SKIPPED" and "手動" in r["reason"] and ex.pos == 0
+    ex2 = FakeEx()
+    ex2.manual_orders = [{"orderId": 9}]
+    t2, _, _ = mk(ex2)
+    run(t2.execute(sig(), M()))
+    assert t2.rows()[0]["status"] == "SKIPPED" and "掛單" in t2.rows()[0]["reason"]
+
+
+def test_close_all_only_touches_bot_qty_and_orders():
+    ex = FakeEx()
+    t, _, _ = mk(ex)
+    run(t.execute(sig(), M()))
+    ex.ext = 7.0                       # 之後使用者在同一個幣手動加了 7 顆
+    ex.manual_orders = [{"orderId": 9}]
+    run(t.close_all())
+    assert ex.pos == 0 and ex.ext == 7.0
+    assert not any(path in ("/fapi/v1/algoOpenOrders", "/fapi/v1/allOpenOrders") for _, path, _ in ex.calls)
 
 
 def test_secret_not_in_repr():

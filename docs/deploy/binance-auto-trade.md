@@ -45,7 +45,7 @@ TRADE_ADMIN_TOKEN=自己取一串長一點的英數字
 sudo docker compose --profile https up -d --build
 sudo docker compose exec app python -m app.trader --check
 ```
-應看到：環境 testnet、金鑰已設定、USDT 可用餘額、持倉模式 單向 ✅。若是「雙向」，到測試網合約設定改成單向持倉。
+應看到：環境 testnet、金鑰已設定、USDT 餘額、持倉模式（單向或雙向都可以），以及機器人不會碰的手動部位。
 
 ## 步驟 4：打開開關
 網頁「自動下單」區塊輸入管理密碼按「開啟」，或在主機：
@@ -65,3 +65,7 @@ sudo docker compose exec app python -m app.trader --on
 sudo docker compose exec app python -m app.trader --test-order BTC LONG
 ```
 可換幣或方向，例如 `--test-order ETH SHORT`。演練單在網頁標「測試 BTC」，不算模擬單績效、不算當日虧損。
+
+## 手動單
+機器人只管自己開的單：某個幣上已經有你的手動部位或掛單，就不會在那個幣下單；「全部平倉」只平機器人的單，不碰手動單。
+機器人持有某個幣時，請不要在同一個幣手動加倉（止損是「整個部位平倉」，會連你的手動部分一起平）。

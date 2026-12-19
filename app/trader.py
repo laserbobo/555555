@@ -297,19 +297,43 @@ class Trader:
             raise BinanceError(f"{symbol} 在{'測試網' if self.env == 'testnet' else '交易所'}沒有這個合約")
         return self._info[symbol]
 
-    async def _position_amt(self, symbol: str) -> float:
+    async def _position_amt(self, symbol: str, ps: str | None = None) -> float:
+        """部位數量（多正空負）。ps＝雙向持倉的 LONG／SHORT 只看那一邊；None 或 BOTH 看全部。"""
         d = await self.http("GET", "/fapi/v3/positionRisk", {"symbol": symbol})
-        return sum(float(x.get("positionAmt") or 0) for x in (d or []) if x.get("symbol") == symbol)
+        return sum(float(x.get("positionAmt") or 0) for x in (d or []) if x.get("symbol") == symbol
+                   and (ps in (None, "BOTH") or x.get("positionSide") == ps))
+
+    async def _external(self, symbol: str) -> str | None:
+        """交易所上這個幣已有部位或掛單（不是機器人開的，例如手動單）→ 回傳原因；乾淨回傳 None。
+        機器人絕不和手動單合併、反手或動到它的掛單（使用者 2026-12-19：手動跟了 HYPE、ZEC 空單）。"""
+        d = await self.http("GET", "/fapi/v3/positionRisk", {"symbol": symbol})
+        if any(float(x.get("positionAmt") or 0) != 0 for x in (d or []) if x.get("symbol") == symbol):
+            return "交易所上這個幣已有部位（手動單或其他），機器人不碰"
+        n = len(await self.http("GET", "/fapi/v1/openOrders", {"symbol": symbol}) or [])
+        try:
+            a = await self.http("GET", "/fapi/v1/openAlgoOrders", {"symbol": symbol})
+            n += len(a.get("orders", a) if isinstance(a, dict) else a or [])
+        except BinanceError as e:
+            if e.status != 404:
+                raise
+        if n:
+            return f"交易所上這個幣已有 {n} 張掛單（手動單或其他），機器人不碰"
+        return None
 
     # ---------------------------------------------------------- orders
-    async def _cond(self, symbol: str, side: str, typ: str, trigger: str, qty: str | None) -> dict:
-        """條件單（止損／止盈）。幣安 2025-12 起改走 Algo Order API；找不到該 API（404）才退回舊的下單端點。"""
+    async def _cond(self, symbol: str, side: str, typ: str, trigger: str, qty: str | None, ps: str = "BOTH") -> dict:
+        """條件單（止損／止盈）。幣安 2025-12 起改走 Algo Order API；找不到該 API（404）才退回舊的下單端點。
+        ps：單向持倉 BOTH；雙向持倉傳 LONG／SHORT（雙向不能帶 reduceOnly）。"""
         p = {"algoType": "CONDITIONAL", "symbol": symbol, "side": side, "type": typ, "triggerPrice": trigger,
              "workingType": "CONTRACT_PRICE", "priceProtect": "true"}
+        if ps != "BOTH":
+            p["positionSide"] = ps
         if qty is None:
             p["closePosition"] = "true"
         else:
-            p.update({"quantity": qty, "reduceOnly": "true"})
+            p["quantity"] = qty
+            if ps == "BOTH":
+                p["reduceOnly"] = "true"
         try:
             r = await self.http("POST", "/fapi/v1/algoOrder", p)
             return {"kind": "algo", "id": r.get("algoId")}
@@ -332,19 +356,23 @@ class Trader:
         except BinanceError as e:
             log.info("cancel %s %s: %s", symbol, o, e)   # 已成交或已撤銷
 
-    async def _cancel_all(self, symbol: str) -> None:
-        for path in ("/fapi/v1/algoOpenOrders", "/fapi/v1/allOpenOrders"):
-            try:
-                await self.http("DELETE", path, {"symbol": symbol})
-            except BinanceError as e:
-                log.info("cancel all %s %s: %s", path, symbol, e)
+    async def _cancel_own(self, symbol: str, orders: dict) -> None:
+        """只撤機器人自己掛的單（止損、TP1、TP3），不動同一個幣的其他掛單。"""
+        for k in ("sl", "tp1", "tp3"):
+            await self._cancel(symbol, orders.get(k))
 
-    async def _market_close(self, symbol: str, amt: float, step: str) -> None:
-        if amt == 0:
+    async def _market_close(self, symbol: str, amt: float, step: str, ps: str = "BOTH",
+                            cap: float | None = None) -> None:
+        """市價平掉 amt（多正空負）；cap＝最多平多少（機器人自己的數量），不會多平到別人的部位。"""
+        q = abs(amt) if cap is None else min(abs(amt), abs(cap))
+        if q <= 0:
             return
-        await self.http("POST", "/fapi/v1/order", {"symbol": symbol, "side": "SELL" if amt > 0 else "BUY",
-                                                   "type": "MARKET", "quantity": fmt_qty(abs(amt), step),
-                                                   "reduceOnly": "true"})
+        p = {"symbol": symbol, "side": "SELL" if amt > 0 else "BUY", "type": "MARKET", "quantity": fmt_qty(q, step)}
+        if ps == "BOTH":
+            p["reduceOnly"] = "true"
+        else:
+            p["positionSide"] = ps
+        await self.http("POST", "/fapi/v1/order", p)
 
     # ---------------------------------------------------------- entry
     def __call__(self, sig: dict | None, ctx: dict) -> None:
@@ -398,12 +426,15 @@ class Trader:
         step = "0.001"
         try:
             dual = await self.http("GET", "/fapi/v1/positionSide/dual", {})
-            if (dual or {}).get("dualSidePosition"):
-                raise BinanceError("帳戶是雙向持倉模式，請改成單向持倉")
+            ps = d if (dual or {}).get("dualSidePosition") else "BOTH"   # 單向、雙向持倉都支援
+            orders["ps"] = ps
             info = await self._symbol_info(symbol)
             step, tick = info["step"], info["tick"]
-            if abs(await self._position_amt(symbol)) > 0:
-                raise BinanceError("交易所上這個幣已經有部位（可能是手動單），不下單")
+            ext = await self._external(symbol)
+            if ext:
+                self._update(rid, status="SKIPPED", reason=ext, orders=orders)
+                self._say(f"⏭ 實單跳過｜{sig['market']} {'做多' if d == 'LONG' else '做空'}：{ext}")
+                return rid
             try:
                 await self.http("POST", "/fapi/v1/marginType", {"symbol": symbol, "marginType": "ISOLATED"})
             except BinanceError as e:
@@ -421,7 +452,8 @@ class Trader:
                 self._update(rid, status="SKIPPED", reason="現價已越過止損或 TP1，不追單")
                 return rid
             r = await self.http("POST", "/fapi/v1/order", {"symbol": symbol, "side": side, "type": "MARKET",
-                                                           "quantity": fmt_qty(qty, step), "newOrderRespType": "RESULT"})
+                                                           "quantity": fmt_qty(qty, step), "newOrderRespType": "RESULT",
+                                                           **({} if ps == "BOTH" else {"positionSide": ps})})
             filled = float(r.get("executedQty") or 0)
             avg = float(r.get("avgPrice") or 0) or mark
             orders["entry"] = {"kind": "std", "id": r.get("orderId")}
@@ -430,10 +462,10 @@ class Trader:
             self._update(rid, status="OPEN", reason="已進場", qty=filled, entry=avg, opened_at=int(self.now_fn()),
                          orders=orders)
             try:
-                orders["sl"] = await self._cond(symbol, exit_side, "STOP_MARKET", round_tick(sig["stop"], tick), None)
+                orders["sl"] = await self._cond(symbol, exit_side, "STOP_MARKET", round_tick(sig["stop"], tick), None, ps)
             except BinanceError as e:
                 # 止損掛不上 → 立刻平倉，不留裸單
-                await self._market_close(symbol, filled if d == "LONG" else -filled, step)
+                await self._market_close(symbol, filled if d == "LONG" else -filled, step, ps)
                 self._update(rid, status="ERROR", reason=f"止損掛單失敗，已市價平倉：{e}", closed_at=int(self.now_fn()),
                              orders=orders)
                 self._say(f"⚠️ 實單錯誤｜{sig['market']}：止損掛單失敗，已市價平倉（{e}）")
@@ -441,12 +473,12 @@ class Trader:
             frac = tp1_fraction(sig.get("exit_plan"))
             tp1_qty = floor_step(filled * frac, step) if frac < 1 else filled
             if frac >= 1 or tp1_qty >= filled:
-                orders["tp1"] = await self._cond(symbol, exit_side, "TAKE_PROFIT_MARKET", round_tick(sig["tp1"], tick), None)
+                orders["tp1"] = await self._cond(symbol, exit_side, "TAKE_PROFIT_MARKET", round_tick(sig["tp1"], tick), None, ps)
             elif tp1_qty > 0:
                 orders["tp1"] = await self._cond(symbol, exit_side, "TAKE_PROFIT_MARKET", round_tick(sig["tp1"], tick),
-                                                 fmt_qty(tp1_qty, step))
+                                                 fmt_qty(tp1_qty, step), ps)
             if sig.get("exit_plan") == "half_tp1_be_tp3" and sig.get("tp3"):
-                orders["tp3"] = await self._cond(symbol, exit_side, "TAKE_PROFIT_MARKET", round_tick(sig["tp3"], tick), None)
+                orders["tp3"] = await self._cond(symbol, exit_side, "TAKE_PROFIT_MARKET", round_tick(sig["tp3"], tick), None, ps)
             self._update(rid, reason="已進場，止損／止盈已掛", tp1_qty=tp1_qty, orders=orders)
             self._say(f"✅ 實單進場（{'測試網' if self.env == 'testnet' else '正式盤'}）｜{sig['market']} "
                       f"{'做多' if d == 'LONG' else '做空'} {fmt_qty(filled, step)} @ {avg:g}\n"
@@ -479,11 +511,12 @@ class Trader:
 
     async def _reconcile_one(self, row: dict) -> None:
         symbol, orders = row["symbol"], row["orders"]
+        ps = orders.get("ps", "BOTH")
         info = await self._symbol_info(symbol)
-        amt = await self._position_amt(symbol)
+        amt = await self._position_amt(symbol, ps)
         sig = self.store.signal(row["signal_id"]) or {}
         if amt == 0:
-            await self._cancel_all(symbol)
+            await self._cancel_own(symbol, orders)
             await self._finish(row, sig, info)
             return
         if not row["be_moved"] and row["tp1_qty"] and abs(amt) < (row["qty"] or 0) - float(info["step"]) / 2:
@@ -491,13 +524,14 @@ class Trader:
             await self._cancel(symbol, orders.get("sl"))
             exit_side = "SELL" if amt > 0 else "BUY"
             try:
-                orders["sl"] = await self._cond(symbol, exit_side, "STOP_MARKET", round_tick(row["entry"], info["tick"]), None)
+                orders["sl"] = await self._cond(symbol, exit_side, "STOP_MARKET", round_tick(row["entry"], info["tick"]),
+                                                None, ps)
             except BinanceError as e:
                 # 價格已經回到（或越過）保本價，保本止損會「立刻觸發」（-2021）→ 直接市價平倉，等同模擬單的保本出場。
                 # 其他錯誤也一樣平倉：舊止損已撤，不能留沒有止損的部位。
                 orders.pop("sl", None)
-                await self._cancel_all(symbol)
-                await self._market_close(symbol, amt, info["step"])
+                await self._cancel_own(symbol, orders)
+                await self._market_close(symbol, amt, info["step"], ps, cap=row["qty"])
                 why = "TP1 後價格已回到保本價，市價平倉（等同保本出場）" if e.code == -2021 \
                     else f"保本止損掛單失敗，已市價平倉：{e}"
                 self._update(row["id"], be_moved=1, orders=orders)
@@ -508,8 +542,8 @@ class Trader:
             return
         if sig.get("status") == "CLOSED":
             # 模擬單已出場（趨勢反轉、持有到期等）→ 實單跟著平倉
-            await self._cancel_all(symbol)
-            await self._market_close(symbol, amt, info["step"])
+            await self._cancel_own(symbol, orders)
+            await self._market_close(symbol, amt, info["step"], ps, cap=row["qty"])
             await self._finish(row, sig, info, note=f"跟隨模擬單出場（{sig.get('exit_reason')}）")
 
     async def _finish(self, row: dict, sig: dict, info: dict, note: str | None = None) -> None:
@@ -531,9 +565,10 @@ class Trader:
 
     async def _close_row(self, row: dict, note: str) -> None:
         info = await self._symbol_info(row["symbol"])
-        await self._cancel_all(row["symbol"])
-        amt = await self._position_amt(row["symbol"])
-        await self._market_close(row["symbol"], amt, info["step"])
+        ps = row["orders"].get("ps", "BOTH")
+        await self._cancel_own(row["symbol"], row["orders"])
+        amt = await self._position_amt(row["symbol"], ps)
+        await self._market_close(row["symbol"], amt, info["step"], ps, cap=row["qty"])
         await self._finish(row, self.store.signal(row["signal_id"]) or {}, info, note=note)
 
     async def close_all(self) -> int:
@@ -563,6 +598,10 @@ class Trader:
         sig = {"id": sid, "market": f"測試 {market.upper()}", "direction": d, "mode": "live",
                "entry": mark, "stop": mark * (1 - sgn * 0.02), "tp1": mark * (1 + sgn * 0.01), "tp2": None,
                "tp3": mark * (1 + sgn * 0.03), "exit_plan": "half_tp1_be_tp3", "status": "OPEN", "params": {}}
+        ext = await self._external(symbol)
+        if ext:
+            say(f"❌ {symbol}：{ext}。換一個幣演練。")
+            return False
         say(f"1/4 測試進場：{symbol} {'做多' if d == 'LONG' else '做空'}，現價 {mark:g}"
             f"（止損 −2%、TP1 +1%、TP3 +3%）")
         async with self._lock:
@@ -579,7 +618,7 @@ class Trader:
         try:
             info = await self._symbol_info(symbol)
             await self._cancel(symbol, o.get("tp1"))
-            await self._market_close(symbol, sgn * (row["tp1_qty"] or 0), info["step"])   # 假裝 TP1 成交
+            await self._market_close(symbol, sgn * (row["tp1_qty"] or 0), info["step"], o.get("ps", "BOTH"))   # 假裝 TP1 成交
             async with self._lock:
                 await self._reconcile_one(row)
             after = self.store._one("SELECT status, be_moved, reason FROM live_trades WHERE id=?", (rid,))
@@ -599,13 +638,17 @@ class Trader:
                     async with self._lock:
                         await self._close_row(row, "測試單：演練結束平倉")
                 else:
-                    await self._cancel_all(symbol)
-                    amt = await self._position_amt(symbol)
-                    if amt:
-                        await self._market_close(symbol, amt, (await self._symbol_info(symbol))["step"])
+                    cur = next((r for r in self.rows(200) if r["id"] == rid), None)
+                    if cur and cur["status"] != "CLOSED":
+                        ps = cur["orders"].get("ps", "BOTH")
+                        await self._cancel_own(symbol, cur["orders"])
+                        amt = await self._position_amt(symbol, ps)
+                        await self._market_close(symbol, amt, (await self._symbol_info(symbol))["step"], ps,
+                                                 cap=cur["qty"])
             except Exception as e:  # noqa: BLE001
                 say(f"❌ 收尾平倉失敗：{e}（請執行 --close-all）")
-        left = await self._position_amt(symbol)
+        cur = next((r for r in self.rows(200) if r["id"] == rid), None)
+        left = await self._position_amt(symbol, (cur or {}).get("orders", {}).get("ps", "BOTH"))
         say(f"4/4 掛單已撤、部位已平，剩餘部位 {left:g} {'✅' if left == 0 else '❌'}")
         return ok_be and left == 0
 
@@ -682,7 +725,11 @@ def _cli() -> None:
                 usdt = next((x for x in acc.get("assets", []) if x.get("asset") == "USDT"), {})
                 print(f"USDT 錢包餘額：{float(usdt.get('walletBalance') or 0):,.2f}｜可用：{float(acc.get('availableBalance') or usdt.get('availableBalance') or 0):,.2f}")
                 dual = await t.http("GET", "/fapi/v1/positionSide/dual", {})
-                print("持倉模式：" + ("雙向（請改成單向）" if dual.get("dualSidePosition") else "單向 ✅"))
+                print("持倉模式：" + ("雙向（可以用，機器人會用 LONG／SHORT 邊下單）" if dual.get("dualSidePosition") else "單向 ✅"))
+                pos = await t.http("GET", "/fapi/v3/positionRisk", {})
+                mine = {r["symbol"] for r in t._open_rows()}
+                ext = sorted({x["symbol"] for x in pos or [] if float(x.get("positionAmt") or 0) != 0} - mine)
+                print("手動／其他部位（機器人不會碰、也不會在這些幣下單）：" + ("、".join(ext) if ext else "沒有"))
                 f = await t._funding("BTCUSDT")
                 print(f"BTC 資金費率（8h）：{f['rate_8h'] * 100:+.4f}%")
                 print("開關狀態：" + (t.blocked_reason() or "可以下單"))
