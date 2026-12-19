@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [0.4.104] - 2026-12-19
+### Added
+- R019 SNR 撐壓突破策略 `app/snr.py`（Adaptive SNR & S/R Pro 概念重寫）：只供研究回測，未接即時、通知、模擬單、網頁。回測結果見 `docs/knowledge/references/R019-adaptive-snr-sr-pro.md`。
+
 ## [0.4.103] - 2026-12-19
 ### Changed
 - 自動下單預設：同時最多 5 筆（原 3）、當天已實現虧損 1800 U 停開新單（原 1000）。
