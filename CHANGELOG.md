@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [0.4.108] - 2026-12-19
+### Added
+- R020 4H 雙孕線突破策略 `app/inside2.py`（取自 Trader-Archives「華爾街沒有名字」推文概念，自行量化）：只供研究回測，未接即時、通知、模擬單、網頁。結果見 `docs/knowledge/references/R020-trader-archives-double-inside-bar.md`。
+
 ## [0.4.107] - 2026-12-19
 ### Changed
 - 自動下單絕不碰手動單：幣上已有任何部位或掛單（不是機器人開的）就跳過並記原因；平倉、全部平倉、保本、跟隨出場只撤機器人自己的止損／TP 單，只平機器人自己的數量。

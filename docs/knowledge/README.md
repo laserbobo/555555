@@ -29,6 +29,7 @@
 | R017 | 「短線異動榜」多周期共振（截圖概念） | 工具（UI） | 2026-12-16 | 中 | 30m／1h／2h／4h 同向數「共振 N/4」＋主導週期＋持倉變化標籤；JIM 確認只顯示在訊號、不影響判斷，v0.4.87 上線 | [筆記](references/R017-short-term-mover-mtf-resonance.md) |
 | R018 | CoinAnk 趨勢交易教學（ADX 過濾） | 策略（回測） | 2026-12-17 | 低 | ADX<20／<25 不做，逐策略疊在現行規則回測：Vegas、超級趨勢、MACD 都變差，F 無差；不採用（JIM 待確認） | [筆記](references/R018-coinank-trend-adx-filter.md) |
 | R019 | Adaptive SNR & S/R Pro [W.AIgo]（TradingView 指標＋手冊） | 策略（回測） | 2026-12-19 | 中 | 撐壓區突破＋路徑效率濾網做成 4H 策略；主版本每筆 +13.9 U、後半打平；只做多 +49.7 U/筆；JIM 不採用 | [筆記](references/R019-adaptive-snr-sr-pro.md) |
+| R020 | Trader-Archives（推特交易員歸檔）→ 4H 雙孕線突破 | 策略（回測） | 2026-12-19 | 低～中 | 取「華爾街沒有名字」4H 雙孕線做成策略；BTC/ETH/SOL 多空 +36,449 U 但平均 R 只 +0.04，8 幣虧；只做多較好；建議不上線，待 JIM 決定 | [筆記](references/R020-trader-archives-double-inside-bar.md) |
 
 類型：`專案`／`策略`／`工具`／`研究`／`資料源`／`UI 參考`
 價值評級：`高`（建議整合）／`中`（部分吸收）／`低`（僅參考）／`不採用`
