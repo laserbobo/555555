@@ -320,14 +320,23 @@ class TelegramNotifier:
     async def _send(self, signal_id: int, text: str, flow: bool = False, mark: bool = True,
                     html: bool = False) -> None:
         url = f"https://api.telegram.org/bot{self.s.telegram_bot_token}/sendMessage"
-        try:
-            async with httpx.AsyncClient(timeout=15) as c:
-                r = await c.post(url, json={"chat_id": self.s.telegram_chat_id, "text": text,
-                                            "disable_web_page_preview": True,
-                                            **({"parse_mode": "HTML"} if html else {})})
-            ok = r.status_code == 200 and r.json().get("ok") is True
-        except httpx.HTTPError:
-            ok = False
+        ok = False
+        for attempt in range(3):   # 連線失敗或被限速（429）最多再試 2 次（2026-12-19：連發幾則時偶爾失敗）
+            wait = 2.0
+            try:
+                async with httpx.AsyncClient(timeout=15) as c:
+                    r = await c.post(url, json={"chat_id": self.s.telegram_chat_id, "text": text,
+                                                "disable_web_page_preview": True,
+                                                **({"parse_mode": "HTML"} if html else {})})
+                j = r.json() if r.content else {}
+                ok = r.status_code == 200 and j.get("ok") is True
+                if ok or r.status_code not in (429, 500, 502, 503, 504):
+                    break
+                wait = float((j.get("parameters") or {}).get("retry_after") or 2)
+            except (httpx.HTTPError, ValueError):
+                ok = False
+            if attempt < 2:
+                await asyncio.sleep(min(wait, 10))
         if not mark:
             pass
         elif flow:

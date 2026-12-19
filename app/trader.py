@@ -638,14 +638,27 @@ def _cli() -> None:
             def notify(m: str) -> None:
                 print(m)
                 if s.alerts_enabled and s.telegram_bot_token and s.telegram_chat_id:
-                    try:
-                        await_tg(m)
-                    except Exception:  # noqa: BLE001
-                        print("（Telegram 送出失敗）")
+                    err = send_tg(m)
+                    if err:
+                        print(f"（Telegram 送出失敗：{err}）")
 
-            def await_tg(m: str) -> None:
+            def send_tg(m: str) -> str | None:
+                """同步送出；失敗或被限速（429）最多再試 2 次。回傳錯誤說明（不含 token）。"""
                 from app.alerts import _tg
-                _tg(s.telegram_bot_token, "sendMessage", chat_id=s.telegram_chat_id, text=m)
+                err = None
+                for _ in range(3):
+                    try:
+                        r = _tg(s.telegram_bot_token, "sendMessage", chat_id=s.telegram_chat_id, text=m,
+                                disable_web_page_preview=True)
+                        j = r.json() if r.content else {}
+                        if r.status_code == 200 and j.get("ok"):
+                            return None
+                        err = f"HTTP {r.status_code} {j.get('description', '')}"
+                        wait = float((j.get("parameters") or {}).get("retry_after") or 1)
+                    except Exception as e:  # noqa: BLE001
+                        err, wait = type(e).__name__, 2.0
+                    time.sleep(min(wait, 10))
+                return err
             t = build(s, store, client, notify=notify)
             if arg == "--on":
                 t.set_switch(True)
