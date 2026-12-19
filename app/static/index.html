@@ -66,6 +66,21 @@
     <div class="panel"><table class="tbl" id="open"></table></div>
   </section>
 
+  <section class="section main-only" id="trade-sec" hidden>
+    <h2>自動下單 <small>（幣安合約；只跟模擬持倉同一批訊號，另外要：資金費率不反向太多、不是每小時結算、多周期共振 ≥ 3/4、資金流中性或有利）</small></h2>
+    <div class="panel">
+      <div id="trade-head"></div>
+      <div id="trade-ctl" class="trade-ctl" hidden>
+        <input type="password" id="trade-token" placeholder="管理密碼" autocomplete="off">
+        <button class="btn" id="trade-on">開啟</button>
+        <button class="btn off" id="trade-off">關閉</button>
+        <button class="btn off" id="trade-close">全部平倉</button>
+        <span id="trade-msg" class="mut"></span>
+      </div>
+      <table class="tbl" id="trade-rows"></table>
+    </div>
+  </section>
+
   <section class="section main-only">
     <h2>最近訊號 <small>（台灣時間，點擊看詳情；「模擬單」才算進損益，「不開模擬單」只追蹤不算；止損超過 10% 的訊號不通知、不開模擬單）</small></h2>
     <div class="panel"><table class="tbl click" id="recent"></table></div>

@@ -79,6 +79,23 @@ class Settings:
     radar_candidates: int = 30
     radar_max_coins: int = 20
     radar_deep: int = 10
+    # 幣安自動下單（使用者 2026-12-19）：預設關閉、測試網
+    trade_enabled: bool = False
+    trade_env: str = "testnet"          # testnet / live
+    trade_live_confirm: str = ""
+    binance_api_key: str = field(default="", repr=False)
+    binance_api_secret: str = field(default="", repr=False)
+    trade_admin_token: str = field(default="", repr=False)
+    trade_margin_u: float = 2000.0      # 每筆保證金
+    trade_leverage: float = 5.0         # 槓桿（名目 = 保證金 × 槓桿 = 10000 U）
+    trade_max_positions: int = 3
+    trade_daily_loss_u: float = 1000.0  # 台北時間當天已實現虧損達到就停開新單
+    trade_funding_max: float = 0.0005   # 資金費率（8h）反向達 0.05% 就不下單（使用者 2026-12-19 選定）
+    trade_min_mtf: int = 3              # 多周期共振至少 3/4
+
+    @property
+    def has_trade_keys(self) -> bool:
+        return bool(self.binance_api_key and self.binance_api_secret)
 
     @property
     def db_path(self) -> str:
@@ -136,4 +153,16 @@ def load_settings() -> Settings:
         radar_candidates=_env_int("RADAR_CANDIDATES", 30),
         radar_max_coins=_env_int("RADAR_MAX_COINS", 20),
         radar_deep=_env_int("RADAR_DEEP", 10),
+        trade_enabled=_env_bool("TRADE_ENABLED", False),
+        trade_env=os.environ.get("TRADE_ENV", "testnet").strip().lower() or "testnet",
+        trade_live_confirm=os.environ.get("TRADE_LIVE_CONFIRM", "").strip(),
+        binance_api_key=os.environ.get("BINANCE_API_KEY", "").strip(),
+        binance_api_secret=os.environ.get("BINANCE_API_SECRET", "").strip(),
+        trade_admin_token=os.environ.get("TRADE_ADMIN_TOKEN", "").strip(),
+        trade_margin_u=_env_float("TRADE_MARGIN_U", 2000.0),
+        trade_leverage=_env_float("TRADE_LEVERAGE", 5.0),
+        trade_max_positions=_env_int("TRADE_MAX_POSITIONS", 3),
+        trade_daily_loss_u=_env_float("TRADE_DAILY_LOSS_U", 1000.0),
+        trade_funding_max=_env_float("TRADE_FUNDING_MAX", 0.0005),
+        trade_min_mtf=_env_int("TRADE_MIN_MTF", 3),
     )

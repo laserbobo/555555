@@ -311,6 +311,12 @@ class TelegramNotifier:
             lines.append(f"網頁：{self.s.public_url}")
         asyncio.get_event_loop().create_task(self._send(ev["id"], "\n".join(lines), flow=True))
 
+    def trade(self, text: str) -> None:
+        """自動下單的進場／出場／跳過／錯誤通知（不受每小時上限、不寫通知欄位）。"""
+        if not self.active:
+            return
+        asyncio.get_event_loop().create_task(self._send(0, text, mark=False))
+
     async def _send(self, signal_id: int, text: str, flow: bool = False, mark: bool = True,
                     html: bool = False) -> None:
         url = f"https://api.telegram.org/bot{self.s.telegram_bot_token}/sendMessage"

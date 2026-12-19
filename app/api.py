@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
 import json
 import logging
 import os
@@ -11,7 +12,7 @@ import sys
 import time
 
 import httpx
-from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, Header, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -162,9 +163,13 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
 
             async def liq_fetcher(symbol: str):  # noqa: E306
                 return await fetch_liq(client, symbol)
+        from app import trader as trader_mod
+        trader = trader_mod.build(settings, store, client, notify=notifier.trade)
+        state["trader"] = trader
         engine = Engine(settings, store, sources, notifier=notifier,
                         flow_fetcher=flow_fetcher, flow_notifier=notifier.flow, liq_fetcher=liq_fetcher,
-                        mtf_fetcher=mtf_fetcher, cvd_fetcher=cvd_fetcher)
+                        mtf_fetcher=mtf_fetcher, cvd_fetcher=cvd_fetcher,
+                        executor=None if settings.demo_mode else trader)
         state["engine"] = engine
         engine.restore_radar_markets()
 
@@ -191,6 +196,10 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                         await engine.scan_all()
                     except Exception:  # noqa: BLE001
                         log.exception("scan failed")
+                    try:
+                        await trader.reconcile()
+                    except Exception:  # noqa: BLE001
+                        log.exception("trade reconcile failed")
                     last_radar = int(store.get_meta("radar_at") or 0)
                     radar_ok = settings.radar_enabled and ("binance" in settings.sources or settings.demo_mode)
                     if radar_ok and time.time() - last_radar >= settings.radar_interval_sec:
@@ -216,6 +225,40 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     store.meta_default("paper_since", str(int(time.time())))  # 新模擬單規則的起點，之前的即時訊號封存
     app.state.store = store
     app.state.settings = settings
+
+    def _trade_auth(token: str | None) -> None:
+        if not settings.trade_admin_token:
+            raise HTTPException(403, "沒有設定 TRADE_ADMIN_TOKEN，只能在主機用指令開關")
+        if not token or not hmac.compare_digest(token, settings.trade_admin_token):
+            raise HTTPException(403, "管理密碼錯誤")
+
+    @app.get("/api/trade")
+    def trade_status() -> dict:
+        """自動下單狀態與最近紀錄（不含任何金鑰）。"""
+        t = state.get("trader")
+        if t is None:
+            return {"summary": None, "rows": []}
+        keep = ("id", "signal_id", "market", "symbol", "direction", "env", "status", "reason", "qty", "entry",
+                "stop", "tp1", "tp3", "be_moved", "created_at", "opened_at", "closed_at", "exit_reason", "pnl_u", "fee_u")
+        return {"summary": t.summary(), "rows": [{k: r[k] for k in keep} for r in t.rows(30)]}
+
+    @app.post("/api/trade/switch")
+    def trade_switch(on: bool, x_admin_token: str | None = Header(default=None)) -> dict:
+        _trade_auth(x_admin_token)
+        t = state.get("trader")
+        if t is None:
+            raise HTTPException(503, "下單模組還沒啟動")
+        t.set_switch(on)
+        return t.summary()
+
+    @app.post("/api/trade/close-all")
+    async def trade_close_all(x_admin_token: str | None = Header(default=None)) -> dict:
+        _trade_auth(x_admin_token)
+        t = state.get("trader")
+        if t is None:
+            raise HTTPException(503, "下單模組還沒啟動")
+        t.set_switch(False)
+        return {"closed": await t.close_all(), "summary": t.summary()}
 
     @app.get("/api/health")
     def health() -> dict:

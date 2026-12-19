@@ -1063,6 +1063,7 @@ async function refresh() {
     if (radarMode) { getJSON("/api/radar").then(renderRadar).catch(() => {}); return; }
     renderStrip(); renderStrategySeg(); renderStates();
     refreshOpen().catch(() => {});
+    getJSON("/api/trade").then(renderTrade).catch(() => {});
     loadBacktest().catch(() => {});
     getJSON("/api/scorecard").then(renderScorecard).catch(() => {});
     $("#run-history").hidden = !SHOW_RUN_HISTORY;
@@ -1078,6 +1079,40 @@ async function refresh() {
 
 pollBt().then(() => refresh()).then(() => { const m = location.hash.match(/^#signal-(\d+)$/); if (m) openSignal(m[1]); const cm = location.hash.match(/^#chart-(.+)$/); if (cm) openChart(decodeURIComponent(cm[1])); pollFeed(); });
 setInterval(refresh, 60000);
+
+// 自動下單（使用者 2026-12-19）：狀態、跳過原因、開關（管理密碼存在這台瀏覽器）
+const TRADE_ST = { OPEN: "持倉中", CLOSED: "已出場", SKIPPED: "跳過", ERROR: "錯誤" };
+const intU = (x) => Math.round(+x || 0).toLocaleString("en-US");
+function renderTrade(d) {
+  const s = d && d.summary;
+  $("#trade-sec").hidden = !s || (!s.enabled && !(d.rows || []).length);
+  if (!s) return;
+  const env = s.env === "live" ? "<b class=\"neg\">正式盤</b>" : "測試網";
+  const st = s.active ? "<b class=\"pos\">運作中</b>" : "<b class=\"neg\">停止</b>（" + esc(s.blocked || "") + "）";
+  $("#trade-head").innerHTML = `${env}｜${st}<br>每筆保證金 ${intU(s.margin_u)} U × ${s.leverage} 倍（逐倉，名目 ${intU(s.notional_u)} U）｜` +
+    `持倉 ${s.open}/${s.max_positions}｜今天已實現 <span class="${cls(s.today_pnl_u)}">${num(s.today_pnl_u)} U</span>（虧損上限 ${intU(s.daily_loss_u)} U）｜` +
+    `資金費率門檻 ${(s.funding_max * 100).toFixed(2)}%（8h）｜共振 ≥ ${s.min_mtf}/4`;
+  $("#trade-ctl").hidden = !s.web_toggle;
+  const tok = $("#trade-token"); if (!tok.value) tok.value = localStorage.getItem("tradeToken") || "";
+  const rows = (d.rows || []).map((x) => {
+    const pnl = x.pnl_u === null || x.pnl_u === undefined ? "" : `<span class="${cls(x.pnl_u)}">${num(x.pnl_u)} U</span>`;
+    return `<tr><td>${tw(x.created_at)}</td><td>${esc(x.market)}</td><td>${x.direction === "LONG" ? "多" : "空"}</td>` +
+      `<td>${TRADE_ST[x.status] || esc(x.status)}</td><td>${x.entry ? num(x.entry) : "—"}</td><td>${pnl}</td><td class="sm">${esc(x.reason || "")}</td></tr>`;
+  }).join("");
+  $("#trade-rows").innerHTML = rows ? "<thead><tr><th>時間</th><th>市場</th><th>方向</th><th>狀態</th><th>成交價</th><th>損益</th><th>說明</th></tr></thead><tbody>" + rows + "</tbody>"
+    : "<tbody><tr><td class=\"mut\">還沒有下單紀錄</td></tr></tbody>";
+}
+async function tradePost(url) {
+  const t = $("#trade-token").value.trim();
+  localStorage.setItem("tradeToken", t);
+  const res = await fetch(url, { method: "POST", headers: { "X-Admin-Token": t } });
+  const j = await res.json().catch(() => ({}));
+  $("#trade-msg").textContent = res.ok ? "已更新" : (j.detail || "失敗 " + res.status);
+  getJSON("/api/trade").then(renderTrade).catch(() => {});
+}
+$("#trade-on").addEventListener("click", () => tradePost("/api/trade/switch?on=true"));
+$("#trade-off").addEventListener("click", () => tradePost("/api/trade/switch?on=false"));
+$("#trade-close").addEventListener("click", () => tradePost("/api/trade/close-all"));
 setInterval(() => { if (!document.hidden) refreshOpen().catch(() => {}); }, 15000);  // 持倉浮動損益 15 秒更新一次
 setInterval(pollFeed, 60000);
 

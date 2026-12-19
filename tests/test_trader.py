@@ -1,0 +1,242 @@
+"""自動下單：用假的幣安回應測試（開發環境連不到交易所）。"""
+import asyncio
+from dataclasses import replace
+
+import pytest
+
+from app.config import Settings
+from app.store import Store
+from app.trader import BinanceError, Trader, check_filters, floor_step, round_tick
+
+
+class FakeEx:
+    def __init__(self, mark=100.0, dual=False, algo_404=False, sl_fail=False):
+        self.mark, self.dual, self.algo_404, self.sl_fail = mark, dual, algo_404, sl_fail
+        self.calls = []
+        self.pos = 0.0
+        self.algos = {}
+        self.next_id = 1
+        self.trades = []
+
+    async def __call__(self, method, path, params=None, signed=True):
+        p = dict(params or {})
+        self.calls.append((method, path, p))
+        if path == "/fapi/v1/exchangeInfo":
+            return {"symbols": [{"symbol": "BTCUSDT", "status": "TRADING", "filters": [
+                {"filterType": "LOT_SIZE", "stepSize": "0.001"},
+                {"filterType": "PRICE_FILTER", "tickSize": "0.10"},
+                {"filterType": "MIN_NOTIONAL", "notional": "5"}]}]}
+        if path == "/fapi/v1/positionSide/dual":
+            return {"dualSidePosition": self.dual}
+        if path == "/fapi/v3/positionRisk":
+            return [{"symbol": p["symbol"], "positionAmt": str(self.pos)}]
+        if path == "/fapi/v1/marginType":
+            raise BinanceError("No need to change margin type.", code=-4046, status=400)
+        if path == "/fapi/v1/leverage":
+            return {"leverage": p["leverage"]}
+        if path == "/fapi/v1/premiumIndex":
+            return {"markPrice": str(self.mark)}
+        if path == "/fapi/v1/order" and method == "POST":
+            if "stopPrice" in p:
+                self.next_id += 1
+                return {"orderId": self.next_id}
+            q = float(p["quantity"])
+            self.pos += q if p["side"] == "BUY" else -q
+            return {"orderId": 1, "executedQty": p["quantity"], "avgPrice": str(self.mark)}
+        if path == "/fapi/v1/algoOrder" and method == "POST":
+            if self.algo_404:
+                raise BinanceError("not found", status=404)
+            if self.sl_fail and p["type"] == "STOP_MARKET":
+                raise BinanceError("Order would immediately trigger", code=-2021, status=400)
+            self.next_id += 1
+            self.algos[self.next_id] = p
+            return {"algoId": self.next_id}
+        if path == "/fapi/v1/algoOrder" and method == "DELETE":
+            self.algos.pop(p["algoId"], None)
+            return {}
+        if path in ("/fapi/v1/algoOpenOrders", "/fapi/v1/allOpenOrders"):
+            self.algos.clear()
+            return {}
+        if path == "/fapi/v1/userTrades":
+            return self.trades
+        raise AssertionError(f"unexpected {method} {path}")
+
+
+def S(**kw):
+    base = Settings(data_dir="/tmp", trade_enabled=True, binance_api_key="k", binance_api_secret="s")
+    return replace(base, **kw)
+
+
+def mk(ex, settings=None, funding=0.0001, interval=8, now=1_766_000_000):
+    store = Store(":memory:")
+
+    async def public(path, params):
+        if path == "/fapi/v1/fundingInfo":
+            return [{"symbol": "BTCUSDT", "fundingIntervalHours": interval}]
+        return {"lastFundingRate": str(funding)}
+    msgs = []
+    t = Trader(settings or S(), store, http=ex, public=public, notify=msgs.append, now_fn=lambda: now)
+    t.set_switch(True)
+    return t, store, msgs
+
+
+def sig(**kw):
+    d = {"id": 1, "market": "BTC", "direction": "LONG", "mode": "live", "entry": 100.0, "stop": 95.0,
+         "tp1": 110.0, "tp2": None, "tp3": 120.0, "exit_plan": "half_tp1_be_tp3", "status": "OPEN",
+         "params": {"paper": True, "mtf": {"n": 3, "of": 4}, "cvd": {"word": "有利", "text": "x"}}}
+    d.update(kw)
+    return d
+
+
+class M:
+    symbols = {"binance": "BTCUSDT"}
+
+
+def run(c):
+    return asyncio.run(c)
+
+
+def test_rounding():
+    assert floor_step(1.23456, "0.001") == pytest.approx(1.234)
+    assert round_tick(95.04, "0.10") == "95.0"
+    assert round_tick(0.000348549, "0.0000001") == "0.0003485"
+
+
+def test_filters():
+    s = S()
+    ok = {"rate_8h": 0.0001, "interval_h": 8}
+    assert check_filters(sig(), ok, s) is None
+    assert "1 小時" in check_filters(sig(), {"rate_8h": 0.0, "interval_h": 1}, s)
+    assert "反太多" in check_filters(sig(), {"rate_8h": 0.0005, "interval_h": 8}, s)
+    assert check_filters(sig(), {"rate_8h": -0.002, "interval_h": 8}, s) is None   # 做多、費率負 → 對我們有利
+    assert "反太多" in check_filters(sig(direction="SHORT"), {"rate_8h": -0.0006, "interval_h": 4}, s)
+    assert "共振" in check_filters(sig(params={"paper": True, "mtf": {"n": 2}, "cvd": {"word": "有利"}}), ok, s)
+    assert "資金流不利" in check_filters(sig(params={"paper": True, "mtf": {"n": 4}, "cvd": {"word": "不利", "text": ""}}), ok, s)
+    assert check_filters(sig(params={"paper": True, "mtf": {"n": 4}, "cvd": {"word": "中性"}}), ok, s) is None
+    assert "沒有多周期" in check_filters(sig(params={"paper": True}), ok, s)
+
+
+def test_open_places_entry_stop_tp1_tp3():
+    ex = FakeEx(mark=100.0)
+    t, store, msgs = mk(ex)
+    rid = run(t.execute(sig(), M()))
+    row = t.rows()[0]
+    assert rid and row["status"] == "OPEN"
+    assert row["qty"] == pytest.approx(100.0)          # 2000 × 5 / 100
+    types = [(p["type"], p.get("closePosition"), p.get("quantity")) for p in ex.algos.values()]
+    assert ("STOP_MARKET", "true", None) in types
+    assert ("TAKE_PROFIT_MARKET", None, "70.000") in types   # 有 TP3 的方案 TP1 出 70%
+    assert ("TAKE_PROFIT_MARKET", "true", None) in types
+    lev = [p for m, path, p in ex.calls if path == "/fapi/v1/leverage"][0]
+    assert lev["leverage"] == 5
+    assert any("實單進場" in m for m in msgs)
+
+
+def test_switch_off_or_disabled_does_nothing():
+    ex = FakeEx()
+    t, store, _ = mk(ex)
+    t.set_switch(False)
+    assert run(t.execute(sig(), M())) is None and ex.calls == []
+    t2, _, _ = mk(FakeEx(), S(trade_enabled=False))
+    assert t2.blocked_reason().startswith("未啟用")
+    t3, _, _ = mk(FakeEx(), S(trade_env="live"))
+    assert "正式盤" in t3.blocked_reason()
+
+
+def test_skip_recorded_with_reason():
+    ex = FakeEx()
+    t, _, msgs = mk(ex, funding=0.0008)
+    run(t.execute(sig(), M()))
+    row = t.rows()[0]
+    assert row["status"] == "SKIPPED" and "資金費率" in row["reason"]
+    assert not any(c[1] == "/fapi/v1/order" for c in ex.calls)
+    t2, _, _ = mk(FakeEx(), interval=1)
+    run(t2.execute(sig(), M()))
+    assert "1 小時" in t2.rows()[0]["reason"]
+
+
+def test_not_paper_or_late_ignored():
+    ex = FakeEx()
+    t, _, _ = mk(ex)
+    t(sig(params={"paper": False}), {"market": M()})
+    t(sig(mode="late"), {"market": M()})
+    assert t.rows() == []
+
+
+def test_max_positions_and_daily_loss():
+    ex = FakeEx()
+    t, store, _ = mk(ex, S(trade_max_positions=1))
+    run(t.execute(sig(), M()))
+    run(t.execute(sig(id=2, market="ETH"), M()))
+    assert "上限" in t.rows()[0]["reason"]
+    t2, store2, _ = mk(FakeEx(), S(trade_daily_loss_u=500))
+    with store2.lock, store2.conn:
+        store2.conn.execute("INSERT INTO live_trades(signal_id,market,symbol,direction,env,status,created_at,closed_at,pnl_u)"
+                            " VALUES(99,'SOL','SOLUSDT','LONG','testnet','CLOSED',1,?,-600)", (1_766_000_000,))
+    run(t2.execute(sig(), M()))
+    assert "虧損" in t2.rows()[0]["reason"]
+
+
+def test_stop_failure_closes_position():
+    ex = FakeEx(sl_fail=True)
+    t, _, msgs = mk(ex)
+    run(t.execute(sig(), M()))
+    row = t.rows()[0]
+    assert row["status"] == "ERROR" and "已市價平倉" in row["reason"]
+    assert ex.pos == 0
+
+
+def test_price_already_past_stop_skips():
+    ex = FakeEx(mark=94.0)
+    t, _, _ = mk(ex)
+    run(t.execute(sig(), M()))
+    assert t.rows()[0]["status"] == "SKIPPED" and ex.pos == 0
+
+
+def test_legacy_endpoint_fallback():
+    ex = FakeEx(algo_404=True)
+    t, _, _ = mk(ex)
+    run(t.execute(sig(), M()))
+    assert t.rows()[0]["status"] == "OPEN"
+    assert sum(1 for m, path, p in ex.calls if path == "/fapi/v1/order" and "stopPrice" in p) == 3
+
+
+def test_reconcile_tp1_moves_stop_to_breakeven_then_close():
+    ex = FakeEx()
+    t, store, msgs = mk(ex)
+    store.signal = lambda i: sig()
+    run(t.execute(sig(), M()))
+    ex.pos = 30.0                                   # TP1 成交 70 顆
+    run(t.reconcile())
+    row = t.rows()[0]
+    assert row["be_moved"] == 1
+    stops = [p for p in ex.algos.values() if p["type"] == "STOP_MARKET"]
+    assert len(stops) == 1 and stops[0]["triggerPrice"] == "100.0"
+    ex.pos = 0.0
+    ex.trades = [{"realizedPnl": "700", "commission": "4"}, {"realizedPnl": "0", "commission": "1"}]
+    run(t.reconcile())
+    row = t.rows()[0]
+    assert row["status"] == "CLOSED" and row["pnl_u"] == pytest.approx(695)
+    assert any("實單出場" in m for m in msgs)
+
+
+def test_reconcile_follows_paper_rule_exit():
+    ex = FakeEx()
+    t, store, _ = mk(ex)
+    run(t.execute(sig(exit_plan="half_tp1_trail", tp3=None), M()))
+    store.signal = lambda i: sig(status="CLOSED", exit_reason="RULE")
+    run(t.reconcile())
+    assert ex.pos == 0 and t.rows()[0]["status"] == "CLOSED"
+
+
+def test_dual_mode_rejected():
+    ex = FakeEx(dual=True)
+    t, _, _ = mk(ex)
+    run(t.execute(sig(), M()))
+    r = t.rows()[0]
+    assert r["status"] == "ERROR" and "單向" in r["reason"] and ex.pos == 0
+
+
+def test_secret_not_in_repr():
+    s = S(binance_api_secret="SUPERSECRET", binance_api_key="KEYVALUE")
+    assert "SUPERSECRET" not in repr(s) and "KEYVALUE" not in repr(s)

@@ -1,0 +1,587 @@
+"""幣安 USDⓈ-M 合約自動下單（使用者 2026-12-19）。預設關閉，先在測試網驗證。
+
+只跟「模擬持倉」同一批訊號下單（即時、params.paper=True），並且另外要全部通過：
+  1. 資金費率不能和方向反太多：做多時費率（換算 8 小時）≥ +TRADE_FUNDING_MAX、做空時 ≤ −TRADE_FUNDING_MAX 就跳過
+     （預設 0.05%，使用者 2026-12-19 選定；平常約 0.01%）。費率中性或對我方有利一律放行。
+  2. 每 1 小時結算資金費率的幣先跳過。
+  3. 多周期共振 ≥ TRADE_MIN_MTF（預設 3/4）。
+  4. 資金流（CVD）標籤是「中性」或「有利」。
+  5. 風控：總開關（.env 允許＋網頁／指令開關都要開）、同時持倉上限、今天（台北時間）已實現虧損上限、同幣已有部位不再開。
+沒通過 → 不下單，但模擬單照開；跳過原因記在 live_trades，網頁顯示。
+
+下單流程（逐倉、單向持倉模式）：
+  設逐倉＋槓桿 → 市價進場（名目 = 保證金 × 槓桿，預設 2000 U × 5 = 10000 U）
+  → 止損 STOP_MARKET（整個部位）→ TP1 TAKE_PROFIT_MARKET（只出 TP1 比例）→ 有 TP3 的方案再掛 TP3（整個部位）。
+  止損／止盈價格與模擬單完全相同（只對齊到 tickSize）；進場價是實際成交價，所以 R 會和模擬單略有差距。
+每輪掃描對帳（reconcile）：
+  - 交易所部位變少（TP1 成交）→ 撤舊止損、改掛保本止損（進場價），對應模擬單的 TP1 後保本。
+  - 模擬單已出場（趨勢反轉 RULE、持有到期 TIMEOUT 或任何出場）而交易所還有部位 → 市價平倉。
+  - 交易所部位歸零 → 撤掉剩下的條件單，用成交紀錄算已實現損益（含手續費）。
+機密：API key／secret 只從環境變數讀，不寫進程式、資料庫或 log。
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import math
+import time
+from datetime import datetime
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
+from typing import Any, Awaitable, Callable
+from urllib.parse import urlencode
+
+import httpx
+
+from app.config import Settings
+from app.grading import tp1_fraction
+from app.metrics import TAIPEI
+
+log = logging.getLogger("trader")
+
+URLS = {"testnet": "https://demo-fapi.binance.com", "live": "https://fapi.binance.com"}
+PUBLIC = "https://fapi.binance.com"   # 資金費率、結算週期一律看正式盤（測試網的費率不真實）
+LIVE_CONFIRM = "I_UNDERSTAND"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS live_trades (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  signal_id INTEGER NOT NULL UNIQUE,
+  market TEXT NOT NULL, symbol TEXT NOT NULL, direction TEXT NOT NULL, env TEXT NOT NULL,
+  status TEXT NOT NULL,            -- SKIPPED / OPEN / CLOSED / ERROR
+  reason TEXT NOT NULL DEFAULT '',
+  qty REAL, entry REAL, stop REAL, tp1 REAL, tp3 REAL, tp1_qty REAL,
+  be_moved INTEGER NOT NULL DEFAULT 0,
+  orders TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL, opened_at INTEGER, closed_at INTEGER,
+  exit_reason TEXT, pnl_u REAL, fee_u REAL
+);
+"""
+
+
+class BinanceError(Exception):
+    def __init__(self, msg: str, code: int | None = None, status: int | None = None):
+        super().__init__(msg)
+        self.code = code
+        self.status = status
+
+
+# ------------------------------------------------------------------ helpers
+def _dec(x: float | str) -> Decimal:
+    return Decimal(str(x))
+
+
+def floor_step(x: float, step: str) -> float:
+    s = _dec(step)
+    if s <= 0:
+        return x
+    return float((_dec(x) / s).to_integral_value(rounding=ROUND_DOWN) * s)
+
+
+def round_tick(x: float, tick: str) -> str:
+    t = _dec(tick).normalize()
+    if t <= 0:
+        return repr(x)
+    v = (_dec(x) / t).quantize(Decimal(1), rounding=ROUND_HALF_UP) * t
+    return f"{v:.{max(0, -t.as_tuple().exponent)}f}"
+
+
+def fmt_qty(x: float, step: str) -> str:
+    t = _dec(step).normalize()
+    return f"{_dec(floor_step(x, step)):.{max(0, -t.as_tuple().exponent)}f}"
+
+
+def tpe_day(ts: float) -> str:
+    return datetime.fromtimestamp(ts, TAIPEI).strftime("%Y-%m-%d")
+
+
+def funding_against(direction: str, rate_8h: float, limit: float) -> bool:
+    """做多時費率為正（多方付錢）、做空時為負（空方付錢）且超過門檻 → 反太多。"""
+    return rate_8h >= limit if direction == "LONG" else rate_8h <= -limit
+
+
+def check_filters(sig: dict, funding: dict | None, settings: Settings) -> str | None:
+    """四個下單條件。全部通過回傳 None，否則回傳跳過原因（中文）。"""
+    p = sig.get("params") or {}
+    d = sig["direction"]
+    if not funding or funding.get("rate_8h") is None:
+        return "拿不到資金費率"
+    if int(funding.get("interval_h") or 8) == 1:
+        return "每 1 小時結算資金費率的幣，先跳過"
+    r = funding["rate_8h"]
+    if funding_against(d, r, settings.trade_funding_max):
+        return f"資金費率 {r * 100:+.4f}%（8h）和方向反太多（門檻 {settings.trade_funding_max * 100:.2f}%）"
+    m = p.get("mtf") or {}
+    if m.get("n") is None:
+        return "沒有多周期共振資料"
+    if m["n"] < settings.trade_min_mtf:
+        return f"多周期共振 {m['n']}/{m.get('of', 4)} 未達 {settings.trade_min_mtf}/4"
+    c = p.get("cvd") or {}
+    if not c.get("word"):
+        return "沒有資金流資料"
+    if c["word"] not in ("中性", "有利"):
+        return f"資金流{c['word']}（{c.get('text', '')}）"
+    return None
+
+
+# ------------------------------------------------------------------ REST client
+class BinanceFutures:
+    """最小的簽名 REST 客戶端。key／secret 只放在物件裡，不輸出。"""
+
+    def __init__(self, base: str, key: str, secret: str, client: httpx.AsyncClient):
+        self.base, self._key, self._secret, self.client = base, key, secret, client
+
+    async def __call__(self, method: str, path: str, params: dict | None = None, signed: bool = True) -> Any:
+        params = {k: v for k, v in (params or {}).items() if v is not None}
+        headers = {}
+        if signed:
+            params["timestamp"] = int(time.time() * 1000)
+            params["recvWindow"] = 5000
+            q = urlencode(params)
+            sig = hmac.new(self._secret.encode(), q.encode(), hashlib.sha256).hexdigest()
+            q += "&signature=" + sig
+            headers["X-MBX-APIKEY"] = self._key
+        else:
+            q = urlencode(params)
+        try:
+            r = await self.client.request(method, f"{self.base}{path}?{q}", headers=headers)
+        except httpx.HTTPError as e:
+            raise BinanceError(f"連線失敗：{type(e).__name__}") from e
+        try:
+            data = r.json()
+        except ValueError:
+            data = None
+        if r.status_code != 200:
+            code = data.get("code") if isinstance(data, dict) else None
+            msg = data.get("msg") if isinstance(data, dict) else r.text[:200]
+            raise BinanceError(f"HTTP {r.status_code} {code}: {msg}", code=code, status=r.status_code)
+        return data
+
+
+Http = Callable[..., Awaitable[Any]]
+
+
+# ------------------------------------------------------------------ trader
+class Trader:
+    def __init__(self, settings: Settings, store, http: Http | None = None,
+                 public: Callable[[str, dict | None], Awaitable[Any]] | None = None,
+                 notify: Callable[[str], Any] | None = None, now_fn: Callable[[], float] = time.time):
+        self.s = settings
+        self.store = store
+        self.http = http
+        self.public = public
+        self.notify = notify
+        self.now_fn = now_fn
+        self._lock = asyncio.Lock()
+        self._info: dict[str, dict] = {}
+        self._info_at = 0.0
+        self._ivs: dict[str, int] = {}
+        self._ivs_at = 0.0
+        with store.lock, store.conn:
+            store.conn.executescript(SCHEMA)
+
+    # ---------------------------------------------------------- state
+    @property
+    def env(self) -> str:
+        return self.s.trade_env
+
+    def blocked_reason(self) -> str | None:
+        """總開關：.env 允許、網頁／指令開關打開、金鑰齊全；正式盤另外要確認字串。"""
+        if not self.s.trade_enabled:
+            return "未啟用（.env TRADE_ENABLED 不是 1）"
+        if self.env not in URLS:
+            return f"TRADE_ENV 設定錯誤：{self.env}"
+        if self.env == "live" and self.s.trade_live_confirm != LIVE_CONFIRM:
+            return "正式盤尚未確認（TRADE_LIVE_CONFIRM）"
+        if not self.s.has_trade_keys:
+            return "沒有設定 API 金鑰"
+        if self.http is None:
+            return "下單模組未連線"
+        if self.store.get_meta("trade_switch") != "on":
+            return "開關已關閉"
+        return None
+
+    def set_switch(self, on: bool) -> None:
+        self.store.set_meta("trade_switch", "on" if on else "off")
+
+    def rows(self, limit: int = 50) -> list[dict]:
+        out = []
+        for r in self.store._all("SELECT * FROM live_trades ORDER BY id DESC LIMIT ?", (limit,)):
+            d = dict(r)
+            d["orders"] = json.loads(d["orders"] or "{}")
+            out.append(d)
+        return out
+
+    def _open_rows(self) -> list[dict]:
+        return [dict(r) | {"orders": json.loads(r["orders"] or "{}")}
+                for r in self.store._all("SELECT * FROM live_trades WHERE status='OPEN' ORDER BY id")]
+
+    def today_pnl(self) -> float:
+        day = tpe_day(self.now_fn())
+        return sum((r["pnl_u"] or 0) for r in self.store._all(
+            "SELECT pnl_u, closed_at FROM live_trades WHERE status='CLOSED' AND closed_at IS NOT NULL")
+            if tpe_day(r["closed_at"]) == day)
+
+    def summary(self) -> dict:
+        b = self.blocked_reason()
+        return {"env": self.env, "enabled": self.s.trade_enabled, "switch": self.store.get_meta("trade_switch") == "on",
+                "active": b is None, "blocked": b, "keys": self.s.has_trade_keys,
+                "margin_u": self.s.trade_margin_u, "leverage": self.s.trade_leverage,
+                "notional_u": self.s.trade_margin_u * self.s.trade_leverage,
+                "max_positions": self.s.trade_max_positions, "daily_loss_u": self.s.trade_daily_loss_u,
+                "funding_max": self.s.trade_funding_max, "min_mtf": self.s.trade_min_mtf,
+                "open": len(self._open_rows()), "today_pnl_u": self.today_pnl(),
+                "web_toggle": bool(self.s.trade_admin_token)}
+
+    def _insert(self, sig: dict, symbol: str, status: str, reason: str, **kw) -> int:
+        cols = {"signal_id": sig["id"], "market": sig["market"], "symbol": symbol, "direction": sig["direction"],
+                "env": self.env, "status": status, "reason": reason, "created_at": int(self.now_fn()), **kw}
+        if "orders" in cols:
+            cols["orders"] = json.dumps(cols["orders"])
+        with self.store.lock, self.store.conn:
+            cur = self.store.conn.execute(
+                f"INSERT OR IGNORE INTO live_trades({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
+                list(cols.values()))
+            return cur.lastrowid
+
+    def _update(self, row_id: int, **kw) -> None:
+        if "orders" in kw:
+            kw["orders"] = json.dumps(kw["orders"])
+        with self.store.lock, self.store.conn:
+            self.store.conn.execute(f"UPDATE live_trades SET {','.join(k + '=?' for k in kw)} WHERE id=?",
+                                    [*kw.values(), row_id])
+
+    def _seen(self, signal_id: int) -> bool:
+        return self.store._one("SELECT 1 FROM live_trades WHERE signal_id=?", (signal_id,)) is not None
+
+    def _say(self, text: str) -> None:
+        if self.notify is not None:
+            try:
+                self.notify(text)
+            except Exception:  # noqa: BLE001
+                log.exception("trade notify")
+
+    # ---------------------------------------------------------- market data
+    async def _funding(self, symbol: str) -> dict | None:
+        if self.public is None:
+            return None
+        now = self.now_fn()
+        if now - self._ivs_at > 3600:
+            try:
+                d = await self.public("/fapi/v1/fundingInfo", None)
+                self._ivs = {x["symbol"]: int(x["fundingIntervalHours"]) for x in d
+                             if isinstance(x, dict) and x.get("fundingIntervalHours")}
+                self._ivs_at = now
+            except Exception as e:  # noqa: BLE001
+                log.warning("fundingInfo: %s", e)
+        p = await self.public("/fapi/v1/premiumIndex", {"symbol": symbol})
+        rate = float(p.get("lastFundingRate") or 0)
+        iv = self._ivs.get(symbol, 8)
+        return {"rate": rate, "interval_h": iv, "rate_8h": rate * 8 / iv}
+
+    async def _symbol_info(self, symbol: str) -> dict:
+        if not self._info or self.now_fn() - self._info_at > 6 * 3600:
+            d = await self.http("GET", "/fapi/v1/exchangeInfo", None, signed=False)
+            info = {}
+            for s in d.get("symbols", []):
+                f = {x["filterType"]: x for x in s.get("filters", [])}
+                info[s["symbol"]] = {"step": f.get("MARKET_LOT_SIZE", f.get("LOT_SIZE", {})).get("stepSize", "0.001"),
+                                     "tick": f.get("PRICE_FILTER", {}).get("tickSize", "0.01"),
+                                     "min_notional": float(f.get("MIN_NOTIONAL", {}).get("notional", 5)),
+                                     "status": s.get("status")}
+            self._info, self._info_at = info, self.now_fn()
+        if symbol not in self._info:
+            raise BinanceError(f"{symbol} 在{'測試網' if self.env == 'testnet' else '交易所'}沒有這個合約")
+        return self._info[symbol]
+
+    async def _position_amt(self, symbol: str) -> float:
+        d = await self.http("GET", "/fapi/v3/positionRisk", {"symbol": symbol})
+        return sum(float(x.get("positionAmt") or 0) for x in (d or []) if x.get("symbol") == symbol)
+
+    # ---------------------------------------------------------- orders
+    async def _cond(self, symbol: str, side: str, typ: str, trigger: str, qty: str | None) -> dict:
+        """條件單（止損／止盈）。幣安 2025-12 起改走 Algo Order API；找不到該 API（404）才退回舊的下單端點。"""
+        p = {"algoType": "CONDITIONAL", "symbol": symbol, "side": side, "type": typ, "triggerPrice": trigger,
+             "workingType": "CONTRACT_PRICE", "priceProtect": "true"}
+        if qty is None:
+            p["closePosition"] = "true"
+        else:
+            p.update({"quantity": qty, "reduceOnly": "true"})
+        try:
+            r = await self.http("POST", "/fapi/v1/algoOrder", p)
+            return {"kind": "algo", "id": r.get("algoId")}
+        except BinanceError as e:
+            if e.status != 404:
+                raise
+        p.pop("algoType")
+        p["stopPrice"] = p.pop("triggerPrice")
+        r = await self.http("POST", "/fapi/v1/order", p)
+        return {"kind": "std", "id": r.get("orderId")}
+
+    async def _cancel(self, symbol: str, o: dict | None) -> None:
+        if not o or o.get("id") is None:
+            return
+        try:
+            if o.get("kind") == "algo":
+                await self.http("DELETE", "/fapi/v1/algoOrder", {"symbol": symbol, "algoId": o["id"]})
+            else:
+                await self.http("DELETE", "/fapi/v1/order", {"symbol": symbol, "orderId": o["id"]})
+        except BinanceError as e:
+            log.info("cancel %s %s: %s", symbol, o, e)   # 已成交或已撤銷
+
+    async def _cancel_all(self, symbol: str) -> None:
+        for path in ("/fapi/v1/algoOpenOrders", "/fapi/v1/allOpenOrders"):
+            try:
+                await self.http("DELETE", path, {"symbol": symbol})
+            except BinanceError as e:
+                log.info("cancel all %s %s: %s", path, symbol, e)
+
+    async def _market_close(self, symbol: str, amt: float, step: str) -> None:
+        if amt == 0:
+            return
+        await self.http("POST", "/fapi/v1/order", {"symbol": symbol, "side": "SELL" if amt > 0 else "BUY",
+                                                   "type": "MARKET", "quantity": fmt_qty(abs(amt), step),
+                                                   "reduceOnly": "true"})
+
+    # ---------------------------------------------------------- entry
+    def __call__(self, sig: dict | None, ctx: dict) -> None:
+        """引擎在送出開單通知的同一時間呼叫（同步）；實際下單在背景任務裡。"""
+        if not sig or sig.get("mode") != "live" or not (sig.get("params") or {}).get("paper"):
+            return
+        if self._seen(sig["id"]):
+            return
+        market = ctx.get("market")
+        try:
+            asyncio.get_event_loop().create_task(self.execute(sig, market))
+        except RuntimeError:
+            log.warning("no event loop for trade %s", sig["id"])
+
+    async def execute(self, sig: dict, market) -> int | None:
+        async with self._lock:
+            return await self._execute(sig, market)
+
+    async def _execute(self, sig: dict, market) -> int | None:
+        if self._seen(sig["id"]):
+            return None
+        symbol = (getattr(market, "symbols", None) or {}).get("binance") or f"{sig['market']}USDT"
+        b = self.blocked_reason()
+        if b is not None:
+            # 開關沒開時不記錄（避免每筆訊號都塞一列）；只記「開著但被條件擋下」的
+            return None
+        skip = None
+        try:
+            funding = await self._funding(symbol)
+        except Exception as e:  # noqa: BLE001
+            funding, skip = None, f"資金費率查詢失敗：{e}"
+        skip = skip or check_filters(sig, funding, self.s)
+        opens = self._open_rows()
+        if skip is None and len(opens) >= self.s.trade_max_positions:
+            skip = f"同時持倉已達上限 {self.s.trade_max_positions} 筆"
+        if skip is None and any(r["symbol"] == symbol for r in opens):
+            skip = "這個幣已經有實單部位"
+        if skip is None and self.today_pnl() <= -abs(self.s.trade_daily_loss_u):
+            skip = f"今天已實現虧損達上限 {self.s.trade_daily_loss_u:,.0f} U"
+        if skip:
+            rid = self._insert(sig, symbol, "SKIPPED", skip)
+            self._say(f"⏭ 實單跳過｜{sig['market']} {'做多' if sig['direction'] == 'LONG' else '做空'}：{skip}")
+            return rid
+        return await self._open(sig, symbol)
+
+    async def _open(self, sig: dict, symbol: str) -> int | None:
+        d = sig["direction"]
+        side, exit_side = ("BUY", "SELL") if d == "LONG" else ("SELL", "BUY")
+        rid = self._insert(sig, symbol, "ERROR", "下單中", stop=sig["stop"], tp1=sig["tp1"], tp3=sig.get("tp3"))
+        orders: dict[str, Any] = {}
+        step = "0.001"
+        try:
+            dual = await self.http("GET", "/fapi/v1/positionSide/dual", {})
+            if (dual or {}).get("dualSidePosition"):
+                raise BinanceError("帳戶是雙向持倉模式，請改成單向持倉")
+            info = await self._symbol_info(symbol)
+            step, tick = info["step"], info["tick"]
+            if abs(await self._position_amt(symbol)) > 0:
+                raise BinanceError("交易所上這個幣已經有部位（可能是手動單），不下單")
+            try:
+                await self.http("POST", "/fapi/v1/marginType", {"symbol": symbol, "marginType": "ISOLATED"})
+            except BinanceError as e:
+                if e.code != -4046:   # -4046 = 已經是逐倉
+                    raise
+            await self.http("POST", "/fapi/v1/leverage", {"symbol": symbol, "leverage": int(self.s.trade_leverage)})
+            mark = float((await self.http("GET", "/fapi/v1/premiumIndex", {"symbol": symbol}, signed=False))["markPrice"])
+            notional = self.s.trade_margin_u * self.s.trade_leverage
+            qty = floor_step(notional / mark, step)
+            if qty <= 0 or qty * mark < info["min_notional"]:
+                raise BinanceError(f"數量太小（{qty}）")
+            # 下單前再確認止損／TP1 還在正確的一邊（價格已越過就不追）
+            sgn = 1 if d == "LONG" else -1
+            if (sig["stop"] - mark) * sgn >= 0 or (sig["tp1"] - mark) * sgn <= 0:
+                self._update(rid, status="SKIPPED", reason="現價已越過止損或 TP1，不追單")
+                return rid
+            r = await self.http("POST", "/fapi/v1/order", {"symbol": symbol, "side": side, "type": "MARKET",
+                                                           "quantity": fmt_qty(qty, step), "newOrderRespType": "RESULT"})
+            filled = float(r.get("executedQty") or 0)
+            avg = float(r.get("avgPrice") or 0) or mark
+            orders["entry"] = {"kind": "std", "id": r.get("orderId")}
+            if filled <= 0:
+                raise BinanceError("市價單沒有成交")
+            self._update(rid, status="OPEN", reason="已進場", qty=filled, entry=avg, opened_at=int(self.now_fn()),
+                         orders=orders)
+            try:
+                orders["sl"] = await self._cond(symbol, exit_side, "STOP_MARKET", round_tick(sig["stop"], tick), None)
+            except BinanceError as e:
+                # 止損掛不上 → 立刻平倉，不留裸單
+                await self._market_close(symbol, filled if d == "LONG" else -filled, step)
+                self._update(rid, status="ERROR", reason=f"止損掛單失敗，已市價平倉：{e}", closed_at=int(self.now_fn()),
+                             orders=orders)
+                self._say(f"⚠️ 實單錯誤｜{sig['market']}：止損掛單失敗，已市價平倉（{e}）")
+                return rid
+            frac = tp1_fraction(sig.get("exit_plan"))
+            tp1_qty = floor_step(filled * frac, step) if frac < 1 else filled
+            if frac >= 1 or tp1_qty >= filled:
+                orders["tp1"] = await self._cond(symbol, exit_side, "TAKE_PROFIT_MARKET", round_tick(sig["tp1"], tick), None)
+            elif tp1_qty > 0:
+                orders["tp1"] = await self._cond(symbol, exit_side, "TAKE_PROFIT_MARKET", round_tick(sig["tp1"], tick),
+                                                 fmt_qty(tp1_qty, step))
+            if sig.get("exit_plan") == "half_tp1_be_tp3" and sig.get("tp3"):
+                orders["tp3"] = await self._cond(symbol, exit_side, "TAKE_PROFIT_MARKET", round_tick(sig["tp3"], tick), None)
+            self._update(rid, reason="已進場，止損／止盈已掛", tp1_qty=tp1_qty, orders=orders)
+            self._say(f"✅ 實單進場（{'測試網' if self.env == 'testnet' else '正式盤'}）｜{sig['market']} "
+                      f"{'做多' if d == 'LONG' else '做空'} {fmt_qty(filled, step)} @ {avg:g}\n"
+                      f"止損 {round_tick(sig['stop'], tick)}｜TP1 {round_tick(sig['tp1'], tick)}（出 {frac:.0%}）"
+                      + (f"｜TP3 {round_tick(sig['tp3'], tick)}" if "tp3" in orders else "")
+                      + f"\n保證金 {self.s.trade_margin_u:,.0f} U × {self.s.trade_leverage:g} 倍（逐倉）")
+            return rid
+        except Exception as e:  # noqa: BLE001
+            row = self.store._one("SELECT status FROM live_trades WHERE id=?", (rid,))
+            if row and row["status"] == "OPEN":
+                # 已進場但後面的步驟失敗：保留部位（止損已掛），標示錯誤讓使用者看
+                self._update(rid, reason=f"已進場，但後續掛單失敗：{e}", orders=orders)
+            else:
+                self._update(rid, status="ERROR", reason=f"下單失敗：{e}", orders=orders)
+            self._say(f"⚠️ 實單錯誤｜{sig['market']}：{e}")
+            log.warning("trade %s failed: %s", sig["id"], e)
+            return rid
+
+    # ---------------------------------------------------------- reconcile
+    async def reconcile(self) -> None:
+        """每輪掃描後對帳（開關關掉也照做，已有的部位要繼續照規則管理）。"""
+        if self.http is None or not self.s.has_trade_keys:
+            return
+        async with self._lock:
+            for row in self._open_rows():
+                try:
+                    await self._reconcile_one(row)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("reconcile %s: %s", row["id"], e)
+
+    async def _reconcile_one(self, row: dict) -> None:
+        symbol, orders = row["symbol"], row["orders"]
+        info = await self._symbol_info(symbol)
+        amt = await self._position_amt(symbol)
+        sig = self.store.signal(row["signal_id"]) or {}
+        if amt == 0:
+            await self._cancel_all(symbol)
+            await self._finish(row, sig, info)
+            return
+        if not row["be_moved"] and row["tp1_qty"] and abs(amt) < (row["qty"] or 0) - float(info["step"]) / 2:
+            # TP1 已成交 → 止損移到進場價（保本），和模擬單一樣
+            await self._cancel(symbol, orders.get("sl"))
+            exit_side = "SELL" if amt > 0 else "BUY"
+            orders["sl"] = await self._cond(symbol, exit_side, "STOP_MARKET", round_tick(row["entry"], info["tick"]), None)
+            self._update(row["id"], be_moved=1, orders=orders, reason="TP1 已成交，止損移到保本")
+            self._say(f"🎯 實單 TP1 成交｜{row['market']}：剩餘 {abs(amt):g}，止損移到保本 {round_tick(row['entry'], info['tick'])}")
+            return
+        if sig.get("status") == "CLOSED":
+            # 模擬單已出場（趨勢反轉、持有到期等）→ 實單跟著平倉
+            await self._cancel_all(symbol)
+            await self._market_close(symbol, amt, info["step"])
+            await self._finish(row, sig, info, note=f"跟隨模擬單出場（{sig.get('exit_reason')}）")
+
+    async def _finish(self, row: dict, sig: dict, info: dict, note: str | None = None) -> None:
+        pnl = fee = 0.0
+        try:
+            start = int((row["opened_at"] or row["created_at"]) * 1000) - 60_000
+            trades = await self.http("GET", "/fapi/v1/userTrades", {"symbol": row["symbol"], "startTime": start, "limit": 1000})
+            for t in trades or []:
+                pnl += float(t.get("realizedPnl") or 0)
+                fee += float(t.get("commission") or 0)
+        except BinanceError as e:
+            log.warning("userTrades %s: %s", row["symbol"], e)
+        net = pnl - fee
+        reason = note or ("交易所出場" + (f"（模擬單：{sig.get('exit_reason')}）" if sig.get("exit_reason") else ""))
+        self._update(row["id"], status="CLOSED", closed_at=int(self.now_fn()), pnl_u=net, fee_u=fee,
+                     exit_reason=sig.get("exit_reason"), reason=reason)
+        self._say(f"{'🟢' if net >= 0 else '🔴'} 實單出場｜{row['market']} {'做多' if row['direction'] == 'LONG' else '做空'}："
+                  f"{net:+,.2f} U（含手續費 {fee:,.2f} U）｜{reason}")
+
+    async def close_all(self) -> int:
+        """手動全部平倉（網頁按鈕或指令）。"""
+        n = 0
+        async with self._lock:
+            for row in self._open_rows():
+                info = await self._symbol_info(row["symbol"])
+                await self._cancel_all(row["symbol"])
+                amt = await self._position_amt(row["symbol"])
+                await self._market_close(row["symbol"], amt, info["step"])
+                await self._finish(row, self.store.signal(row["signal_id"]) or {}, info, note="手動全部平倉")
+                n += 1
+        return n
+
+
+def build(settings: Settings, store, client: httpx.AsyncClient, notify: Callable[[str], Any] | None = None) -> Trader:
+    from app.sources.base import get_json
+    logging.getLogger("httpx").setLevel(logging.WARNING)   # 不把簽名過的下單網址寫進 log
+    http = None
+    if settings.has_trade_keys and settings.trade_env in URLS:
+        http = BinanceFutures(URLS[settings.trade_env], settings.binance_api_key, settings.binance_api_secret, client)
+
+    async def public(path: str, params: dict | None):
+        return await get_json(client, PUBLIC + path, params)
+    return Trader(settings, store, http=http, public=public, notify=notify)
+
+
+# ------------------------------------------------------------------ CLI
+def _cli() -> None:
+    """python -m app.trader --check | --on | --off | --close-all"""
+    import sys
+
+    from app.config import load_settings
+    from app.store import Store
+    s = load_settings()
+    store = Store(s.db_path)
+    arg = sys.argv[1] if len(sys.argv) > 1 else "--check"
+
+    async def run() -> None:
+        async with httpx.AsyncClient(timeout=15) as client:
+            t = build(s, store, client, notify=lambda m: print(m))
+            if arg == "--on":
+                t.set_switch(True)
+                print("自動下單開關：開。", "目前狀態：" + (t.blocked_reason() or f"可以下單（{t.env}）"))
+            elif arg == "--off":
+                t.set_switch(False)
+                print("自動下單開關：關（不再開新單；已有部位的止損／止盈照常）")
+            elif arg == "--close-all":
+                print(f"已平倉 {await t.close_all()} 筆")
+            else:
+                print(f"環境：{t.env}（{URLS.get(t.env, '?')}）")
+                print(f"金鑰：{'已設定' if s.has_trade_keys else '沒有'}")
+                if t.http is None:
+                    return
+                acc = await t.http("GET", "/fapi/v2/balance", {})
+                usdt = next((x for x in acc if x.get("asset") == "USDT"), {})
+                print(f"USDT 可用餘額：{float(usdt.get('availableBalance') or 0):,.2f}")
+                dual = await t.http("GET", "/fapi/v1/positionSide/dual", {})
+                print("持倉模式：" + ("雙向（請改成單向）" if dual.get("dualSidePosition") else "單向 ✅"))
+                f = await t._funding("BTCUSDT")
+                print(f"BTC 資金費率（8h）：{f['rate_8h'] * 100:+.4f}%")
+                print("開關狀態：" + (t.blocked_reason() or "可以下單"))
+    try:
+        asyncio.run(run())
+    except BinanceError as e:
+        print("幣安回應錯誤：", e)
+
+
+if __name__ == "__main__":
+    _cli()

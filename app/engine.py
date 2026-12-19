@@ -54,6 +54,7 @@ class Engine:
                  liq_fetcher: Callable[[str], Any] | None = None,
                  mtf_fetcher: Callable[[str, str, int], Any] | None = None,
                  cvd_fetcher: Callable[[str, str, int], Any] | None = None,
+                 executor: Callable[[dict, dict], Any] | None = None,
                  now_fn: Callable[[], float] = time.time):
         self.s = settings
         self.store = store
@@ -64,6 +65,7 @@ class Engine:
         self.liq_fetcher = liq_fetcher
         self.mtf_fetcher = mtf_fetcher
         self.cvd_fetcher = cvd_fetcher
+        self.executor = executor   # 幣安自動下單（app/trader.py）；和開單通知同一時間、同一批訊號
         self._notify_queue: list[tuple[int, Market]] = []
         self.now_fn = now_fn
         self.tf = settings.timeframe
@@ -287,7 +289,8 @@ class Engine:
                 existing.append(stored)  # type: ignore[arg-type]
                 self._grade(stored, bars, index, now, flags, tf_sec, market, forming)  # type: ignore[arg-type]
                 existing[-1] = self.store.signal(new_id)  # type: ignore[assignment]
-                if mode == "live" and self.notifier is not None and not (sig.params or {}).get("wb_gate"):
+                if mode == "live" and (self.notifier is not None or self.executor is not None) \
+                        and not (sig.params or {}).get("wb_gate"):
                     # 先排隊：等多周期共振附上後再推（_attach_and_flush），推不推的判斷不變
                     self._notify_queue.append((new_id, market))
             for e in self.store.signals(market=market.key, strategy=strat, status="OPEN", include_hidden=True):
@@ -357,8 +360,8 @@ class Engine:
             else:
                 p["paper_reason"] = f"觀察：評分 {wb.get('score')}（未達 {p.get('wb_gate')} 或 1H 未確認）"
             self.store.set_params(x["id"], p)
-            if ok and self.notifier is not None and p.get("wb_pass"):
-                self.notifier(self.store.signal(x["id"]), {"market": market})  # type: ignore[arg-type]
+            if ok and p.get("wb_pass"):
+                self._dispatch(x["id"], market)
 
     async def _attach_and_flush(self, market: Market, now: int) -> None:
         """附上多周期共振後，再送出排隊中的開單通知（共振只是通知裡多一行，不影響要不要推）。"""
@@ -368,8 +371,17 @@ class Engine:
             log.exception("mtf %s", market.key)
         queue, self._notify_queue = self._notify_queue, []
         for sid, m in queue:
-            if self.notifier is not None:
-                self.notifier(self.store.signal(sid), {"market": m})  # type: ignore[arg-type]
+            self._dispatch(sid, m)
+
+    def _dispatch(self, sid: int, market: Market) -> None:
+        """開單通知＋自動下單（下單模組自己再檢查 paper、共振、資金流等條件）。"""
+        if self.notifier is not None:
+            self.notifier(self.store.signal(sid), {"market": market})  # type: ignore[arg-type]
+        if self.executor is not None:
+            try:
+                self.executor(self.store.signal(sid), {"market": market})  # type: ignore[arg-type]
+            except Exception:  # noqa: BLE001
+                log.exception("executor %s", sid)
 
     async def _attach_mtf(self, market: Market, now: int) -> None:
         """多周期共振（I-048）：新的即時訊號附上 30m／1h／2h／4h 共振數與持倉變化標籤。
