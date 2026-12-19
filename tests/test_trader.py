@@ -10,8 +10,8 @@ from app.trader import BinanceError, Trader, check_filters, floor_step, round_ti
 
 
 class FakeEx:
-    def __init__(self, mark=100.0, dual=False, algo_404=False, sl_fail=False):
-        self.mark, self.dual, self.algo_404, self.sl_fail = mark, dual, algo_404, sl_fail
+    def __init__(self, mark=100.0, dual=False, algo_404=False, sl_fail=False, be_fail=False):
+        self.mark, self.dual, self.algo_404, self.sl_fail, self.be_fail = mark, dual, algo_404, sl_fail, be_fail
         self.calls = []
         self.pos = 0.0
         self.algos = {}
@@ -46,6 +46,8 @@ class FakeEx:
         if path == "/fapi/v1/algoOrder" and method == "POST":
             if self.algo_404:
                 raise BinanceError("not found", status=404)
+            if self.be_fail and p["type"] == "STOP_MARKET" and p["triggerPrice"] == "100.0":
+                raise BinanceError("Order would immediately trigger.", code=-2021, status=400)
             if self.sl_fail and p["type"] == "STOP_MARKET":
                 raise BinanceError("Order would immediately trigger", code=-2021, status=400)
             self.next_id += 1
@@ -258,3 +260,23 @@ def test_drill_refuses_live():
     t, _, _ = mk(FakeEx(), S(trade_env="live", trade_live_confirm="I_UNDERSTAND"))
     out = []
     assert run(t.test_run(say=out.append)) is False and "測試網" in out[0]
+
+
+def test_be_immediate_trigger_closes_at_market():
+    ex = FakeEx(be_fail=True)
+    t, store, msgs = mk(ex)
+    store.signal = lambda i: sig()
+    run(t.execute(sig(), M()))
+    ex.pos = 30.0
+    run(t.reconcile())
+    row = t.rows()[0]
+    assert ex.pos == 0 and row["status"] == "CLOSED" and "保本" in row["reason"]
+
+
+def test_drill_cleans_up_when_be_triggers():
+    ex = FakeEx(be_fail=True)
+    t, store, _ = mk(ex)
+    out = []
+    assert run(t.test_run("BTC", "LONG", say=out.append)) is True
+    assert ex.pos == 0 and ex.algos == {}
+    assert t.rows()[0]["status"] == "CLOSED"

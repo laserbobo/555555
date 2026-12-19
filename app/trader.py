@@ -490,7 +490,19 @@ class Trader:
             # TP1 已成交 → 止損移到進場價（保本），和模擬單一樣
             await self._cancel(symbol, orders.get("sl"))
             exit_side = "SELL" if amt > 0 else "BUY"
-            orders["sl"] = await self._cond(symbol, exit_side, "STOP_MARKET", round_tick(row["entry"], info["tick"]), None)
+            try:
+                orders["sl"] = await self._cond(symbol, exit_side, "STOP_MARKET", round_tick(row["entry"], info["tick"]), None)
+            except BinanceError as e:
+                # 價格已經回到（或越過）保本價，保本止損會「立刻觸發」（-2021）→ 直接市價平倉，等同模擬單的保本出場。
+                # 其他錯誤也一樣平倉：舊止損已撤，不能留沒有止損的部位。
+                orders.pop("sl", None)
+                await self._cancel_all(symbol)
+                await self._market_close(symbol, amt, info["step"])
+                why = "TP1 後價格已回到保本價，市價平倉（等同保本出場）" if e.code == -2021 \
+                    else f"保本止損掛單失敗，已市價平倉：{e}"
+                self._update(row["id"], be_moved=1, orders=orders)
+                await self._finish(row, sig, info, note=why)
+                return
             self._update(row["id"], be_moved=1, orders=orders, reason="TP1 已成交，止損移到保本")
             self._say(f"🎯 實單 TP1 成交｜{row['market']}：剩餘 {abs(amt):g}，止損移到保本 {round_tick(row['entry'], info['tick'])}")
             return
@@ -563,19 +575,38 @@ class Trader:
         o = row["orders"]
         say(f"2/4 已成交 {row['qty']:g} @ {row['entry']:g}；掛單：止損 {'✅' if 'sl' in o else '❌'}、"
             f"TP1 {'✅' if 'tp1' in o else '❌'}、TP3 {'✅' if 'tp3' in o else '❌'}")
-        info = await self._symbol_info(symbol)
-        await self._cancel(symbol, o.get("tp1"))
-        await self._market_close(symbol, sgn * (row["tp1_qty"] or 0), info["step"])   # 假裝 TP1 成交
-        async with self._lock:
-            await self._reconcile_one(row)
-        row = next((r for r in self._open_rows() if r["id"] == rid), None)
-        ok_be = bool(row and row["be_moved"])
-        say(f"3/4 模擬 TP1 成交後，止損移到保本：{'✅' if ok_be else '❌'}")
-        if row is not None:
+        ok_be = False
+        try:
+            info = await self._symbol_info(symbol)
+            await self._cancel(symbol, o.get("tp1"))
+            await self._market_close(symbol, sgn * (row["tp1_qty"] or 0), info["step"])   # 假裝 TP1 成交
             async with self._lock:
-                await self._close_row(row, "測試單：演練結束平倉")
+                await self._reconcile_one(row)
+            after = self.store._one("SELECT status, be_moved, reason FROM live_trades WHERE id=?", (rid,))
+            ok_be = bool(after and after["be_moved"])
+            if after and after["status"] == "OPEN":
+                say(f"3/4 模擬 TP1 成交後，止損移到保本：{'✅' if ok_be else '❌'}")
+            else:
+                # 演練時價格就在進場價附近，保本止損常常會「立刻觸發」→ 程式改成直接市價平倉，這也是正確的處理
+                say(f"3/4 模擬 TP1 成交後：{after['reason'] if after else '?'} {'✅' if ok_be else '❌'}")
+        except Exception as e:  # noqa: BLE001
+            say(f"❌ 演練中途出錯：{e}")
+        finally:
+            # 不管成功失敗都收乾淨：撤掉所有掛單、平掉部位
+            row = next((r for r in self._open_rows() if r["id"] == rid), None)
+            try:
+                if row is not None:
+                    async with self._lock:
+                        await self._close_row(row, "測試單：演練結束平倉")
+                else:
+                    await self._cancel_all(symbol)
+                    amt = await self._position_amt(symbol)
+                    if amt:
+                        await self._market_close(symbol, amt, (await self._symbol_info(symbol))["step"])
+            except Exception as e:  # noqa: BLE001
+                say(f"❌ 收尾平倉失敗：{e}（請執行 --close-all）")
         left = await self._position_amt(symbol)
-        say(f"4/4 平倉完成，剩餘部位 {left:g} {'✅' if left == 0 else '❌'}")
+        say(f"4/4 掛單已撤、部位已平，剩餘部位 {left:g} {'✅' if left == 0 else '❌'}")
         return ok_be and left == 0
 
 
@@ -634,9 +665,9 @@ def _cli() -> None:
                 print(f"金鑰：{'已設定' if s.has_trade_keys else '沒有'}")
                 if t.http is None:
                     return
-                acc = await t.http("GET", "/fapi/v2/balance", {})
-                usdt = next((x for x in acc if x.get("asset") == "USDT"), {})
-                print(f"USDT 可用餘額：{float(usdt.get('availableBalance') or 0):,.2f}")
+                acc = await t.http("GET", "/fapi/v3/account", {})
+                usdt = next((x for x in acc.get("assets", []) if x.get("asset") == "USDT"), {})
+                print(f"USDT 錢包餘額：{float(usdt.get('walletBalance') or 0):,.2f}｜可用：{float(acc.get('availableBalance') or usdt.get('availableBalance') or 0):,.2f}")
                 dual = await t.http("GET", "/fapi/v1/positionSide/dual", {})
                 print("持倉模式：" + ("雙向（請改成單向）" if dual.get("dualSidePosition") else "單向 ✅"))
                 f = await t._funding("BTCUSDT")
