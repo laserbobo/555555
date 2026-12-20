@@ -2,6 +2,7 @@
 
 每個資料來源與排程設「最長允許延遲」：超過標「延遲」（warn），嚴重超過或拿不到標「異常」（error）。
 整體狀態：有 error → 異常；只有 warn → 延遲；全部正常 → 正常。只做顯示，不影響訊號規則
+回測不算資料狀態（JIM 2026-12-20）：回測只在按鈕時跑，跟資料新不新鮮無關。
 （K 線過期時暫停新訊號是原本就有的規則，I-006）。"""
 from __future__ import annotations
 
@@ -13,7 +14,6 @@ from app.store import Store
 
 FLOW_MAX_AGE = 3 * 3600        # 持倉量快照（1h 一筆）超過 3 小時沒更新
 LIQ_MAX_AGE = 3 * 3600         # 爆倉密集帶每小時重算
-BACKTEST_MAX_AGE = 7 * 86400   # 回測只在按鈕時跑：超過 7 天只提醒
 
 
 def _age(sec: float) -> str:
@@ -77,14 +77,6 @@ def checks(store: Store, settings: Settings, now: int, tf_sec: int) -> dict[str,
             add("radar", "小幣雷達", "warn", "還沒有跑過")
         else:
             add("radar", "小幣雷達", "ok" if now - ra <= rl else "warn", f"{_age(now - ra)}前")
-
-    rep = store.backtest_report()
-    fin = (rep or {}).get("finished_at")
-    if not fin:
-        add("backtest", "回測", "warn", "還沒有回測結果，請按「執行回測」")
-    else:
-        add("backtest", "回測", "ok" if now - fin <= BACKTEST_MAX_AGE else "warn",
-            f"上次完成 {_age(now - fin)}前" + ("" if now - fin <= BACKTEST_MAX_AGE else "，建議重跑"))
 
     worst = "error" if any(c["status"] == "error" for c in out) else \
         "warn" if any(c["status"] == "warn" for c in out) else "ok"
