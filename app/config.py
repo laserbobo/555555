@@ -90,7 +90,8 @@ class Settings:
     trade_leverage: float = 5.0         # 槓桿（名目 = 保證金 × 槓桿 = 10000 U）
     trade_max_positions: int = 5
     trade_daily_loss_u: float = 1800.0  # 台北時間當天已實現虧損達到就停開新單
-    trade_funding_max: float = 0.0005   # 資金費率（8h）反向達 0.05% 就不下單（使用者 2026-12-19 選定）
+    trade_funding_max: float = 0.0001   # 資金費率（8h）反向超過 0.01% 就不下單（使用者 2026-12-20 由 0.05% 改）
+    trade_core_only: bool = True        # 只下主幣（固定市場 BTC ETH SOL XRP NEAR AAVE HYPE ZEC），雷達／自選幣不下（使用者 2026-12-20）
     trade_min_mtf: int = 3              # 多周期共振至少 3/4
     trade_max_stop_pct: float = 8.0     # 止損距離超過 8% 不下實單（使用者 2026-12-20；模擬單仍是 10%）
 
@@ -164,7 +165,8 @@ def load_settings() -> Settings:
         trade_leverage=_env_float("TRADE_LEVERAGE", 5.0),
         trade_max_positions=_env_int("TRADE_MAX_POSITIONS", 5),
         trade_daily_loss_u=_env_float("TRADE_DAILY_LOSS_U", 1800.0),
-        trade_funding_max=_env_float("TRADE_FUNDING_MAX", 0.0005),
+        trade_funding_max=_env_float("TRADE_FUNDING_MAX", 0.0001),
+        trade_core_only=_env_bool("TRADE_CORE_ONLY", True),
         trade_min_mtf=_env_int("TRADE_MIN_MTF", 3),
         trade_max_stop_pct=_env_float("TRADE_MAX_STOP_PCT", 8.0),
     )
