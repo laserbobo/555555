@@ -8,6 +8,8 @@ XAU／CL 以前的訊號紀錄留在資料庫，但不顯示在主要區塊（�
 
 2026-12-13 使用者：NEAR、AAVE、HYPE、ZEC 名稱只顯示代號；BTC、ETH、SOL、XRP 保留原標籤。
 2026-12-20 使用者：主幣新增 AVAX、LTC、LINK（完整市場，含自動下單主幣名單），名稱只顯示代號。
+2026-12-20 使用者：ZEC 移出主幣（不掃描、不出新訊號、不通知、不開模擬單、不回測、不自動下單）。
+舊紀錄保留並照主幣顯示；移除前還沒出場的模擬單繼續追蹤到出場（見 RETIRED）。
 """
 from __future__ import annotations
 
@@ -46,9 +48,6 @@ CORE: tuple[Market, ...] = (
     Market("HYPE", "HYPE", "alt",
            {"binance": "HYPEUSDT", "okx": "HYPE-USDT-SWAP", "bybit": "HYPEUSDT", "demo": "HYPE"},
            note="小幣：波動大、歷史較短；止損依 ATR 自動放寬，回測樣本較少。"),
-    Market("ZEC", "ZEC", "alt",
-           {"binance": "ZECUSDT", "okx": "ZEC-USDT-SWAP", "bybit": "ZECUSDT", "demo": "ZEC"},
-           note="小幣：波動大、流動性較主流幣低；止損依 ATR 自動放寬。"),
     Market("XAU", "黃金 XAU", "gold",
            {"binance": "XAUUSDT", "okx": "XAU-USDT-SWAP", "bybit": "XAUUSDT", "demo": "XAU"},
            note="只看圖表與報價（2026-12-13 起不做分析、訊號、通知、模擬單、回測）。交易所 USDT 永續合約，傳統市場休市時流動性較低。",
@@ -58,6 +57,16 @@ CORE: tuple[Market, ...] = (
            note="只看圖表與報價（2026-12-13 起不做分析、訊號、通知、模擬單、回測）。追蹤 WTI 原油期貨的 USDT 永續合約。",
            kind="chart"),
 )
+
+# 已移出主幣的標的：不在 MARKETS（網頁頁籤、回測、下單都不含），
+# 引擎只在它還有「進行中」模擬單時抓 K 線，把那些單追蹤到出場，不產生新訊號。
+RETIRED: tuple[Market, ...] = (
+    Market("ZEC", "ZEC", "alt",
+           {"binance": "ZECUSDT", "okx": "ZEC-USDT-SWAP", "bybit": "ZECUSDT", "demo": "ZEC"},
+           note="小幣：波動大、流動性較主流幣低；止損依 ATR 自動放寬。",
+           kind="retired"),
+)
+RETIRED_BY_KEY: dict[str, Market] = {m.key: m for m in RETIRED}
 
 # 只看圖表的標的：資料庫舊紀錄保留，網頁主要區塊（持倉、最近訊號、通知、績效、資金異動）不顯示
 CHART_ONLY: frozenset[str] = frozenset(m.key for m in CORE if m.kind == "chart")

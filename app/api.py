@@ -26,7 +26,7 @@ from app.flows import fetch_flow, fetch_liq
 from app.resonance import fetch_mtf
 from app.cvd import fetch_cvd
 from app import radar
-from app.markets import MARKET_BY_KEY, MARKETS, CHART_ONLY, set_watchlist
+from app.markets import MARKET_BY_KEY, MARKETS, CHART_ONLY, RETIRED_BY_KEY, set_watchlist
 from app.metrics import as_ret, float_pnl, summarise
 from app.sources.binance import BinanceSource
 from app.sources.bybit import BybitSource
@@ -455,7 +455,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         for sg in store.signals(mode="live"):   # 遲到訊號不通知、不顯示（使用者 2026-12-11）
             if sg["market"] in CHART_ONLY:
                 continue   # 只看圖表的標的（2026-12-13）
-            m = MARKET_BY_KEY.get(sg["market"])
+            m = MARKET_BY_KEY.get(sg["market"]) or RETIRED_BY_KEY.get(sg["market"])
             v = val.get(sg["strategy"], "尚未驗證")
             low = v != "通過" or (m is not None and m.kind == "radar")
             items.append({"type": "signal", "id": sg["id"], "ts": sg["detected_at"], "market": sg["market"],
@@ -661,9 +661,12 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             end = idx + 1 + max(s["bars_held"], 0) + 5
             window = [c.__dict__ for c in bars[max(0, idx - 40): end]]
         return {**as_ret(s), "strategy_name": STRATEGY_NAMES.get(s["strategy"], s["strategy"]),
-                "market_name": MARKET_BY_KEY[s["market"]].name if s["market"] in MARKET_BY_KEY else s["market"],
-                "market_kind": MARKET_BY_KEY[s["market"]].kind if s["market"] in MARKET_BY_KEY else "radar",
+                "market_name": _mk(s["market"]).name if _mk(s["market"]) else s["market"],
+                "market_kind": _mk(s["market"]).kind if _mk(s["market"]) else "radar",
                 "funding": _funding_text(s), "candles": window}
+
+    def _mk(key: str):
+        return MARKET_BY_KEY.get(key) or RETIRED_BY_KEY.get(key)   # 已移出主幣的舊紀錄照原本名稱顯示
 
     def _funding_text(s: dict) -> str:
         """使用者 2026-12-15：詳情視窗顯示目前資金費率（與 Telegram 開單通知同一套文字）。抓不到就空字串。

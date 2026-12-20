@@ -91,3 +91,21 @@ def test_chart_only_markets_get_quote_but_no_signals(tmp_path):
     assert st["XAU"]["ticker"]["price"] and "panel" not in st["XAU"]
     assert [m.key for m in backtest_markets(Settings(backtest_markets=()))
             if m.key in CHART_ONLY] == []
+
+
+def test_retired_market_tracks_open_trades_only(tmp_path):
+    """使用者 2026-12-20：ZEC 移出主幣；舊單追蹤到出場，不再產生新訊號，也不在頁籤／回測／下單名單。"""
+    import dataclasses
+    from app.backtest import backtest_markets
+    from app.markets import CORE, MARKET_BY_KEY, RETIRED_BY_KEY
+    assert "ZEC" not in MARKET_BY_KEY and "ZEC" in RETIRED_BY_KEY
+    assert "ZEC" not in {m.key for m in CORE}
+    assert {"AVAX", "LTC", "LINK"} <= {m.key for m in CORE if m.kind == "core"}
+    assert "ZEC" not in {m.key for m in backtest_markets(Settings(backtest_markets=()))}
+    eng, store = make(tmp_path, {"demo": DemoSource(lambda: NOW)}, ("demo",))
+    asyncio.run(eng.scan_market(dataclasses.replace(RETIRED_BY_KEY["ZEC"], kind="core")))   # 移除前的紀錄
+    before = {s["id"] for s in store.signals(market="ZEC")}
+    assert before
+    asyncio.run(eng.scan_all())
+    after = {s["id"] for s in store.signals(market="ZEC")}
+    assert after == before

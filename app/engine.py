@@ -9,7 +9,7 @@ from typing import Any, Callable
 from app.config import Settings
 from app.grading import grade
 from app.indicators import Candle
-from app.markets import MARKETS, Market, set_radar_markets
+from app.markets import MARKETS, MARKET_BY_KEY, RETIRED, Market, set_radar_markets
 from app.sources.base import TF_SECONDS, Source, SourceError
 from app.flows import COOLDOWN_SEC, detect_events
 from app.studies import volflat
@@ -130,6 +130,16 @@ class Engine:
         if len(bars) >= MIN_BARS:
             self._process(market, source, bars, now, live_since, allow_live=not stale,
                           forming=forming_bar(candles, bars, self.tf_sec, now))
+        if market.kind == "retired":
+            # 已移出主幣（2026-12-20 ZEC）：上面只把還在進行中的單追蹤到出場；1H 進行中的單另外追蹤
+            if LIVE_1H and any(e["tf"] == "1h" for e in self.store.signals(market=market.key, status="OPEN", include_hidden=True)):
+                s1, c1, _ = await self._fetch(market, "1h", HISTORY_1H)
+                if s1:
+                    b1 = closed_only(c1, TF_SECONDS["1h"], now)
+                    if len(b1) >= MIN_BARS:
+                        self._process(market, s1, b1, now, live_since, allow_live=False, tf="1h",
+                                      strategies=LIVE_1H, forming=forming_bar(c1, b1, TF_SECONDS["1h"], now))
+            return status
         await self._attach_and_flush(market, now)
         try:
             await self._wb_confirm(market, source, bars, now)
@@ -238,7 +248,7 @@ class Engine:
             default = live_since if existing else now - LATE_GRACE_SEC
             since = max(live_since, int(self.store.meta_default(since_key, str(default))))
             deleted = self.store.deleted_uids()
-            for sig in detect(bars):
+            for sig in (detect(bars) if market.kind != "retired" else ()):   # 已移出主幣：不產生新訊號
                 if sig.bar_index < MIN_BARS - 1:
                     continue
                 bar_close = sig.bar_ts + tf_sec
@@ -589,5 +599,13 @@ class Engine:
             except Exception as e:  # noqa: BLE001 — 單一市場失敗不影響其他市場
                 log.exception("scan %s failed", m.key)
                 out.append({"market": m.key, "state": "ERROR", "errors": [repr(e)]})
+        for m in RETIRED:
+            # 已移出主幣：只在還有進行中的單時才抓資料，追蹤到出場為止（雷達若另外加入同一幣，交給雷達掃描）
+            if m.key in MARKET_BY_KEY or not self.store.signals(market=m.key, status="OPEN", include_hidden=True):
+                continue
+            try:
+                await self.scan_market(m)
+            except Exception:  # noqa: BLE001
+                log.exception("retired scan %s failed", m.key)
         self.store.set_meta("last_scan", str(int(self.now_fn())))
         return out
