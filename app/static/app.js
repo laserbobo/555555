@@ -99,7 +99,7 @@ function renderSummary(data) {
   const ov = state.overview;
   const pr = ov.paper_rule || {};
   $("#perf-title").textContent = "即時模擬單績效（上線後自動開的模擬單，非真實下單）";
-  $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：${(ov.paper_strategies || []).length ? "策略為使用者採用的 " + ov.paper_strategies.map((k) => ov.strategies[k] || k).join("、") + "、" : ""}${pr.any_grade ? "不限四道門等級" : "等級 " + (pr.grades || []).join("、")}、止損 ≤ 10%${pr.radar ? "（雷達小幣的模擬單另計，見下方）" : "、不是雷達自動加入的幣"}。不符合的標「不開模擬單」（目前 ${data.watch_count || 0} 筆），不算進損益。回測結果在下方「回測與驗證」。`;
+  $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：${(ov.paper_strategies || []).length ? "策略為使用者採用的 " + ov.paper_strategies.map((k) => ov.strategies[k] || k).join("、") + "、" : ""}${pr.any_grade ? "不限四道門等級" : "等級 " + (pr.grades || []).join("、")}、止損 ≤ 10%${pr.radar ? "（雷達小幣的模擬單另計，見下方）" : "、不是雷達自動加入的幣"}。不符合的標「不開模擬單」（目前 ${data.watch_count || 0} 筆），不算進損益。下面卡片的勝率、損益、曲線只算主幣「已結束」的單；進行中與雷達小幣的單不算在內。回測結果在下方「回測與驗證」。`;
   renderTrial(data.trial || {}, data.radar_paper);
   const show = data.available && (s.closed > 0 || s.open > 0);
   $("#perf-body").hidden = !show;
@@ -109,8 +109,10 @@ function renderSummary(data) {
     renderRecent(data.recent);
     return;
   }
+  const rpS = data.radar_paper && data.radar_paper.summary;
   $("#cards").innerHTML = [
-    card("訊號數", s.closed, `贏 ${s.wins}・輸 ${s.losses}・進行中 ${s.open}`),
+    // v0.4.110（JIM 2026-12-20「怎算起來超過 12 筆」）：這格只數主幣「已結束」的單；進行中、雷達小幣另列，寫明白
+    card("已結束單數（主幣）", s.closed, `贏 ${s.wins}・輸 ${s.losses}<br>未計入：進行中 ${s.open} 筆${rpS ? `、雷達小幣 ${rpS.closed + (rpS.open || 0)} 筆（已結束 ${rpS.closed}・進行中 ${rpS.open || 0}）` : ""}<br>全部模擬單合計 ${s.closed + s.open + (rpS ? rpS.closed + (rpS.open || 0) : 0)} 筆`),
     card("勝率（碰到 TP1）", pct(s.tp1_rate), "曾經碰到第一目標的比例"),
     card("勝率（最終出場）", pct(s.win_rate), "扣成本後最終仍賺錢的比例"),
     card("平均每筆", uR(s.avg_r), `未扣成本 ${money(s.avg_gross_r)}`, cls(s.avg_r)),
