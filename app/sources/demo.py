@@ -9,7 +9,7 @@ from typing import Any
 from app.indicators import Candle
 from app.sources.base import TF_SECONDS
 
-START_PRICE = {"BTC": 60000.0, "ETH": 2500.0, "SOL": 120.0, "XAU": 3000.0, "CL": 70.0, "XRP": 2.0, "NEAR": 3.0, "AAVE": 250.0, "HYPE": 30.0, "ZEC": 60.0}
+START_PRICE = {"BTC": 60000.0, "ETH": 2500.0, "SOL": 120.0, "XAU": 3000.0, "CL": 70.0, "XRP": 2.0, "NEAR": 3.0, "AAVE": 250.0, "AVAX": 30.0, "LTC": 90.0, "LINK": 15.0, "HYPE": 30.0, "ZEC": 60.0}
 EPOCH = 1704067200  # 2024-01-01 UTC
 
 
@@ -17,7 +17,7 @@ def synthetic_series(symbol: str, tf: str, end_ts: int) -> list[Candle]:
     step = TF_SECONDS[tf]
     rng = random.Random(f"{symbol}-{tf}")
     price = START_PRICE.get(symbol, 100.0)
-    vol = 0.02 if symbol in ("HYPE", "ZEC") else 0.012 if symbol in ("BTC", "ETH", "SOL", "XRP", "NEAR", "AAVE") else 0.006
+    vol = 0.02 if symbol in ("HYPE", "ZEC") else 0.012 if symbol in ("BTC", "ETH", "SOL", "XRP", "NEAR", "AAVE", "AVAX", "LTC", "LINK") else 0.006
     out: list[Candle] = []
     drift = 0.0
     ts = EPOCH

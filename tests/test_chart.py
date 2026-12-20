@@ -60,7 +60,7 @@ def test_backtest_market_choices_and_validation(tmp_path):
     s = Settings(data_dir=str(tmp_path), demo_mode=True, sources=("demo",))
     with TestClient(create_app(s, start_scheduler=False)) as cl:
         d = cl.get("/api/backtest/status").json()
-        assert {"BTC", "ETH", "SOL", "XRP", "NEAR", "AAVE", "HYPE", "ZEC"} <= set(d["choices"])
+        assert {"BTC", "ETH", "SOL", "XRP", "NEAR", "AAVE", "AVAX", "LTC", "LINK", "HYPE", "ZEC"} <= set(d["choices"])
         assert "XAU" not in d["choices"] and "CL" not in d["choices"]
         assert d["default_markets"] == d["choices"]
         assert cl.post("/api/backtest/run", json={"markets": ["XAU"]}).status_code == 400

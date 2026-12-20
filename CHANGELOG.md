@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [0.4.113] - 2026-12-20
+### Added
+- 主幣新增 AVAX、LTC、LINK（JIM）：與 XRP／NEAR／AAVE 同等的完整市場（報價、圖表、分析、策略訊號、通知、模擬單、回測可勾選），並自動納入自動下單的主幣名單（`TRADE_CORE_ONLY=1`）。資料來源幣安→OKX→Bybit。新幣第一次回測前沒有自己的回測紀錄。
+
 ## [0.4.112] - 2026-12-20
 ### Changed
 - 自動下單只下主幣（BTC ETH SOL XRP NEAR AAVE HYPE ZEC，`TRADE_CORE_ONLY=1`），雷達／自選幣不下。

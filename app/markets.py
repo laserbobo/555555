@@ -7,6 +7,7 @@ XAU／CL 以前的訊號紀錄留在資料庫，但不顯示在主要區塊（�
 其他小幣由 app/radar.py 每輪動態篩選，只做資金異動監控，不跑策略訊號。
 
 2026-12-13 使用者：NEAR、AAVE、HYPE、ZEC 名稱只顯示代號；BTC、ETH、SOL、XRP 保留原標籤。
+2026-12-20 使用者：主幣新增 AVAX、LTC、LINK（完整市場，含自動下單主幣名單），名稱只顯示代號。
 """
 from __future__ import annotations
 
@@ -36,6 +37,12 @@ CORE: tuple[Market, ...] = (
            {"binance": "NEARUSDT", "okx": "NEAR-USDT-SWAP", "bybit": "NEARUSDT", "demo": "NEAR"}),
     Market("AAVE", "AAVE", "crypto",
            {"binance": "AAVEUSDT", "okx": "AAVE-USDT-SWAP", "bybit": "AAVEUSDT", "demo": "AAVE"}),
+    Market("AVAX", "AVAX", "crypto",
+           {"binance": "AVAXUSDT", "okx": "AVAX-USDT-SWAP", "bybit": "AVAXUSDT", "demo": "AVAX"}),
+    Market("LTC", "LTC", "crypto",
+           {"binance": "LTCUSDT", "okx": "LTC-USDT-SWAP", "bybit": "LTCUSDT", "demo": "LTC"}),
+    Market("LINK", "LINK", "crypto",
+           {"binance": "LINKUSDT", "okx": "LINK-USDT-SWAP", "bybit": "LINKUSDT", "demo": "LINK"}),
     Market("HYPE", "HYPE", "alt",
            {"binance": "HYPEUSDT", "okx": "HYPE-USDT-SWAP", "bybit": "HYPEUSDT", "demo": "HYPE"},
            note="小幣：波動大、歷史較短；止損依 ATR 自動放寬，回測樣本較少。"),
