@@ -16,6 +16,7 @@ class FakeEx:
         self.pos = 0.0
         self.ext = 0.0          # 手動部位（同一個幣）
         self.manual_orders = []
+        self.std = {}
         self.algos = {}
         self.next_id = 1
         self.trades = []
@@ -36,9 +37,9 @@ class FakeEx:
                         {"symbol": p["symbol"], "positionSide": "SHORT", "positionAmt": str(min(self.pos, 0) + self.ext)}]
             return [{"symbol": p["symbol"], "positionSide": "BOTH", "positionAmt": str(self.pos + self.ext)}]
         if path == "/fapi/v1/openOrders":
-            return list(self.manual_orders)
+            return list(self.manual_orders) + [{"orderId": k} for k in self.std]
         if path == "/fapi/v1/openAlgoOrders":
-            return {"total": 0, "orders": []}
+            return {"total": len(self.algos), "orders": [{"algoId": k} for k in self.algos]}
         if path == "/fapi/v1/marginType":
             raise BinanceError("No need to change margin type.", code=-4046, status=400)
         if path == "/fapi/v1/leverage":
@@ -48,6 +49,7 @@ class FakeEx:
         if path == "/fapi/v1/order" and method == "POST":
             if "stopPrice" in p:
                 self.next_id += 1
+                self.std[self.next_id] = p
                 return {"orderId": self.next_id}
             q = float(p["quantity"])
             if self.dual:
@@ -229,6 +231,7 @@ def test_reconcile_tp1_moves_stop_to_breakeven_then_close():
     store.signal = lambda i: sig()
     run(t.execute(sig(), M()))
     ex.pos = 30.0                                   # TP1 成交 70 顆
+    tp1 = t.rows()[0]["orders"]["tp1"]["id"]; ex.algos.pop(tp1)
     run(t.reconcile())
     row = t.rows()[0]
     assert row["be_moved"] == 1
@@ -314,6 +317,7 @@ def test_be_immediate_trigger_closes_at_market():
     store.signal = lambda i: sig()
     run(t.execute(sig(), M()))
     ex.pos = 30.0
+    ex.algos.pop(t.rows()[0]["orders"]["tp1"]["id"])
     run(t.reconcile())
     row = t.rows()[0]
     assert ex.pos == 0 and row["status"] == "CLOSED" and "保本" in row["reason"]
@@ -342,3 +346,43 @@ def test_core_only():
     ex = FakeEx()
     t, _, _ = mk(ex)
     assert run(t.execute(sig(market="PEPE"), Radar())) is None and t.rows() == [] and ex.calls == []
+
+
+def test_manual_partial_close_does_not_move_be():
+    ex = FakeEx()
+    t, store, msgs = mk(ex)
+    store.signal = lambda i: sig()
+    run(t.execute(sig(), M()))
+    ex.pos = 60.0                       # 使用者在 App 平掉 40 顆，TP1 單還掛著
+    run(t.reconcile())
+    row = t.rows()[0]
+    assert row["be_moved"] == 0 and "手動減倉" in row["reason"] and row["status"] == "OPEN"
+    assert [p["triggerPrice"] for p in ex.algos.values() if p["type"] == "STOP_MARKET"] == ["95.0"]
+
+
+def test_manual_full_close_recorded():
+    ex = FakeEx()
+    t, store, _ = mk(ex)
+    store.signal = lambda i: sig()
+    run(t.execute(sig(), M()))
+    ex.pos = 0.0
+    ex.algos.clear()
+    ex.trades = [{"realizedPnl": "-50", "commission": "5"}]
+    run(t.reconcile())
+    row = t.rows()[0]
+    assert row["status"] == "CLOSED" and row["pnl_u"] == pytest.approx(-55) and "手動平倉" in row["reason"]
+    run(t.reconcile())                   # 不會重新進場
+    assert ex.pos == 0 and len(t.rows()) == 1
+
+
+def test_cancelled_stop_is_replaced():
+    ex = FakeEx()
+    t, store, msgs = mk(ex)
+    store.signal = lambda i: sig()
+    run(t.execute(sig(), M()))
+    sl = t.rows()[0]["orders"]["sl"]["id"]
+    ex.algos.pop(sl)                     # 使用者在 App 撤掉止損
+    run(t.reconcile())
+    row = t.rows()[0]
+    assert row["orders"]["sl"]["id"] != sl and "重新掛回" in row["reason"]
+    assert any(p["type"] == "STOP_MARKET" for p in ex.algos.values())

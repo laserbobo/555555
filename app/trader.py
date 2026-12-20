@@ -362,6 +362,22 @@ class Trader:
         except BinanceError as e:
             log.info("cancel %s %s: %s", symbol, o, e)   # 已成交或已撤銷
 
+    async def _live_ids(self, symbol: str) -> set | None:
+        """這個幣目前還掛著的單：{("algo", id), ("std", id)}。查詢失敗回傳 None（這輪就不判斷單子是否被撤）。"""
+        try:
+            out = {("std", str(o.get("orderId"))) for o in await self.http("GET", "/fapi/v1/openOrders", {"symbol": symbol}) or []}
+            try:
+                a = await self.http("GET", "/fapi/v1/openAlgoOrders", {"symbol": symbol})
+                for o in (a.get("orders", []) if isinstance(a, dict) else a or []):
+                    out.add(("algo", str(o.get("algoId"))))
+            except BinanceError as e:
+                if e.status != 404:
+                    raise
+            return out
+        except BinanceError as e:
+            log.warning("open orders %s: %s", symbol, e)
+            return None
+
     async def _cancel_own(self, symbol: str, orders: dict) -> None:
         """只撤機器人自己掛的單（止損、TP1、TP3），不動同一個幣的其他掛單。"""
         for k in ("sl", "tp1", "tp3"):
@@ -535,7 +551,19 @@ class Trader:
             await self._cancel_own(symbol, orders)
             await self._finish(row, sig, info)
             return
-        if not row["be_moved"] and row["tp1_qty"] and abs(amt) < (row["qty"] or 0) - float(info["step"]) / 2:
+        live = await self._live_ids(symbol)
+
+        def alive(o: dict | None) -> bool:
+            return bool(o) and live is not None and (o.get("kind"), str(o.get("id"))) in live
+
+        reduced = abs(amt) < (row["qty"] or 0) - float(info["step"]) / 2
+        if not row["be_moved"] and row["tp1_qty"] and reduced and alive(orders.get("tp1")):
+            # 部位變少但 TP1 單還掛著 → 不是 TP1 成交，是使用者在 App 手動減倉；止損／止盈照舊，不移保本
+            if orders.get("manual_left") != abs(amt):
+                orders["manual_left"] = abs(amt)
+                self._update(row["id"], orders=orders, reason=f"偵測到手動減倉（剩 {abs(amt):g}），止損／止盈照舊")
+                self._say(f"✋ 實單手動減倉｜{row['market']}：剩 {abs(amt):g}，止損／止盈照舊")
+        elif not row["be_moved"] and row["tp1_qty"] and reduced:
             # TP1 已成交 → 止損移到進場價（保本），和模擬單一樣
             await self._cancel(symbol, orders.get("sl"))
             exit_side = "SELL" if amt > 0 else "BUY"
@@ -556,6 +584,21 @@ class Trader:
             self._update(row["id"], be_moved=1, orders=orders, reason="TP1 已成交，止損移到保本")
             self._say(f"🎯 實單 TP1 成交｜{row['market']}：剩餘 {abs(amt):g}，止損移到保本 {round_tick(row['entry'], info['tick'])}")
             return
+        if live is not None and orders.get("sl") and not alive(orders["sl"]):
+            # 止損單不見了（使用者在 App 撤掉）但部位還在 → 為了安全重新掛回（保本後掛保本價，否則原止損價）
+            level = row["entry"] if row["be_moved"] else row["stop"]
+            exit_side = "SELL" if amt > 0 else "BUY"
+            try:
+                orders["sl"] = await self._cond(symbol, exit_side, "STOP_MARKET", round_tick(level, info["tick"]), None, ps)
+                self._update(row["id"], orders=orders, reason=f"止損單被撤掉，已重新掛回 {round_tick(level, info['tick'])}")
+                self._say(f"🛡 實單止損被撤｜{row['market']}：已重新掛回 {round_tick(level, info['tick'])}"
+                          f"（不想讓機器人管這筆，請直接在 App 全部平倉）")
+            except BinanceError as e:
+                orders.pop("sl", None)
+                await self._cancel_own(symbol, orders)
+                await self._market_close(symbol, amt, info["step"], ps, cap=row["qty"])
+                await self._finish(row, sig, info, note=f"止損單被撤且價格已越過止損，市價平倉（{e}）")
+            return
         if sig.get("status") == "CLOSED":
             # 模擬單已出場（趨勢反轉、持有到期等）→ 實單跟著平倉
             await self._cancel_own(symbol, orders)
@@ -573,7 +616,8 @@ class Trader:
         except BinanceError as e:
             log.warning("userTrades %s: %s", row["symbol"], e)
         net = pnl - fee
-        reason = note or ("交易所出場" + (f"（模擬單：{sig.get('exit_reason')}）" if sig.get("exit_reason") else ""))
+        reason = note or ("交易所出場（止損／止盈成交或在 App 手動平倉）"
+                          + (f"（模擬單：{sig.get('exit_reason')}）" if sig.get("exit_reason") else ""))
         self._update(row["id"], status="CLOSED", closed_at=int(self.now_fn()), pnl_u=net, fee_u=fee,
                      exit_reason=sig.get("exit_reason"), reason=reason)
         self._say(f"{'🟢' if net >= 0 else '🔴'} 實單出場｜{row['market']} {'做多' if row['direction'] == 'LONG' else '做空'}："
