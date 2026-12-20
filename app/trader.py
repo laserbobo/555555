@@ -98,8 +98,9 @@ def tpe_day(ts: float) -> str:
 
 
 def funding_against(direction: str, rate_8h: float, limit: float) -> bool:
-    """做多時費率為正（多方付錢）、做空時為負（空方付錢）且超過門檻 → 反太多。"""
-    return rate_8h >= limit if direction == "LONG" else rate_8h <= -limit
+    """做多時費率為正（多方付錢）、做空時為負（空方付錢）且「超過」門檻 → 反太多（剛好等於門檻放行；
+    使用者 2026-12-20 門檻改 0.01%＝幣安基準費率，基準本身不算反太多）。"""
+    return rate_8h > limit + 1e-12 if direction == "LONG" else rate_8h < -limit - 1e-12
 
 
 def check_filters(sig: dict, funding: dict | None, settings: Settings) -> str | None:
@@ -116,7 +117,7 @@ def check_filters(sig: dict, funding: dict | None, settings: Settings) -> str | 
         return "每 1 小時結算資金費率的幣，先跳過"
     r = funding["rate_8h"]
     if funding_against(d, r, settings.trade_funding_max):
-        return f"資金費率 {r * 100:+.4f}%（8h）和方向反太多（門檻 {settings.trade_funding_max * 100:.2f}%）"
+        return f"資金費率 {r * 100:+.4f}%（8h）和方向反太多（上限 {settings.trade_funding_max * 100:.2f}%）"
     m = p.get("mtf") or {}
     if m.get("n") is None:
         return "沒有多周期共振資料"
@@ -237,7 +238,7 @@ class Trader:
                 "notional_u": self.s.trade_margin_u * self.s.trade_leverage,
                 "max_positions": self.s.trade_max_positions, "daily_loss_u": self.s.trade_daily_loss_u,
                 "funding_max": self.s.trade_funding_max, "min_mtf": self.s.trade_min_mtf,
-                "max_stop_pct": self.s.trade_max_stop_pct,
+                "max_stop_pct": self.s.trade_max_stop_pct, "core_only": self.s.trade_core_only,
                 "open": len(self._open_rows()), "today_pnl_u": self.today_pnl(),
                 "web_toggle": bool(self.s.trade_admin_token)}
 
@@ -400,6 +401,11 @@ class Trader:
         if self._seen(sig["id"]):
             return None
         symbol = (getattr(market, "symbols", None) or {}).get("binance") or f"{sig['market']}USDT"
+        if self.s.trade_core_only:
+            from app.markets import CORE
+            kind = getattr(market, "kind", None)
+            if (kind or "core") != "core" or sig["market"] not in {m.key for m in CORE if m.kind == "core"}:
+                return None   # 使用者 2026-12-20：只下主幣；雷達／自選幣不下、也不記一列
         b = self.blocked_reason()
         if b is not None:
             # 開關沒開時不記錄（避免每筆訊號都塞一列）；只記「開著但被條件擋下」的
@@ -742,7 +748,10 @@ def _cli() -> None:
                 print("手動／其他部位（機器人不會碰、也不會在這些幣下單）：" + ("、".join(ext) if ext else "沒有"))
                 f = await t._funding("BTCUSDT")
                 print(f"BTC 資金費率（8h）：{f['rate_8h'] * 100:+.4f}%")
-                print(f"下單條件：止損 ≤ {s.trade_max_stop_pct:g}%｜資金費率反向 < {s.trade_funding_max * 100:.2f}%（8h）"
+                from app.markets import CORE
+                coins = " ".join(m.key for m in CORE if m.kind == "core")
+                print("下單幣種：" + (f"只下主幣 {coins}" if s.trade_core_only else "主幣＋雷達／自選幣"))
+                print(f"下單條件：止損 ≤ {s.trade_max_stop_pct:g}%｜資金費率反向不超過 {s.trade_funding_max * 100:.2f}%（8h）"
                       f"｜不做每小時結算的幣｜共振 ≥ {s.trade_min_mtf}/4｜資金流中性或有利")
                 print(f"風控：每筆 {s.trade_margin_u:,.0f} U × {s.trade_leverage:g} 倍｜最多 {s.trade_max_positions} 筆"
                       f"｜當日虧損上限 {s.trade_daily_loss_u:,.0f} U")

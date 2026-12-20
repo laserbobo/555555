@@ -105,6 +105,12 @@ def sig(**kw):
 
 class M:
     symbols = {"binance": "BTCUSDT"}
+    kind = "core"
+
+
+class Radar:
+    symbols = {"binance": "PEPEUSDT"}
+    kind = "radar"
 
 
 def run(c):
@@ -122,9 +128,10 @@ def test_filters():
     ok = {"rate_8h": 0.0001, "interval_h": 8}
     assert check_filters(sig(), ok, s) is None
     assert "1 小時" in check_filters(sig(), {"rate_8h": 0.0, "interval_h": 1}, s)
-    assert "反太多" in check_filters(sig(), {"rate_8h": 0.0005, "interval_h": 8}, s)
+    assert "反太多" in check_filters(sig(), {"rate_8h": 0.00011, "interval_h": 8}, s)
+    assert check_filters(sig(), {"rate_8h": 0.0001, "interval_h": 8}, s) is None      # 剛好基準 0.01% 放行
     assert check_filters(sig(), {"rate_8h": -0.002, "interval_h": 8}, s) is None   # 做多、費率負 → 對我們有利
-    assert "反太多" in check_filters(sig(direction="SHORT"), {"rate_8h": -0.0006, "interval_h": 4}, s)
+    assert "反太多" in check_filters(sig(direction="SHORT"), {"rate_8h": -0.0002, "interval_h": 4}, s)
     assert "共振" in check_filters(sig(params={"paper": True, "mtf": {"n": 2}, "cvd": {"word": "有利"}}), ok, s)
     assert "資金流不利" in check_filters(sig(params={"paper": True, "mtf": {"n": 4}, "cvd": {"word": "不利", "text": ""}}), ok, s)
     assert check_filters(sig(params={"paper": True, "mtf": {"n": 4}, "cvd": {"word": "中性"}}), ok, s) is None
@@ -329,3 +336,9 @@ def test_stop_over_8pct_skipped():
     t, _, _ = mk(ex)
     run(t.execute(sig(stop=92.5), M()))
     assert t.rows()[0]["status"] == "SKIPPED" and "現價" in t.rows()[0]["reason"] and ex.pos == 0
+
+
+def test_core_only():
+    ex = FakeEx()
+    t, _, _ = mk(ex)
+    assert run(t.execute(sig(market="PEPE"), Radar())) is None and t.rows() == [] and ex.calls == []

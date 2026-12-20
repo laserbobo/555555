@@ -99,7 +99,7 @@ function renderSummary(data) {
   const ov = state.overview;
   const pr = ov.paper_rule || {};
   $("#perf-title").textContent = "即時模擬單績效（上線後自動開的模擬單，非真實下單）";
-  $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：${(ov.paper_strategies || []).length ? "策略為使用者採用的 " + ov.paper_strategies.map((k) => ov.strategies[k] || k).join("、") + "、" : ""}${pr.any_grade ? "不限四道門等級" : "等級 " + (pr.grades || []).join("、")}、止損 ≤ 10%${pr.radar ? "（雷達小幣的模擬單另計，見下方）" : "、不是雷達自動加入的幣"}。不符合的標「不開模擬單」（目前 ${data.watch_count || 0} 筆），不算進損益。回測結果在下方「回測與驗證」。`;
+  $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：${(ov.paper_strategies || []).length ? "策略為使用者採用的 " + ov.paper_strategies.map((k) => ov.strategies[k] || k).join("、") + "、" : ""}${pr.any_grade ? "不限四道門等級" : "等級 " + (pr.grades || []).join("、")}、止損 ≤ 10%${pr.radar ? "（雷達小幣的模擬單另計，見下方）" : "、不是雷達自動加入的幣"}。不符合的標「不開模擬單」（目前 ${data.watch_count || 0} 筆），不算進損益。下面卡片的勝率、損益、曲線只算主幣「已結束」的單；進行中與雷達小幣的單不算在內。回測結果在下方「回測與驗證」。`;
   renderTrial(data.trial || {}, data.radar_paper);
   const show = data.available && (s.closed > 0 || s.open > 0);
   $("#perf-body").hidden = !show;
@@ -109,8 +109,10 @@ function renderSummary(data) {
     renderRecent(data.recent);
     return;
   }
+  const rpS = data.radar_paper && data.radar_paper.summary;
   $("#cards").innerHTML = [
-    card("訊號數", s.closed, `贏 ${s.wins}・輸 ${s.losses}・進行中 ${s.open}`),
+    // v0.4.110（JIM 2026-12-20「怎算起來超過 12 筆」）：這格只數主幣「已結束」的單；進行中、雷達小幣另列，寫明白
+    card("已結束單數（主幣）", s.closed, `贏 ${s.wins}・輸 ${s.losses}<br>未計入：進行中 ${s.open} 筆${rpS ? `、雷達小幣 ${rpS.closed + (rpS.open || 0)} 筆（已結束 ${rpS.closed}・進行中 ${rpS.open || 0}）` : ""}<br>全部模擬單合計 ${s.closed + s.open + (rpS ? rpS.closed + (rpS.open || 0) : 0)} 筆`),
     card("勝率（碰到 TP1）", pct(s.tp1_rate), "曾經碰到第一目標的比例"),
     card("勝率（最終出場）", pct(s.win_rate), "扣成本後最終仍賺錢的比例"),
     card("平均每筆", uR(s.avg_r), `未扣成本 ${money(s.avg_gross_r)}`, cls(s.avg_r)),
@@ -392,9 +394,9 @@ function renderTrial(tr, rp) {
   const rr = rp ? Object.values(rp.by_strategy || {}) : [];
   // v0.4.95：雷達小幣是另一批單，移到主績效（卡片、曲線）下面自成一區，附合計列，筆數拆成「已結束／進行中」兩欄，避免看起來跟上面卡片是同一組
   const rs = rp ? rp.summary || {} : null;
-  const rrow = (name, s, b) => `<tr${b ? ' class="b"' : ""}><td>${b ? "<b>" + esc(name) + "</b>" : esc(name)}</td><td>${s.closed} 筆</td><td>${s.open || 0} 筆</td><td>${pct(s.win_rate)}</td><td class="${cls(s.total_r)}">${s.closed ? uR(s.total_r) : "—"}</td></tr>`;
-  $("#radar-paper").innerHTML = !rp ? "" : `<h3 class="h3">雷達小幣模擬單（另計） <small class="mut">（策略通過、止損 ≤ 10% 的雷達小幣也開；這是另一批單，不算進上面的卡片與曲線。勝率、損益只算已結束的單）</small></h3>
-    <div class="panel"><table class="tbl"><thead><tr><th>策略</th><th>已結束</th><th>進行中</th><th>勝率</th><th>合計損益</th></tr></thead><tbody>` +
+  const rrow = (name, s, b) => `<tr${b ? ' class="b"' : ""}><td>${b ? "<b>" + esc(name) + "</b>" : esc(name)}</td><td>${s.closed} 筆</td><td>${s.open || 0} 筆</td><td>${pct(s.tp1_win_rate)}<div class="sm">勝 ${s.tp1_wins || 0}・負 ${s.tp1_losses || 0}${s.tp1_open_hit ? `（含進行中已碰 TP1 ${s.tp1_open_hit}）` : ""}</div></td><td class="${cls(s.total_r)}">${s.closed ? uR(s.total_r) : "—"}</td></tr>`;
+  $("#radar-paper").innerHTML = !rp ? "" : `<h3 class="h3">雷達小幣模擬單（另計） <small class="mut">（策略通過、止損 ≤ 10% 的雷達小幣也開；這是另一批單，不算進上面的卡片與曲線。勝率：碰到 TP1 就算勝，之後回保本或止損也算勝，進行中但已碰 TP1 的也算；沒碰 TP1 就結束的算負。合計損益照實際出場價、已扣成本，只算已結束的單）</small></h3>
+    <div class="panel"><table class="tbl"><thead><tr><th>策略</th><th>已結束</th><th>進行中</th><th>勝率（碰 TP1 算勝）</th><th>合計損益</th></tr></thead><tbody>` +
     (rr.length ? rr.map((t) => rrow(t.name, t.summary)).join("") + (rr.length > 1 ? rrow("雷達合計", rs, true) : "")
       : '<tr><td colspan="5" class="mut">還沒有雷達小幣模擬單</td></tr>') + "</tbody></table></div>";
   $("#trial").innerHTML = (!rows.length ? "" : `<h3 class="h3">試驗組・樣本不足 <small class="mut">（你指定照開模擬單；損益另計，不算進上面的績效，也不跳通知）</small></h3>
@@ -1091,7 +1093,7 @@ function renderTrade(d) {
   const st = s.active ? "<b class=\"pos\">運作中</b>" : "<b class=\"neg\">停止</b>（" + esc(s.blocked || "") + "）";
   $("#trade-head").innerHTML = `${env}｜${st}<br>每筆保證金 ${intU(s.margin_u)} U × ${s.leverage} 倍（逐倉，名目 ${intU(s.notional_u)} U）｜` +
     `持倉 ${s.open}/${s.max_positions}｜今天已實現 <span class="${cls(s.today_pnl_u)}">${num(s.today_pnl_u)} U</span>（虧損上限 ${intU(s.daily_loss_u)} U）｜` +
-    `止損 ≤ ${s.max_stop_pct}%｜資金費率門檻 ${(s.funding_max * 100).toFixed(2)}%（8h）｜共振 ≥ ${s.min_mtf}/4`;
+    `${s.core_only ? "只下主幣｜" : ""}止損 ≤ ${s.max_stop_pct}%｜資金費率反向上限 ${(s.funding_max * 100).toFixed(2)}%（8h）｜共振 ≥ ${s.min_mtf}/4`;
   $("#trade-ctl").hidden = !s.web_toggle;
   const tok = $("#trade-token"); if (!tok.value) tok.value = localStorage.getItem("tradeToken") || "";
   const rows = (d.rows || []).map((x) => {
