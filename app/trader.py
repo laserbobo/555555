@@ -106,6 +106,10 @@ def check_filters(sig: dict, funding: dict | None, settings: Settings) -> str | 
     """四個下單條件。全部通過回傳 None，否則回傳跳過原因（中文）。"""
     p = sig.get("params") or {}
     d = sig["direction"]
+    if sig.get("entry"):
+        sl = abs(sig["entry"] - sig["stop"]) / sig["entry"] * 100
+        if sl > settings.trade_max_stop_pct:
+            return f"止損 {sl:.1f}% 超過 {settings.trade_max_stop_pct:g}%"
     if not funding or funding.get("rate_8h") is None:
         return "拿不到資金費率"
     if int(funding.get("interval_h") or 8) == 1:
@@ -233,6 +237,7 @@ class Trader:
                 "notional_u": self.s.trade_margin_u * self.s.trade_leverage,
                 "max_positions": self.s.trade_max_positions, "daily_loss_u": self.s.trade_daily_loss_u,
                 "funding_max": self.s.trade_funding_max, "min_mtf": self.s.trade_min_mtf,
+                "max_stop_pct": self.s.trade_max_stop_pct,
                 "open": len(self._open_rows()), "today_pnl_u": self.today_pnl(),
                 "web_toggle": bool(self.s.trade_admin_token)}
 
@@ -450,6 +455,11 @@ class Trader:
             sgn = 1 if d == "LONG" else -1
             if (sig["stop"] - mark) * sgn >= 0 or (sig["tp1"] - mark) * sgn <= 0:
                 self._update(rid, status="SKIPPED", reason="現價已越過止損或 TP1，不追單")
+                return rid
+            sl_now = abs(mark - sig["stop"]) / mark * 100
+            if sl_now > self.s.trade_max_stop_pct:
+                self._update(rid, status="SKIPPED",
+                             reason=f"以現價算止損 {sl_now:.1f}% 超過 {self.s.trade_max_stop_pct:g}%，不下單")
                 return rid
             r = await self.http("POST", "/fapi/v1/order", {"symbol": symbol, "side": side, "type": "MARKET",
                                                            "quantity": fmt_qty(qty, step), "newOrderRespType": "RESULT",
@@ -732,6 +742,10 @@ def _cli() -> None:
                 print("手動／其他部位（機器人不會碰、也不會在這些幣下單）：" + ("、".join(ext) if ext else "沒有"))
                 f = await t._funding("BTCUSDT")
                 print(f"BTC 資金費率（8h）：{f['rate_8h'] * 100:+.4f}%")
+                print(f"下單條件：止損 ≤ {s.trade_max_stop_pct:g}%｜資金費率反向 < {s.trade_funding_max * 100:.2f}%（8h）"
+                      f"｜不做每小時結算的幣｜共振 ≥ {s.trade_min_mtf}/4｜資金流中性或有利")
+                print(f"風控：每筆 {s.trade_margin_u:,.0f} U × {s.trade_leverage:g} 倍｜最多 {s.trade_max_positions} 筆"
+                      f"｜當日虧損上限 {s.trade_daily_loss_u:,.0f} U")
                 print("開關狀態：" + (t.blocked_reason() or "可以下單"))
     try:
         asyncio.run(run())

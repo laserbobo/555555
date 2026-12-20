@@ -319,3 +319,13 @@ def test_drill_cleans_up_when_be_triggers():
     assert run(t.test_run("BTC", "LONG", say=out.append)) is True
     assert ex.pos == 0 and ex.algos == {}
     assert t.rows()[0]["status"] == "CLOSED"
+
+
+def test_stop_over_8pct_skipped():
+    ok = {"rate_8h": 0.0, "interval_h": 8}
+    assert "8%" in check_filters(sig(stop=91.0), ok, S())          # 9% 止損
+    assert check_filters(sig(stop=92.5), ok, S()) is None          # 7.5%
+    ex = FakeEx(mark=101.5)                                         # 進場價 100、止損 92.5 → 現價算 8.9%
+    t, _, _ = mk(ex)
+    run(t.execute(sig(stop=92.5), M()))
+    assert t.rows()[0]["status"] == "SKIPPED" and "現價" in t.rows()[0]["reason"] and ex.pos == 0

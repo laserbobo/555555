@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [0.4.109] - 2026-12-20
+### Added
+- 自動下單新規則：止損距離超過 8% 不下實單（`TRADE_MAX_STOP_PCT`，訊號進場價與下單前現價各算一次）；模擬持倉與通知的 10% 上限不變。`--check` 列出全部下單條件與風控。
+
 ## [0.4.108] - 2026-12-19
 ### Added
 - R020 4H 雙孕線突破策略 `app/inside2.py`（取自 Trader-Archives「華爾街沒有名字」推文概念，自行量化）：只供研究回測，未接即時、通知、模擬單、網頁。結果見 `docs/knowledge/references/R020-trader-archives-double-inside-bar.md`。
