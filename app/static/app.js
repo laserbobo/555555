@@ -394,9 +394,9 @@ function renderTrial(tr, rp) {
   const rr = rp ? Object.values(rp.by_strategy || {}) : [];
   // v0.4.95：雷達小幣是另一批單，移到主績效（卡片、曲線）下面自成一區，附合計列，筆數拆成「已結束／進行中」兩欄，避免看起來跟上面卡片是同一組
   const rs = rp ? rp.summary || {} : null;
-  const rrow = (name, s, b) => `<tr${b ? ' class="b"' : ""}><td>${b ? "<b>" + esc(name) + "</b>" : esc(name)}</td><td>${s.closed} 筆</td><td>${s.open || 0} 筆</td><td>${pct(s.win_rate)}</td><td class="${cls(s.total_r)}">${s.closed ? uR(s.total_r) : "—"}</td></tr>`;
-  $("#radar-paper").innerHTML = !rp ? "" : `<h3 class="h3">雷達小幣模擬單（另計） <small class="mut">（策略通過、止損 ≤ 10% 的雷達小幣也開；這是另一批單，不算進上面的卡片與曲線。勝率、損益只算已結束的單）</small></h3>
-    <div class="panel"><table class="tbl"><thead><tr><th>策略</th><th>已結束</th><th>進行中</th><th>勝率</th><th>合計損益</th></tr></thead><tbody>` +
+  const rrow = (name, s, b) => `<tr${b ? ' class="b"' : ""}><td>${b ? "<b>" + esc(name) + "</b>" : esc(name)}</td><td>${s.closed} 筆</td><td>${s.open || 0} 筆</td><td>${pct(s.tp1_win_rate)}<div class="sm">勝 ${s.tp1_wins || 0}・負 ${s.tp1_losses || 0}${s.tp1_open_hit ? `（含進行中已碰 TP1 ${s.tp1_open_hit}）` : ""}</div></td><td class="${cls(s.total_r)}">${s.closed ? uR(s.total_r) : "—"}</td></tr>`;
+  $("#radar-paper").innerHTML = !rp ? "" : `<h3 class="h3">雷達小幣模擬單（另計） <small class="mut">（策略通過、止損 ≤ 10% 的雷達小幣也開；這是另一批單，不算進上面的卡片與曲線。勝率：碰到 TP1 就算勝，之後回保本或止損也算勝，進行中但已碰 TP1 的也算；沒碰 TP1 就結束的算負。合計損益照實際出場價、已扣成本，只算已結束的單）</small></h3>
+    <div class="panel"><table class="tbl"><thead><tr><th>策略</th><th>已結束</th><th>進行中</th><th>勝率（碰 TP1 算勝）</th><th>合計損益</th></tr></thead><tbody>` +
     (rr.length ? rr.map((t) => rrow(t.name, t.summary)).join("") + (rr.length > 1 ? rrow("雷達合計", rs, true) : "")
       : '<tr><td colspan="5" class="mut">還沒有雷達小幣模擬單</td></tr>') + "</tbody></table></div>";
   $("#trial").innerHTML = (!rows.length ? "" : `<h3 class="h3">試驗組・樣本不足 <small class="mut">（你指定照開模擬單；損益另計，不算進上面的績效，也不跳通知）</small></h3>

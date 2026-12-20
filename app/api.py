@@ -352,11 +352,22 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             sm.pop("equity"), sm.pop("monthly")
             trial[k] = {"name": STRATEGY_NAMES.get(k, k), "summary": sm, "backtest_n": bt_n.get(k),
                         "need": WF_MIN_TOTAL, "verdict": _validation(store).get(k, "尚未驗證")}
-        rsum = summarise(radar_sigs)
+        def tp1_win(sm: dict, rows: list[dict]) -> dict:
+            """雷達小幣（JIM 2026-12-20）：碰到 TP1 就算勝，之後保本或止損也一樣；進行中但已碰 TP1 的也算勝。
+            損益金額照實際出場，不改。主幣統計不用這個口徑。"""
+            done = [x for x in rows if x["status"] == "CLOSED" and x["net_r"] is not None]
+            hit_open = [x for x in rows if x["status"] == "OPEN" and x.get("tp1_hit")]
+            wins = sum(1 for x in done if x.get("tp1_hit")) + len(hit_open)
+            n = len(done) + len(hit_open)
+            sm.update(tp1_wins=wins, tp1_losses=n - wins, tp1_open_hit=len(hit_open),
+                      tp1_win_rate=round(wins / n, 4) if n else None)
+            return sm
+        rsum = tp1_win(summarise(radar_sigs), radar_sigs)
         rsum.pop("equity"), rsum.pop("monthly")
         rper = {}
         for k in sorted({x["strategy"] for x in radar_sigs}):
-            sm = summarise([x for x in radar_sigs if x["strategy"] == k])
+            rows = [x for x in radar_sigs if x["strategy"] == k]
+            sm = tp1_win(summarise(rows), rows)
             sm.pop("equity"), sm.pop("monthly")
             rper[k] = {"name": STRATEGY_NAMES.get(k, k), "summary": sm}
         per = {k: summarise([x for x in paper if x["strategy"] == k]) for k in STRATEGIES}
