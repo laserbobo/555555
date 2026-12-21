@@ -581,6 +581,8 @@ class Engine:
         # 有未結束訊號的幣一定留著（不受 radar_signal_max 限制），否則會停止掃描：
         # 止損／止盈不再結算、持倉現價也停在最後一次掃描（2026-12-18 修）
         held, fresh = {}, {}
+        for coin in self._orphan_open_coins():
+            seen.setdefault(coin, now)   # 已經掉出名單、但還有進行中單的幣（2026-12-21 FARTCOIN）也要留
         for coin, ts in seen.items():
             if self.store.signals(market=coin, status="OPEN", include_hidden=True):
                 held[coin] = ts
@@ -594,6 +596,31 @@ class Engine:
     def restore_radar_markets(self) -> None:
         if self.s.radar_signals:
             set_radar_markets(list(json.loads(self.store.get_meta("radar_markets") or "{}")))
+        self._adopt_orphans()
+
+    def _orphan_open_coins(self) -> list[str]:
+        """有進行中即時單、卻不在任何掃描名單（固定、自選、雷達、已移出主幣）的幣。
+        2026-12-21：FARTCOIN 12/18 空單在 12/18 修正前就掉出雷達名單，之後再也沒被掃描，
+        止盈／止損一直沒結算（網頁現價照樣有，因為現價直接向幣安要）。"""
+        out = []
+        for sg in self.store.signals(status="OPEN"):
+            k = sg["market"]
+            if sg["mode"] == "live" and k not in MARKET_BY_KEY and k not in RETIRED_BY_KEY and k not in out:
+                out.append(k)
+        return out
+
+    def _adopt_orphans(self) -> list[str]:
+        """把孤兒單的幣加回雷達掃描名單（只走幣安），讓它們照常結算到出場為止。"""
+        orphans = self._orphan_open_coins()
+        if orphans:
+            keep = json.loads(self.store.get_meta("radar_markets") or "{}")
+            now = int(self.now_fn())
+            for c in orphans:
+                keep.setdefault(c, now)
+            self.store.set_meta("radar_markets", json.dumps(keep))
+            set_radar_markets(list(keep))
+            log.warning("進行中單的幣不在掃描名單，已加回：%s", ",".join(orphans))
+        return orphans
 
     @staticmethod
     def level_touched(sig: dict, price: float) -> bool:
@@ -636,6 +663,10 @@ class Engine:
 
     async def scan_all(self) -> list[dict]:
         out = []
+        try:
+            self._adopt_orphans()
+        except Exception:  # noqa: BLE001
+            log.exception("adopt orphans")
         for m in MARKETS:
             try:
                 async with self.scan_lock:

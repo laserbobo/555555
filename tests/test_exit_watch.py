@@ -50,3 +50,30 @@ def test_watch_exits_rescans_once_per_cooldown():
     assert asyncio.run(eng.watch_exits({sym: 0.0642})) == [m.key]
     assert asyncio.run(eng.watch_exits({sym: 0.0642})) == []   # 冷卻中不重複掃
     assert calls == [m.key]
+
+
+def test_orphan_open_signal_coin_is_scanned_again():
+    """FARTCOIN（2026-12-21）：進行中單的幣掉出雷達名單後要自動加回掃描。"""
+    import json
+    from app.markets import MARKET_BY_KEY, set_radar_markets
+
+    class St:
+        meta = {}
+        def signals(self, status=None, **_):
+            return [{"market": "FARTCOIN", "mode": "live", "status": "OPEN"},
+                    {"market": "OLDBT", "mode": "backtest", "status": "OPEN"}]
+        def get_meta(self, k):
+            return self.meta.get(k)
+        def set_meta(self, k, v):
+            self.meta[k] = v
+    eng = Engine.__new__(Engine)
+    eng.store = St()
+    eng.now_fn = lambda: 1000
+    try:
+        assert eng._adopt_orphans() == ["FARTCOIN"]
+        assert "FARTCOIN" in MARKET_BY_KEY and "OLDBT" not in MARKET_BY_KEY
+        assert MARKET_BY_KEY["FARTCOIN"].symbols["binance"] == "FARTCOINUSDT"
+        assert "FARTCOIN" in json.loads(eng.store.meta["radar_markets"])
+        assert eng._adopt_orphans() == []
+    finally:
+        set_radar_markets([])
