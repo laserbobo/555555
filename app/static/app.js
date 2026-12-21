@@ -329,7 +329,7 @@ async function refreshOpen() {
   state.floats = d.floats || {};
   renderOpen(d.positions);
   if (state.recent) renderRecent(state.recent);
-  renderRadar();   // 雷達小幣的浮動損益跟著現價更新
+  renderRadarPaper();   // 雷達小幣的浮動損益跟著現價更新
   const mini = document.getElementById("mini-sig");   // 訊號詳情開著：小圖的現價線跟著更新
   if (mini && state.modalSig && livePx(state.modalSig)) mini.outerHTML = miniChart(state.modalSig);
   const nowEl = document.getElementById("sig-now");
@@ -392,7 +392,7 @@ function renderByStrategy(by) {
 
 // 雷達小幣模擬單（另計）。v0.4.117（JIM 2026-12-21）：損益拆成「已實現（已結束的單）／浮動（進行中的單用現價算）／合計（含浮動）」；
 // JIM 補充：進行中已碰 TP1 的單，TP1 已出場那段算進已實現。浮動只算剩餘倉位，15 秒跟著持倉一起更新。勝負仍是「碰到 TP1 算勝」。
-function renderRadar() {
+function renderRadarPaper() {
   const rp = state.radar;
   const el = $("#radar-paper");
   if (!rp) { el.innerHTML = ""; return; }
@@ -427,7 +427,7 @@ function renderRadar() {
 function renderTrial(tr, rp) {
   const rows = Object.values(tr);
   state.radar = rp || null;
-  renderRadar();
+  renderRadarPaper();
   $("#trial").innerHTML = (!rows.length ? "" : `<h3 class="h3">試驗組・樣本不足 <small class="mut">（你指定照開模擬單；損益另計，不算進上面的績效，也不跳通知）</small></h3>
     <div class="panel"><table class="tbl"><thead><tr><th>策略</th><th>模擬單</th><th>勝率</th><th>合計損益</th><th>回測樣本</th></tr></thead><tbody>` +
     rows.map((t) => { const s = t.summary; return `<tr><td>${esc(t.name)}<div class="sm">驗證：${esc(t.verdict)}</div></td><td>${s.closed} 筆${s.open ? `（進行中 ${s.open}）` : ""}</td><td>${pct(s.win_rate)}</td>
