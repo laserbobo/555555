@@ -3,6 +3,8 @@ const state = { market: "", mode: "live", strategy: "", overview: null, bt: null
 const $ = (s) => document.querySelector(s);
 const TZ = "Asia/Taipei";
 
+// 現價時間到秒（台灣時間），看得出價格有沒有在跳
+function twSec(ts) { return ts ? new Date(ts * 1000).toLocaleTimeString("en-GB", { timeZone: TZ, hour12: false }) : ""; }
 function tw(ts, withYear) {
   if (!ts) return "—";
   const d = new Date(ts * 1000);
@@ -69,6 +71,22 @@ function stateText(st) {
 function shownMarkets() {
   return state.overview.markets.filter((m) => state.market ? m.key === state.market : m.kind !== "radar");
 }
+function quoteHtml(p, ch) {
+  return `${num(p)} <span class="${cls(ch)}" style="font-size:13px">${ch === undefined || ch === null ? "" : (ch > 0 ? "+" : "") + ch.toFixed(2) + "%"}</span>`;
+}
+// v0.4.126（JIM 2026-12-21「現價沒有即時更新」）：報價列原本跟排程掃描（每 5 分鐘）走，現在每 5 秒要一次最新成交價
+async function refreshQuotes() {
+  const d = await getJSON("/api/quotes");
+  const q = d.quotes || {};
+  (state.overview ? state.overview.markets : []).forEach((m) => {
+    const x = q[m.key];
+    if (!x || !x.price) return;
+    m.status = m.status || {};
+    m.status.ticker = { ...(m.status.ticker || {}), price: x.price, change_24h_pct: x.change_24h_pct };
+    const el = document.querySelector(`#market-strip .mkt[data-m="${m.key}"] .p`);
+    if (el) el.innerHTML = quoteHtml(x.price, x.change_24h_pct);
+  });
+}
 function renderStrip() {
   const list = shownMarkets();
   $("#market-strip").innerHTML = list.map((m) => {
@@ -77,7 +95,7 @@ function renderStrip() {
     const ch = t.change_24h_pct;
     return `<div class="mkt" data-m="${m.key}">
       <div class="n">${esc(m.name)}${chartBtn(m.key)}</div>
-      <div class="p">${num(t.price)} <span class="${cls(ch)}" style="font-size:13px">${ch === undefined || ch === null ? "" : (ch > 0 ? "+" : "") + ch.toFixed(2) + "%"}</span></div>
+      <div class="p">${quoteHtml(t.price, ch)}</div>
       <div class="m">資金費率 ${t.funding_rate === null || t.funding_rate === undefined ? "—" : (t.funding_rate * 100).toFixed(4) + "%"}・OI ${t.open_interest_usd ? "$" + (t.open_interest_usd / 1e6).toFixed(1) + "M" : "—"}</div>
       <div class="m">來源 ${esc(st.source || "—")}・${esc(stateText(st))}</div>
       ${st.state === "NO_DATA" && st.errors ? `<div class="m neg">${st.errors.map(esc).join("<br>")}</div>` : ""}
@@ -327,7 +345,7 @@ function renderOpen(rows) {
   $("#open").innerHTML = "<thead><tr><th>開單</th><th>標的／策略</th><th>計畫（進場・止損・目標）</th><th>現價</th><th>浮動損益（U／%）</th></tr></thead><tbody>" +
     (list.length ? list.map((x) => `<tr data-id="${x.id}"><td>${tw(x.detected_at)}</td>
       <td><span class="${x.direction === "LONG" ? "pos" : "neg"}">${x.direction === "LONG" ? "多" : "空"}</span> ${esc(x.market_name)}<div class="sm">${esc(x.strategy_name)} ${gradeTag(x.grade, x)}${x.trial ? ' <span class="tag to">試驗組</span>' : ""}${x.mtf ? " " + mtfTag(x.mtf, x.direction) : ""}${x.cvd ? " " + cvdTag(x.cvd) : ""}${x.realized !== null && x.realized !== undefined ? ` <span class="tag tp1">TP1 已出 ${x.tp1_frac ? Math.round(x.tp1_frac * 100) + "%" : "一半"}</span>` : ""}</div></td>
-      <td class="sm">${planText(x)}</td><td><span class="${pxCls(x, x.price)}">${num(x.price)}</span>${x.price_ts ? `<div class="sm">${tw(x.price_ts).slice(-5)}</div>` : ""}</td><td>${floatCell(x)}</td></tr>`).join("")
+      <td class="sm">${planText(x)}</td><td><span class="${pxCls(x, x.price)}">${num(x.price)}</span>${x.price_ts ? `<div class="sm">${twSec(x.price_ts)}</div>` : ""}</td><td>${floatCell(x)}</td></tr>`).join("")
       : '<tr><td colspan="5" class="mut">目前沒有持倉中的模擬單（符合模擬單規則的即時訊號才會自動開單）</td></tr>') + "</tbody>";
   $("#open").querySelectorAll("tr[data-id]").forEach((tr) => { tr.style.cursor = "pointer"; tr.onclick = () => openSignal(tr.dataset.id); });
 }
@@ -398,7 +416,7 @@ function renderByStrategy(by) {
 }
 
 // 雷達小幣模擬單（另計）。v0.4.117（JIM 2026-12-21）：損益拆成「已實現（已結束的單）／浮動（進行中的單用現價算）／合計（含浮動）」；
-// JIM 補充：進行中已碰 TP1 的單，TP1 已出場那段算進已實現。浮動只算剩餘倉位，15 秒跟著持倉一起更新。勝負仍是「碰到 TP1 算勝」。
+// JIM 補充：進行中已碰 TP1 的單，TP1 已出場那段算進已實現。浮動只算剩餘倉位，5 秒跟著持倉一起更新。勝負仍是「碰到 TP1 算勝」。
 function renderRadarPaper() {
   const rp = state.radar;
   const el = $("#radar-paper");
@@ -425,7 +443,7 @@ function renderRadarPaper() {
     return `<tr${b ? ' class="b"' : ""}><td>${b ? "<b>" + esc(name) + "</b>" : esc(name)}</td><td>${s.closed} 筆</td><td>${s.open || 0} 筆</td><td>${pct(s.tp1_win_rate)}<div class="sm">勝 ${s.tp1_wins || 0}・負 ${s.tp1_losses || 0}${s.tp1_open_hit ? `（含進行中已碰 TP1 ${s.tp1_open_hit}）` : ""}</div></td>
       <td>${rcell}</td><td>${fcell}</td><td class="${cls(tot)}">${tot === null ? "—" : b ? "<b>" + uR(tot) + "</b>" : uR(tot)}</td></tr>`;
   };
-  el.innerHTML = `<h3 class="h3">雷達小幣模擬單（另計） <small class="mut">（策略通過、止損 ≤ 10% 的雷達小幣也開；這是另一批單，不算進上面的卡片與曲線。勝率：碰到 TP1 就算勝，之後回保本或止損也算勝，進行中但已碰 TP1 的也算；沒碰 TP1 就結束的算負。已實現損益＝已結束的單（照實際出場價）＋進行中單在 TP1 已出場的那一段，都已扣成本；剩餘倉位浮動＝進行中單還沒出場的部分用現價假設平倉，15 秒更新；合計＝已實現＋浮動）</small></h3>
+  el.innerHTML = `<h3 class="h3">雷達小幣模擬單（另計） <small class="mut">（策略通過、止損 ≤ 10% 的雷達小幣也開；這是另一批單，不算進上面的卡片與曲線。勝率：碰到 TP1 就算勝，之後回保本或止損也算勝，進行中但已碰 TP1 的也算；沒碰 TP1 就結束的算負。已實現損益＝已結束的單（照實際出場價）＋進行中單在 TP1 已出場的那一段，都已扣成本；剩餘倉位浮動＝進行中單還沒出場的部分用現價假設平倉，5 秒更新；合計＝已實現＋浮動）</small></h3>
     <div class="panel"><table class="tbl"><thead><tr><th>策略</th><th>已結束</th><th>進行中</th><th>勝率（碰 TP1 算勝）</th><th>已實現損益（含 TP1 已落袋）</th><th>剩餘倉位浮動</th><th>合計（含浮動）</th></tr></thead><tbody>` +
     (rr.length ? rr.map((t) => rrow(t.name, t.summary)).join("") + (rr.length > 1 ? rrow("雷達合計", rs, true) : "")
       : '<tr><td colspan="7" class="mut">還沒有雷達小幣模擬單</td></tr>') + "</tbody></table></div>";
@@ -477,7 +495,7 @@ function renderRecent(rows) {
   t.querySelectorAll("tbody tr[data-id]").forEach((tr) => tr.onclick = () => openSignal(tr.dataset.id));
 }
 
-// 訊號詳情小圖；進行中的單多畫一條「現價」線（跟持倉表同一個即時價，15 秒更新一次）
+// 訊號詳情小圖；進行中的單多畫一條「現價」線（跟持倉表同一個即時價，5 秒更新一次）
 function livePx(sig) {
   const f = sig && sig.status === "OPEN" && state.floats ? state.floats[sig.id] : null;
   return f && f.price ? f.price : null;
@@ -488,7 +506,7 @@ function nowCell(sig) {
   if (!f || !f.price) return '<span class="mut">更新中…</span>';
   // 百分比＝浮動損益（已扣手續費、滑價、資金費，含 TP1 已實現），和模擬持倉表同一個數字（使用者 2026-12-18）
   const d = f.float_r === null || f.float_r === undefined ? "" : ` <span class="${cls(f.float_r)}">（${fpct(f.float_r)}・已扣成本）</span>`;
-  return `<span class="${pxCls(sig, f.price)}">${px(f.price, sig.market)}</span>${d}${f.price_ts ? ` <span class="sm mut">${tw(f.price_ts).slice(-5)}</span>` : ""}`;
+  return `<span class="${pxCls(sig, f.price)}">${px(f.price, sig.market)}</span>${d}${f.price_ts ? ` <span class="sm mut">${twSec(f.price_ts)}</span>` : ""}`;
 }
 function miniChart(sig) {
   const cs = sig.candles;
@@ -1100,6 +1118,7 @@ async function refresh() {
     getJSON("/api/flows" + (state.market ? "?market=" + state.market : "")).then((d) => renderFlows(d.flows)).catch(() => {});
     if (radarMode) { getJSON("/api/radar").then(renderRadar).catch(() => {}); return; }
     renderStrip(); renderStrategySeg(); renderStates();
+    refreshQuotes().catch(() => {});
     refreshOpen().catch(() => {});
     getJSON("/api/trade").then(renderTrade).catch(() => {});
     loadBacktest().catch(() => {});
@@ -1151,7 +1170,8 @@ async function tradePost(url) {
 $("#trade-on").addEventListener("click", () => tradePost("/api/trade/switch?on=true"));
 $("#trade-off").addEventListener("click", () => tradePost("/api/trade/switch?on=false"));
 $("#trade-close").addEventListener("click", () => tradePost("/api/trade/close-all"));
-setInterval(() => { if (!document.hidden) refreshOpen().catch(() => {}); }, 15000);  // 持倉浮動損益 15 秒更新一次
+setInterval(() => { if (!document.hidden) { refreshOpen().catch(() => {}); refreshQuotes().catch(() => {}); } }, 5000);  // v0.4.126：現價 15 秒 → 5 秒
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { refreshOpen().catch(() => {}); refreshQuotes().catch(() => {}); } });  // 切回頁面立刻更新現價
 setInterval(pollFeed, 60000);
 
 // ---------------------------------------------------------------- 幣種圖表頁

@@ -53,6 +53,11 @@ class BinanceSource:
         t = await get_json(self.client, f"{BASE}/fapi/v1/ticker/price", {"symbol": symbol})
         return float(t["price"])
 
+    async def fetch_all_prices(self) -> dict[str, float]:
+        """所有合約的最新成交價，一次請求（權重 2）；網頁現價每 5 秒用這個，不用一檔一檔要。"""
+        rows = await get_json(self.client, f"{BASE}/fapi/v1/ticker/price", {})
+        return {r["symbol"]: float(r["price"]) for r in rows if r.get("price")}
+
     async def fetch_ticker(self, symbol: str) -> dict[str, Any]:
         t = await get_json(self.client, f"{BASE}/fapi/v1/ticker/24hr", {"symbol": symbol})
         price = float(t["lastPrice"])

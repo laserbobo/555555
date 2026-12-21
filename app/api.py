@@ -212,9 +212,22 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                     # 使用者 2026-12-21：4H 收盤後 10 秒就先掃一輪（訊號、TG、實單不用等下一輪），平時照舊每 5 分鐘
                     await asyncio.sleep(next_scan_wait(time.time(), engine.tf_sec, settings.scan_interval_sec))
             task = asyncio.create_task(loop())
+
+            async def exit_watch() -> None:
+                # v0.4.126：每 10 秒看現價，碰到止盈／止損價位就立刻重掃該市場（不等 5 分鐘一輪）
+                while True:
+                    await asyncio.sleep(10)
+                    try:
+                        px = await _binance_all()
+                        if px:
+                            await engine.watch_exits(px)
+                    except Exception:  # noqa: BLE001
+                        log.exception("exit watch failed")
+            watch_task = asyncio.create_task(exit_watch())
         yield
         if task:
             task.cancel()
+            watch_task.cancel()
         if _running():
             bt["cancel"] = True
             await _stop_proc()
@@ -393,22 +406,45 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         return {"flows": rows}
 
     px_cache: dict[str, tuple[float, float]] = {}  # market -> (取得時間, 價格)
+    PX_TTL = 5   # v0.4.126（JIM 2026-12-21「現價沒有即時更新」）：15 秒 → 5 秒
+    bulk: dict = {"t": 0.0, "px": {}, "lock": asyncio.Lock()}   # 幣安全市場價快取
+
+    async def _binance_all() -> dict[str, float]:
+        """幣安全部合約最新價，一次請求、5 秒內共用（多個瀏覽器同時開也只打一次）。"""
+        src = (state.get("sources") or {}).get("binance")
+        if not src or not hasattr(src, "fetch_all_prices"):
+            return {}
+        async with bulk["lock"]:
+            if time.time() - bulk["t"] >= PX_TTL:
+                try:
+                    bulk["px"] = await asyncio.wait_for(src.fetch_all_prices(), 6)
+                    bulk["t"] = time.time()
+                except Exception as e:  # noqa: BLE001
+                    log.info("bulk price: %s", e)
+                    bulk["px"], bulk["t"] = {}, 0.0
+            return bulk["px"]
 
     async def _live_prices(markets: set[str]) -> dict[str, tuple[float | None, float | None]]:
-        """持倉中標的的最新價：15 秒內取過就用快取，否則向該市場目前的資料來源即時要價；
-        要不到就退回排程掃描（每 5 分鐘）存下的報價。回傳 {market: (價格, 價格時間)}。"""
+        """持倉中標的的最新價：幣安的標的一次要全市場價（5 秒快取）；其他來源 5 秒內取過就用快取，
+        否則向該市場目前的資料來源即時要價；要不到就退回排程掃描存下的報價。回傳 {market: (價格, 價格時間)}。"""
         st = store.market_status()
         srcs = state.get("sources") or {}
+        allpx = await _binance_all() if markets else {}
         now = time.time()
 
         async def one(mk: str):
             hit = px_cache.get(mk)
-            if hit and now - hit[0] < 15:
+            if hit and now - hit[0] < PX_TTL:
                 return mk, (hit[1], hit[0])
             m, ms = MARKET_BY_KEY.get(mk), st.get(mk) or {}
             name = ms.get("source") if m and ms.get("source") in m.symbols else None
             if not name and srcs.get("binance") and (not m or "binance" in m.symbols):
                 name = "binance"   # 已不在掃描名單的雷達幣（或來源未記錄）：直接向幣安要價，不用舊快照
+            if name == "binance":
+                p = allpx.get(m.symbols["binance"] if m else f"{mk}USDT")
+                if p:
+                    px_cache[mk] = (bulk["t"], p)
+                    return mk, (p, bulk["t"])
             src = srcs.get(name)
             if src:
                 try:
@@ -425,6 +461,23 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             p = (ms.get("ticker") or {}).get("price")
             return mk, (p, ms.get("checked_at") or ms.get("updated_at"))
         return dict(await asyncio.gather(*(one(mk) for mk in markets)))
+
+    @app.get("/api/quotes")
+    async def quotes() -> dict:
+        """頂端報價列的即時價（v0.4.126，JIM 2026-12-21「現價沒有即時更新」）：
+        報價列原本只用排程掃描（每 5 分鐘）存下的 ticker；現在網頁每 5 秒來這裡要最新成交價
+        （與模擬持倉同一個 5 秒快取）。24h 漲跌用掃描時的 24h 開盤價換算；資金費率、OI 仍跟掃描。"""
+        keys = {m.key for m in MARKETS if m.kind != "radar"}
+        prices = await _live_prices(keys)
+        st = store.market_status()
+        out = {}
+        for mk, (p, pts) in prices.items():
+            t = (st.get(mk) or {}).get("ticker") or {}
+            ch, old = t.get("change_24h_pct"), t.get("price")
+            if p and old and ch is not None and ch > -100:
+                ch = (p / (old / (1 + ch / 100)) - 1) * 100
+            out[mk] = {"price": p, "price_ts": pts, "change_24h_pct": ch}
+        return {"quotes": out, "at": int(time.time())}
 
     @app.get("/api/open")
     async def open_positions() -> dict:

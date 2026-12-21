@@ -1,6 +1,7 @@
 """掃描流程：抓行情（含備援）→ 只用已收盤 K 線 → 偵測訊號 → 鎖定發布 → 事後評分 → 選擇性播報。"""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -9,7 +10,7 @@ from typing import Any, Callable
 from app.config import Settings
 from app.grading import grade
 from app.indicators import Candle
-from app.markets import MARKETS, MARKET_BY_KEY, RETIRED, Market, set_radar_markets
+from app.markets import MARKETS, MARKET_BY_KEY, RETIRED, RETIRED_BY_KEY, Market, set_radar_markets
 from app.sources.base import TF_SECONDS, Source, SourceError
 from app.flows import COOLDOWN_SEC, detect_events
 from app.studies import volflat
@@ -68,6 +69,9 @@ class Engine:
         self.executor = executor   # 幣安自動下單（app/trader.py）；和開單通知同一時間、同一批訊號
         self._notify_queue: list[tuple[int, Market]] = []
         self.now_fn = now_fn
+        # 同一時間只掃一個市場：排程掃描與「現價碰到價位就立刻重掃」（watch_exits）不會同時改同一筆單
+        self.scan_lock = asyncio.Lock()
+        self._exit_rescan_at: dict[str, float] = {}
         self.tf = settings.timeframe
         self.tf_sec = TF_SECONDS[self.tf]
 
@@ -591,11 +595,51 @@ class Engine:
         if self.s.radar_signals:
             set_radar_markets(list(json.loads(self.store.get_meta("radar_markets") or "{}")))
 
+    @staticmethod
+    def level_touched(sig: dict, price: float) -> bool:
+        """現價是否已碰到這筆進行中單的任一出場價位（止損、TP1～TP3；TP1 後的保本＝進場價）。"""
+        sgn = -1 if sig["direction"] == "SHORT" else 1
+        if (price - sig["stop"]) * sgn <= 0:
+            return True
+        if sig.get("tp1_hit") and (price - sig["entry"]) * sgn <= 0:
+            return True
+        tps = [sig.get("tp2"), sig.get("tp3")] + ([] if sig.get("tp1_hit") else [sig.get("tp1")])
+        return any(t and (price - t) * sgn >= 0 for t in tps)
+
+    async def watch_exits(self, prices: dict[str, float], cooldown: float = 60.0) -> list[str]:
+        """v0.4.126（JIM 2026-12-21：23:15 已碰 TP1，網頁與 TG 都沒跳）：排程掃描每 5 分鐘才一輪（加上
+        掃完全部市場的時間），止盈／止損最慢要等好幾分鐘才發現。這裡每 10 秒用幣安全市場最新價看一次
+        所有進行中的單，現價一碰到任何出場價位，就立刻重掃那個市場：判斷照舊用 K 線最高／最低價
+        （和回測、排程掃描同一套 grade），只是提早跑，所以出場價、損益、通知規則都不變。
+        prices：幣安合約代號 → 最新價。回傳這次重掃的市場。"""
+        due: dict[str, Market] = {}
+        now = time.time()
+        for sg in self.store.signals(status="OPEN"):
+            if sg["mode"] != "live" or sg["market"] in due:
+                continue
+            m = MARKET_BY_KEY.get(sg["market"]) or RETIRED_BY_KEY.get(sg["market"])
+            sym = m.symbols.get("binance") if m else None
+            p = prices.get(sym) if sym else None
+            if not p or now - self._exit_rescan_at.get(m.key, 0) < cooldown:
+                continue
+            if self.level_touched(sg, p):
+                due[m.key] = m
+        for key, m in due.items():
+            self._exit_rescan_at[key] = time.time()
+            log.info("exit watch: %s 現價碰到出場價位，立刻重掃", key)
+            try:
+                async with self.scan_lock:
+                    await self.scan_market(m)
+            except Exception:  # noqa: BLE001
+                log.exception("exit rescan %s failed", key)
+        return list(due)
+
     async def scan_all(self) -> list[dict]:
         out = []
         for m in MARKETS:
             try:
-                out.append(await self.scan_market(m))
+                async with self.scan_lock:
+                    out.append(await self.scan_market(m))
             except Exception as e:  # noqa: BLE001 — 單一市場失敗不影響其他市場
                 log.exception("scan %s failed", m.key)
                 out.append({"market": m.key, "state": "ERROR", "errors": [repr(e)]})
@@ -604,7 +648,8 @@ class Engine:
             if m.key in MARKET_BY_KEY or not self.store.signals(market=m.key, status="OPEN", include_hidden=True):
                 continue
             try:
-                await self.scan_market(m)
+                async with self.scan_lock:
+                    await self.scan_market(m)
             except Exception:  # noqa: BLE001
                 log.exception("retired scan %s failed", m.key)
         self.store.set_meta("last_scan", str(int(self.now_fn())))
