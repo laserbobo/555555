@@ -307,6 +307,13 @@ function gradeTag(g, x) {
   return `<span class="tag ${NOTIFY_GRADES.has(g) ? "tp2" : "be"}" title="四道門等級（只當參考標籤）">四道門 ${GRADE_WORD[g] || g}</span>`;
 }
 
+// v0.4.122（JIM 2026-12-21「四道門標題可以砍」）：最近訊號表不顯示一般的「四道門 A／C／空間不足」標籤；
+// 只留例外（舊規則、止損超過上限）。等級後端照算，詳情與規則都不動。
+function gradeNote(g, x) {
+  const t = gradeTag(g, x);
+  return t.includes("四道門") ? "" : t;
+}
+
 // 浮動損益：U 金額＋占倉位百分比（賺 +、虧 -，已扣手續費、滑價、資金費率）
 function fpct(x) { return x === null || x === undefined ? "—" : (x > 0 ? "+" : "") + (x * 100).toFixed(2) + "%"; }
 function floatCell(f, compact) {
@@ -378,8 +385,8 @@ function paperTag(x) {
   if (x.archived) return '<span class="tag late">舊規則・封存</span>';
   if (x.paper === undefined || x.confidence === undefined) return "";
   if (x.trial) return '<span class="tag to">試驗組模擬單</span>';
-  if (x.radar_paper && x.paper) return '<span class="tag open">雷達模擬單</span>';
-  return x.paper ? '<span class="tag open">模擬單</span>' : `<span class="tag be" title="${esc((x.paper_reason || "").replace(/^觀察：/, ""))}">不開模擬單</span>`;
+  // v0.4.122（JIM 2026-12-21）：「雷達模擬單」「模擬單」標籤拿掉；只留例外的「不開模擬單」
+  return x.paper ? "" : `<span class="tag be" title="${esc((x.paper_reason || "").replace(/^觀察：/, ""))}">不開模擬單</span>`;
 }
 
 function renderByStrategy(by) {
@@ -464,7 +471,7 @@ function renderRecent(rows) {
   t.innerHTML = "<thead><tr><th>時間</th><th>標的</th><th>方向</th><th>策略</th><th>SL／TP</th><th>結果</th><th>損益</th></tr></thead><tbody>" +
     (rows.length ? rows.map((s) => `<tr data-id="${s.id}"><td>${tw(s.bar_close_ts)}</td><td>${esc(marketName(s.market))}</td>
       <td class="${s.direction === "LONG" ? "pos" : "neg"}">${s.direction === "LONG" ? "多" : "空"}</td>
-      <td>${esc(state.overview.strategies[s.strategy] || s.strategy)}${s.grade ? " " + gradeTag(s.grade, s) : ""} ${confTag(s)} ${paperTag(s)}${s.mtf ? " " + mtfTag(s.mtf, s.direction) : ""}${s.cvd ? " " + cvdTag(s.cvd) : ""}</td><td class="sm">進場 ${px(s.entry, s.market)}<br><span class="neg">SL ${pctFrom(s, s.stop)}</span>・${targets(s).map(([k, v]) => `<span class="pos">${k} ${pctFrom(s, v)}</span>`).join("・")}</td><td>${resultTag(s)}</td>
+      <td class="strat">${esc(state.overview.strategies[s.strategy] || s.strategy)}${s.grade ? " " + gradeNote(s.grade, s) : ""} ${confTag(s)} ${paperTag(s)}${s.mtf ? " " + mtfTag(s.mtf, s.direction) : ""}${s.cvd ? " " + cvdTag(s.cvd) : ""}</td><td class="sm">進場 ${px(s.entry, s.market)}<br><span class="neg">SL ${pctFrom(s, s.stop)}</span>・${targets(s).map(([k, v]) => `<span class="pos">${k} ${pctFrom(s, v)}</span>`).join("・")}</td><td>${resultTag(s)}</td>
       <td class="${cls(s.net_r)}">${s.status === "OPEN" && state.floats[s.id] ? floatCell(state.floats[s.id], true) : s.net_r === null ? "" : uR(s.net_r)}</td></tr>`).join("")
       : '<tr><td colspan="7" class="mut">尚無訊號</td></tr>') + "</tbody>";
   t.querySelectorAll("tbody tr[data-id]").forEach((tr) => tr.onclick = () => openSignal(tr.dataset.id));

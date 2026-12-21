@@ -133,3 +133,8 @@ ul.checks li b{font-weight:500;margin-right:4px}
 .trade-ctl input{background:var(--chip);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 10px;width:130px}
 .trade-ctl .btn{margin-top:0}.btn.off{background:var(--chip);color:var(--text);border:1px solid var(--line)}
 #trade-head{margin-bottom:8px;line-height:1.6}
+/* v0.4.122：最近訊號表在 960px 內放得下，不用左右滑（策略欄換行、SL/TP 欄縮窄） */
+#recent td.strat{white-space:normal;line-height:1.7}
+#recent td.strat .tag{white-space:nowrap}
+#recent td.sm{min-width:0}
+#recent td,#recent th{padding-left:5px;padding-right:5px}
