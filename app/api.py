@@ -209,7 +209,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                             log.exception("radar failed")
                         store.set_meta("radar_at", str(int(time.time())))
                     # 回測永遠只在使用者按「執行回測」時才跑（舊的 BACKTEST_ENABLED 設定已失效）
-                    await asyncio.sleep(settings.scan_interval_sec)
+                    # 使用者 2026-12-21：4H 收盤後 10 秒就先掃一輪（訊號、TG、實單不用等下一輪），平時照舊每 5 分鐘
+                    await asyncio.sleep(next_scan_wait(time.time(), engine.tf_sec, settings.scan_interval_sec))
             task = asyncio.create_task(loop())
         yield
         if task:
@@ -801,6 +802,17 @@ def _one_time_cleanup(store: Store) -> None:
         if p.get("paper") or p.get("paper_if_pass"):
             store.set_params(s["id"], {**p, "paper": False, "paper_if_pass": False, "radar_paper": False,
                                        "paper_reason": "觀察：遲到（偵測晚於收盤 15 分鐘），不開模擬單（使用者 2026-12-11）"})
+
+
+CLOSE_SCAN_DELAY_SEC = 10   # 收盤後等幾秒再掃，讓交易所把剛收完的 K 線定稿
+
+
+def next_scan_wait(now: float, tf_sec: int, interval: int, delay: int = CLOSE_SCAN_DELAY_SEC) -> float:
+    """下一輪掃描前要睡多久：平時 interval 秒；若下一根 K 線收盤（＋delay 秒）比那更早到，就睡到那時。"""
+    wake = (int(now) // tf_sec + 1) * tf_sec + delay
+    if now < wake - tf_sec:          # 剛收盤、還沒到 delay 秒
+        wake -= tf_sec
+    return max(1.0, min(float(interval), wake - now))
 
 
 def _brief(s: dict) -> dict:
