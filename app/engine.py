@@ -573,25 +573,34 @@ class Engine:
 
     def _update_radar_markets(self, snap: dict, now: int) -> None:
         """雷達前段（RADAR_DEEP）的幣自動加入掃描，跑策略與模型；最後出現後保留 radar_keep_hours，
-        有未結束訊號的幣會留到訊號結束。最多 radar_signal_max 個。"""
+        最多 radar_signal_max 個。有即時進行中單的幣另外保留到單結束，不佔這些名額（JIM 2026-12-21）。"""
         seen = json.loads(self.store.get_meta("radar_markets") or "{}")
         for c in snap["coins"][: self.s.radar_deep]:
             if c.get("symbol") == c["coin"] + "USDT":
                 seen[c["coin"]] = now
-        # 有未結束訊號的幣一定留著（不受 radar_signal_max 限制），否則會停止掃描：
-        # 止損／止盈不再結算、持倉現價也停在最後一次掃描（2026-12-18 修）
-        held, fresh = {}, {}
-        for coin in self._orphan_open_coins():
-            seen.setdefault(coin, now)   # 已經掉出名單、但還有進行中單的幣（2026-12-21 FARTCOIN）也要留
-        for coin, ts in seen.items():
-            if self.store.signals(market=coin, status="OPEN", include_hidden=True):
-                held[coin] = ts
-            elif now - ts <= self.s.radar_keep_hours * 3600:
-                fresh[coin] = ts
-        room = max(0, self.s.radar_signal_max - len(held))
-        keep = {**held, **dict(sorted(fresh.items(), key=lambda kv: kv[1], reverse=True)[:room])}
+        # 有即時進行中單的幣一定留著，否則止損／止盈不再結算（2026-12-18、12-21 FARTCOIN）。
+        # v0.4.128（JIM 2026-12-21 選「維持 15，進行中單不佔名額」）：這些幣不佔 radar_signal_max；
+        # 只算即時單（mode=live），加入名單時補出來的回測歷史單不算——之前 15 格有 12 格被它們佔住，
+        # 熱度前 10 名有一半沒被掃到。
+        held = {c: seen.get(c, now) for c in self._live_open_coins()}
+        fresh = {coin: ts for coin, ts in seen.items()
+                 if coin not in held and now - ts <= self.s.radar_keep_hours * 3600}
+        keep = {**held, **dict(sorted(fresh.items(), key=lambda kv: kv[1], reverse=True)[: self.s.radar_signal_max])}
         self.store.set_meta("radar_markets", json.dumps(keep))
         set_radar_markets(list(keep))
+
+    def _live_open_coins(self) -> list[str]:
+        """有即時進行中單、而且不是固定／自選標的的幣（雷達幣，或已經掉出名單的孤兒單）。"""
+        out = []
+        for sg in self.store.signals(status="OPEN", include_hidden=True):
+            k = sg["market"]
+            p = sg.get("params") or {}
+            if p.get("wb_gate") and not p.get("wb_pending") and not p.get("wb_pass"):
+                continue   # 沒過評分門檻的超級趨勢單：不顯示、不開單，不必為它保留
+            if sg["mode"] == "live" and k not in out and (k not in MARKET_BY_KEY or MARKET_BY_KEY[k].kind == "radar") \
+                    and k not in RETIRED_BY_KEY:
+                out.append(k)
+        return out
 
     def restore_radar_markets(self) -> None:
         if self.s.radar_signals:

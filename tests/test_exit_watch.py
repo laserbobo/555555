@@ -77,3 +77,44 @@ def test_orphan_open_signal_coin_is_scanned_again():
         assert eng._adopt_orphans() == []
     finally:
         set_radar_markets([])
+
+
+def test_radar_open_trades_do_not_use_slots():
+    """JIM 2026-12-21：上限 15 維持，有即時進行中單的幣不佔名額；回測補的歷史單、沒過門檻的單不算進行中。"""
+    import json
+    from types import SimpleNamespace
+    from app.markets import MARKET_BY_KEY, set_radar_markets
+
+    rows = [{"market": f"H{i}", "mode": "live", "status": "OPEN", "params": {"paper": True}} for i in range(12)]
+    rows += [{"market": "BT", "mode": "backtest", "status": "OPEN", "params": {}},
+             {"market": "GATED", "mode": "live", "status": "OPEN",
+              "params": {"wb_gate": 90, "wb_pending": False, "wb_pass": False}},
+             {"market": "BTC", "mode": "live", "status": "OPEN", "params": {}}]
+
+    class St:
+        def __init__(self):
+            self.meta = {"radar_markets": json.dumps({f"H{i}": 100 for i in range(12)} | {"BT": 100, "GATED": 100})}
+        def signals(self, status=None, **_):
+            return rows
+        def get_meta(self, k):
+            return self.meta.get(k)
+        def set_meta(self, k, v):
+            self.meta[k] = v
+    eng = Engine.__new__(Engine)
+    eng.store = St()
+    eng.s = SimpleNamespace(radar_deep=10, radar_keep_hours=72, radar_signal_max=15)
+    coins = [{"coin": f"N{i}", "symbol": f"N{i}USDT"} for i in range(10)]
+    try:
+        eng._update_radar_markets({"coins": coins}, 1000)
+        keep = json.loads(eng.store.meta["radar_markets"])
+        assert all(f"H{i}" in keep for i in range(12))          # 進行中單的幣都留著
+        assert all(f"N{i}" in keep for i in range(10))          # 前 10 名熱門幣全部掃到
+        assert "BTC" not in keep                                 # 固定標的不進雷達名單
+        assert len([k for k in keep if not k.startswith("H")]) <= 15
+        eng.s.radar_signal_max = 10
+        eng._update_radar_markets({"coins": coins}, 2000)
+        keep = json.loads(eng.store.meta["radar_markets"])
+        assert "BT" not in keep and "GATED" not in keep         # 只有回測／沒過門檻的單 → 照一般名額排隊
+        assert all(f"N{i}" in keep for i in range(10)) and "N0" in MARKET_BY_KEY
+    finally:
+        set_radar_markets([])
