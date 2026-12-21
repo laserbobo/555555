@@ -344,14 +344,29 @@ def test_drill_cleans_up_when_be_triggers():
     assert t.rows()[0]["status"] == "CLOSED"
 
 
-def test_stop_over_8pct_skipped():
+def test_stop_8_to_10pct_half_margin_over_10_skipped():
+    # 使用者 2026-12-21：≤ 8% 原倉位；8%～10% 保證金減半；> 10% 不下
     ok = {"rate_8h": 0.0, "interval_h": 8}
-    assert "8%" in check_filters(sig(stop=91.0), ok, S())          # 9% 止損
-    assert check_filters(sig(stop=92.5), ok, S()) is None          # 7.5%
+    assert check_filters(sig(stop=91.0), ok, S()) is None           # 9% → 可以下
+    assert "10%" in check_filters(sig(stop=89.0), ok, S())          # 11% → 跳過
     ex = FakeEx(mark=101.5)                                         # 進場價 100、止損 92.5 → 現價算 8.9%
+    t, _, msgs = mk(ex)
+    run(t.execute(sig(stop=92.5), M()))
+    r = t.rows()[0]
+    assert r["status"] == "OPEN" and "減半" in r["reason"] and "1,000 U" in msgs[-1]
+    assert abs(ex.pos - 1000 * 5 / 101.5) < 0.01
+    ex = FakeEx(mark=100.0)                                         # 7.5% → 原倉位
+    t, _, msgs = mk(ex)
+    run(t.execute(sig(stop=92.5), M()))
+    assert t.rows()[0]["status"] == "OPEN" and ex.pos == 100 and "減半" not in msgs[-1]
+    ex = FakeEx(mark=103.0)                                         # 止損 92.5 → 現價算 10.2%
     t, _, _ = mk(ex)
     run(t.execute(sig(stop=92.5), M()))
     assert t.rows()[0]["status"] == "SKIPPED" and "現價" in t.rows()[0]["reason"] and ex.pos == 0
+    ex = FakeEx()                                                   # 小幣也減半
+    t, _, msgs = mk(ex)
+    run(t.execute(sig(market="PEPE", strategy="vegas_vol", stop=91.0), Radar()))
+    assert t.rows()[0]["status"] == "OPEN" and ex.pos == 25 and "500 U" in msgs[-1]
 
 
 def test_radar_only_vegas_vol():

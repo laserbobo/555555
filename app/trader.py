@@ -125,10 +125,12 @@ def check_filters(sig: dict, funding: dict | None, settings: Settings, min_mtf: 
     min_mtf = settings.trade_min_mtf if min_mtf is None else min_mtf
     p = sig.get("params") or {}
     d = sig["direction"]
+    # 使用者 2026-12-21：止損 ≤ trade_max_stop_pct（8%）原倉位；8%～10% 照下但保證金減半（見 Trader._open）；
+    # 超過 trade_hard_stop_pct（10%）仍然不下單
     if sig.get("entry"):
         sl = abs(sig["entry"] - sig["stop"]) / sig["entry"] * 100
-        if sl > settings.trade_max_stop_pct:
-            return f"止損 {sl:.1f}% 超過 {settings.trade_max_stop_pct:g}%"
+        if sl > settings.trade_hard_stop_pct:
+            return f"止損 {sl:.1f}% 超過 {settings.trade_hard_stop_pct:g}%"
     if not funding or funding.get("rate_8h") is None:
         return "拿不到資金費率"
     if int(funding.get("interval_h") or 8) == 1:
@@ -258,7 +260,9 @@ class Trader:
                 "max_positions": self.s.trade_max_positions, "daily_loss_u": self.s.trade_daily_loss_u,
                 "funding_max": self.s.trade_funding_max, "min_mtf": self.s.trade_min_mtf,
                 "radar_min_mtf": self.s.trade_radar_min_mtf,
-                "max_stop_pct": self.s.trade_max_stop_pct, "radar": self.s.trade_radar,
+                "max_stop_pct": self.s.trade_max_stop_pct, "far_stop_size": self.s.trade_far_stop_size,
+                "hard_stop_pct": self.s.trade_hard_stop_pct,
+                "radar": self.s.trade_radar,
                 "core_strategies": list(self.s.trade_core_strategies),
                 "radar_strategies": list(self.s.trade_radar_strategies),
                 "radar_margin_u": self.s.trade_radar_margin_u,
@@ -546,10 +550,15 @@ class Trader:
                 self._update(rid, status="SKIPPED", reason="現價已越過止損或 TP1，不追單")
                 return rid
             sl_now = abs(mark - sig["stop"]) / mark * 100
-            if sl_now > self.s.trade_max_stop_pct:
+            if sl_now > self.s.trade_hard_stop_pct:
                 self._update(rid, status="SKIPPED",
-                             reason=f"以現價算止損 {sl_now:.1f}% 超過 {self.s.trade_max_stop_pct:g}%，不下單")
+                             reason=f"以現價算止損 {sl_now:.1f}% 超過 {self.s.trade_hard_stop_pct:g}%，不下單")
                 return rid
+            sl_sig = abs(sig["entry"] - sig["stop"]) / sig["entry"] * 100 if sig.get("entry") else 0.0
+            sl_far = max(sl_now, sl_sig)
+            half = sl_far > self.s.trade_max_stop_pct
+            if half:   # 使用者 2026-12-21：止損超過上限照做，保證金砍半（主幣、小幣都一樣）
+                margin = margin * self.s.trade_far_stop_size
             self._check_spec(sig, info, mark)
             notional = margin * self.s.trade_leverage
             qty = floor_step(notional / mark, step)
@@ -590,12 +599,14 @@ class Trader:
                                                  fmt_qty(tp1_qty, step), ps)
             if sig.get("exit_plan") == "half_tp1_be_tp3" and sig.get("tp3"):
                 orders["tp3"] = await self._cond(symbol, exit_side, "TAKE_PROFIT_MARKET", round_tick(sig["tp3"], tick), None, ps)
-            self._update(rid, reason="已進場，止損／止盈已掛", tp1_qty=tp1_qty, orders=orders)
+            self._update(rid, reason="已進場，止損／止盈已掛" + (f"（止損 {sl_far:.1f}% 超過 {self.s.trade_max_stop_pct:g}%，保證金減半）" if half else ""),
+                         tp1_qty=tp1_qty, orders=orders)
             self._say(f"✅ 實單進場（{'測試網' if self.env == 'testnet' else '正式盤'}）｜{sig['market']} "
                       f"{'做多' if d == 'LONG' else '做空'} {fmt_qty(filled, step)} @ {avg:g}\n"
                       f"止損 {round_tick(sig['stop'], tick)}｜TP1 {round_tick(sig['tp1'], tick)}（出 {frac:.0%}）"
                       + (f"｜TP3 {round_tick(sig['tp3'], tick)}" if "tp3" in orders else "")
-                      + f"\n保證金 {margin:,.0f} U × {self.s.trade_leverage:g} 倍（逐倉）")
+                      + f"\n保證金 {margin:,.0f} U × {self.s.trade_leverage:g} 倍（逐倉）"
+                      + (f"｜止損 {sl_far:.1f}% 超過 {self.s.trade_max_stop_pct:g}%，倉位減半" if half else ""))
             return rid
         except SkipTrade as e:
             self._update(rid, status="SKIPPED", reason=str(e), orders=orders)
@@ -896,7 +907,7 @@ def _cli() -> None:
                                                   if s.trade_radar else "（雷達小幣不下）"))
                 print(f"下單條件：主幣只下 {core_st}"
                       + (f"｜小幣只下 {'、'.join(STRATEGY_NAMES.get(x, x) for x in s.trade_radar_strategies)}" if s.trade_radar else "")
-                      + f"｜止損 ≤ {s.trade_max_stop_pct:g}%｜資金費率反向不超過 {s.trade_funding_max * 100:.2f}%（8h）"
+                      + f"｜止損 ≤ {s.trade_hard_stop_pct:g}%（超過 {s.trade_max_stop_pct:g}% 倉位減半）｜資金費率反向不超過 {s.trade_funding_max * 100:.2f}%（8h）"
                       f"｜不做每小時結算的幣｜共振：主幣 ≥ {s.trade_min_mtf}/4"
                       + ((f"、小幣 ≥ {s.trade_radar_min_mtf}/4" if s.trade_radar_min_mtf > 0 else "、小幣不看共振") if s.trade_radar else "")
                       + "｜資金流中性或有利"
