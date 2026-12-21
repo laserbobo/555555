@@ -102,3 +102,13 @@ def test_signal_detail_funding_line(tmp_path):
     assert a["funding"].startswith("+0.0100%（每 4 小時結算，多方付給空方）")
     assert "這筆每期收約 1.5 U" in a["funding"]
     assert b["funding"] == ""
+
+
+def test_tp1_realized_matches_float_pnl_realized():
+    from types import SimpleNamespace
+    from app.metrics import float_pnl, tp1_realized
+    costs = SimpleNamespace(fee_rate=0.0005, slippage_rate=0.0005, funding_rate_8h=0.0001)
+    sg = {"entry": 100.0, "stop": 95.0, "tp1": 110.0, "direction": "LONG", "tp1_hit": True,
+          "exit_plan": None, "bar_close_ts": 0}
+    assert tp1_realized(sg, costs) == float_pnl(sg, 105.0, 3600, costs)["realized"]
+    assert tp1_realized(dict(sg, tp1_hit=False), costs) is None

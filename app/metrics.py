@@ -98,6 +98,18 @@ def float_pnl(sg: dict, price: float | None, now: float, costs) -> dict | None:
     out = {"float_r": round(gross - cost, 6), "float_gross": round(gross, 6),
            "float_cost": round(cost, 6), "realized": None, "tp1_frac": f if partial else None}
     if partial:
-        # 已實現的部分：TP1 價差，扣掉該比例的進場成本與那一段的出場成本
-        out["realized"] = round(f * (s * (sg["tp1"] - entry) - (entry + sg["tp1"]) * side) / entry, 6)
+        out["realized"] = tp1_realized(sg, costs)
     return out
+
+
+def tp1_realized(sg: dict, costs) -> float | None:
+    """進行中、已在 TP1 分批出場的單：TP1 那一段已落袋的損益（占倉位的報酬率，小數）。
+    TP1 價差，扣掉該比例的進場成本與那一段的出場成本（與 float_pnl 的 realized 相同）。不符合就回 None。"""
+    entry, tp1 = sg.get("entry"), sg.get("tp1")
+    if not entry or not tp1 or not sg.get("tp1_hit") or sg.get("exit_plan") in ("full_at_tp1", "full_at_tp2"):
+        return None
+    from app.grading import tp1_fraction
+    f = tp1_fraction(sg.get("exit_plan"))
+    s = 1 if sg["direction"] == "LONG" else -1
+    side = costs.fee_rate + costs.slippage_rate
+    return round(f * (s * (tp1 - entry) - (entry + tp1) * side) / entry, 6)

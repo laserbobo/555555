@@ -329,6 +329,7 @@ async function refreshOpen() {
   state.floats = d.floats || {};
   renderOpen(d.positions);
   if (state.recent) renderRecent(state.recent);
+  renderRadar();   // 雷達小幣的浮動損益跟著現價更新
   const mini = document.getElementById("mini-sig");   // 訊號詳情開著：小圖的現價線跟著更新
   if (mini && state.modalSig && livePx(state.modalSig)) mini.outerHTML = miniChart(state.modalSig);
   const nowEl = document.getElementById("sig-now");
@@ -389,16 +390,44 @@ function renderByStrategy(by) {
       : '<tr><td colspan="6" class="mut">尚無資料</td></tr>') + "</tbody>";
 }
 
+// 雷達小幣模擬單（另計）。v0.4.117（JIM 2026-12-21）：損益拆成「已實現（已結束的單）／浮動（進行中的單用現價算）／合計（含浮動）」；
+// JIM 補充：進行中已碰 TP1 的單，TP1 已出場那段算進已實現。浮動只算剩餘倉位，15 秒跟著持倉一起更新。勝負仍是「碰到 TP1 算勝」。
+function renderRadar() {
+  const rp = state.radar;
+  const el = $("#radar-paper");
+  if (!rp) { el.innerHTML = ""; return; }
+  const rr = Object.values(rp.by_strategy || {});
+  const rs = rp.summary || {};
+  // 剩餘倉位的浮動：/api/open 的 float_r 含 TP1 已出場那段（realized），這裡扣掉，避免和「TP1 已落袋」重複算
+  const flt = (s) => {
+    const ids = s.open_ids || [];
+    let sum = 0, got = 0;
+    ids.forEach((id) => { const f = state.floats && state.floats[id]; if (f && f.float_r !== null && f.float_r !== undefined) { sum += f.float_r - (f.realized || 0); got++; } });
+    return { v: got ? sum : (ids.length ? null : 0), miss: ids.length - got };
+  };
+  const rrow = (name, s, b) => {
+    const closed = s.closed ? s.total_r : 0;
+    const bank = s.tp1_banked || 0;
+    const real = closed + bank;
+    const f = flt(s);
+    const tot = f.v === null ? null : real + f.v;
+    const rcell = !s.closed && !bank ? '<span class="mut">—</span>'
+      : `<span class="${cls(real)}">${b ? "<b>" + uR(real) + "</b>" : uR(real)}</span>${bank ? `<div class="sm mut">已結束 ${s.closed ? uR(closed) : "0"}・TP1 已落袋 ${uR(bank)}</div>` : ""}`;
+    const fcell = !(s.open || 0) ? '<span class="mut">—</span>' : f.v === null ? '<span class="mut">取價中</span>'
+      : `<span class="${cls(f.v)}">${uR(f.v)}</span>${f.miss ? `<div class="sm mut">${f.miss} 筆取不到現價</div>` : ""}`;
+    return `<tr${b ? ' class="b"' : ""}><td>${b ? "<b>" + esc(name) + "</b>" : esc(name)}</td><td>${s.closed} 筆</td><td>${s.open || 0} 筆</td><td>${pct(s.tp1_win_rate)}<div class="sm">勝 ${s.tp1_wins || 0}・負 ${s.tp1_losses || 0}${s.tp1_open_hit ? `（含進行中已碰 TP1 ${s.tp1_open_hit}）` : ""}</div></td>
+      <td>${rcell}</td><td>${fcell}</td><td class="${cls(tot)}">${tot === null ? "—" : b ? "<b>" + uR(tot) + "</b>" : uR(tot)}</td></tr>`;
+  };
+  el.innerHTML = `<h3 class="h3">雷達小幣模擬單（另計） <small class="mut">（策略通過、止損 ≤ 10% 的雷達小幣也開；這是另一批單，不算進上面的卡片與曲線。勝率：碰到 TP1 就算勝，之後回保本或止損也算勝，進行中但已碰 TP1 的也算；沒碰 TP1 就結束的算負。已實現損益＝已結束的單（照實際出場價）＋進行中單在 TP1 已出場的那一段，都已扣成本；剩餘倉位浮動＝進行中單還沒出場的部分用現價假設平倉，15 秒更新；合計＝已實現＋浮動）</small></h3>
+    <div class="panel"><table class="tbl"><thead><tr><th>策略</th><th>已結束</th><th>進行中</th><th>勝率（碰 TP1 算勝）</th><th>已實現損益（含 TP1 已落袋）</th><th>剩餘倉位浮動</th><th>合計（含浮動）</th></tr></thead><tbody>` +
+    (rr.length ? rr.map((t) => rrow(t.name, t.summary)).join("") + (rr.length > 1 ? rrow("雷達合計", rs, true) : "")
+      : '<tr><td colspan="7" class="mut">還沒有雷達小幣模擬單</td></tr>') + "</tbody></table></div>";
+}
+
 function renderTrial(tr, rp) {
   const rows = Object.values(tr);
-  const rr = rp ? Object.values(rp.by_strategy || {}) : [];
-  // v0.4.95：雷達小幣是另一批單，移到主績效（卡片、曲線）下面自成一區，附合計列，筆數拆成「已結束／進行中」兩欄，避免看起來跟上面卡片是同一組
-  const rs = rp ? rp.summary || {} : null;
-  const rrow = (name, s, b) => `<tr${b ? ' class="b"' : ""}><td>${b ? "<b>" + esc(name) + "</b>" : esc(name)}</td><td>${s.closed} 筆</td><td>${s.open || 0} 筆</td><td>${pct(s.tp1_win_rate)}<div class="sm">勝 ${s.tp1_wins || 0}・負 ${s.tp1_losses || 0}${s.tp1_open_hit ? `（含進行中已碰 TP1 ${s.tp1_open_hit}）` : ""}</div></td><td class="${cls(s.total_r)}">${s.closed ? uR(s.total_r) : "—"}</td></tr>`;
-  $("#radar-paper").innerHTML = !rp ? "" : `<h3 class="h3">雷達小幣模擬單（另計） <small class="mut">（策略通過、止損 ≤ 10% 的雷達小幣也開；這是另一批單，不算進上面的卡片與曲線。勝率：碰到 TP1 就算勝，之後回保本或止損也算勝，進行中但已碰 TP1 的也算；沒碰 TP1 就結束的算負。合計損益照實際出場價、已扣成本，只算已結束的單）</small></h3>
-    <div class="panel"><table class="tbl"><thead><tr><th>策略</th><th>已結束</th><th>進行中</th><th>勝率（碰 TP1 算勝）</th><th>合計損益</th></tr></thead><tbody>` +
-    (rr.length ? rr.map((t) => rrow(t.name, t.summary)).join("") + (rr.length > 1 ? rrow("雷達合計", rs, true) : "")
-      : '<tr><td colspan="5" class="mut">還沒有雷達小幣模擬單</td></tr>') + "</tbody></table></div>";
+  state.radar = rp || null;
+  renderRadar();
   $("#trial").innerHTML = (!rows.length ? "" : `<h3 class="h3">試驗組・樣本不足 <small class="mut">（你指定照開模擬單；損益另計，不算進上面的績效，也不跳通知）</small></h3>
     <div class="panel"><table class="tbl"><thead><tr><th>策略</th><th>模擬單</th><th>勝率</th><th>合計損益</th><th>回測樣本</th></tr></thead><tbody>` +
     rows.map((t) => { const s = t.summary; return `<tr><td>${esc(t.name)}<div class="sm">驗證：${esc(t.verdict)}</div></td><td>${s.closed} 筆${s.open ? `（進行中 ${s.open}）` : ""}</td><td>${pct(s.win_rate)}</td>

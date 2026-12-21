@@ -27,7 +27,7 @@ from app.resonance import fetch_mtf
 from app.cvd import fetch_cvd
 from app import radar
 from app.markets import MARKET_BY_KEY, MARKETS, CHART_ONLY, RETIRED_BY_KEY, set_watchlist
-from app.metrics import as_ret, float_pnl, summarise
+from app.metrics import as_ret, float_pnl, summarise, tp1_realized
 from app.sources.binance import BinanceSource
 from app.sources.bybit import BybitSource
 from app.sources.demo import DemoSource
@@ -360,7 +360,11 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             wins = sum(1 for x in done if x.get("tp1_hit")) + len(hit_open)
             n = len(done) + len(hit_open)
             sm.update(tp1_wins=wins, tp1_losses=n - wins, tp1_open_hit=len(hit_open),
-                      tp1_win_rate=round(wins / n, 4) if n else None)
+                      tp1_win_rate=round(wins / n, 4) if n else None,
+                      # v0.4.117（JIM 2026-12-21）：進行中單的 id，網頁用 /api/open 的現價浮動損益加總
+                      open_ids=[x["id"] for x in rows if x["status"] == "OPEN"],
+                      # TP1 已落袋（進行中、已碰 TP1 的單已出場那一段），算進合計損益
+                      tp1_banked=round(sum(tp1_realized(x, settings.costs) or 0 for x in hit_open), 6))
             return sm
         rsum = tp1_win(summarise(radar_sigs), radar_sigs)
         rsum.pop("equity"), rsum.pop("monthly")
