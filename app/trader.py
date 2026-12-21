@@ -6,7 +6,8 @@
   2. 每 1 小時結算資金費率的幣先跳過。
   3. 多周期共振 ≥ TRADE_MIN_MTF（預設 3/4）；雷達小幣用 TRADE_RADAR_MIN_MTF（預設 0＝不看共振，使用者 2026-12-21）。
   4. 資金流（CVD）標籤是「中性」或「有利」。
-  5. 風控：總開關（.env 允許＋網頁／指令開關都要開）、同時持倉上限、今天（台北時間）已實現虧損上限、同幣已有部位不再開。
+  5. 主幣週末不開單：台北時間週六 08:00 到週一 05:00（TRADE_CORE_WEEKEND_PAUSE，使用者 2026-12-21）；雷達小幣不受影響。
+  6. 風控：總開關（.env 允許＋網頁／指令開關都要開）、同時持倉上限、今天（台北時間）已實現虧損上限、同幣已有部位不再開。
 沒通過 → 不下單，但模擬單照開；跳過原因記在 live_trades，網頁顯示。
 
 下單流程（逐倉、單向持倉模式）：
@@ -100,6 +101,16 @@ def fmt_qty(x: float, step: str) -> str:
 
 def tpe_day(ts: float) -> str:
     return datetime.fromtimestamp(ts, TAIPEI).strftime("%Y-%m-%d")
+
+
+def weekend_pause(ts: float) -> bool:
+    """台北時間週六 08:00 起、到週一 05:00 前 → True（使用者 2026-12-21：主幣假日不開單）。"""
+    d = datetime.fromtimestamp(ts, TAIPEI)
+    wd, hm = d.weekday(), d.hour * 60 + d.minute   # 週一 = 0 … 週日 = 6
+    return (wd == 5 and hm >= 8 * 60) or wd == 6 or (wd == 0 and hm < 5 * 60)
+
+
+WEEKEND_TEXT = "主幣週末不開單（台北時間週六 08:00～週一 05:00）"
 
 
 def funding_against(direction: str, rate_8h: float, limit: float) -> bool:
@@ -251,6 +262,7 @@ class Trader:
                 "core_strategies": list(self.s.trade_core_strategies),
                 "radar_strategies": list(self.s.trade_radar_strategies),
                 "radar_margin_u": self.s.trade_radar_margin_u,
+                "core_weekend_pause": self.s.trade_core_weekend_pause,
                 "open": len(self._open_rows()), "today_pnl_u": self.today_pnl(),
                 "web_toggle": bool(self.s.trade_admin_token)}
 
@@ -471,10 +483,13 @@ class Trader:
             # 開關沒開時不記錄（避免每筆訊號都塞一列）；只記「開著但被條件擋下」的
             return None
         skip = None
-        try:
-            skip = await self._tradable(symbol)
-        except Exception as e:  # noqa: BLE001
-            skip = f"合約規格查詢失敗：{e}"
+        if kind == "core" and self.s.trade_core_weekend_pause and weekend_pause(self.now_fn()):
+            skip = WEEKEND_TEXT
+        if skip is None:
+            try:
+                skip = await self._tradable(symbol)
+            except Exception as e:  # noqa: BLE001
+                skip = f"合約規格查詢失敗：{e}"
         funding = None
         if skip is None:
             try:
@@ -884,7 +899,8 @@ def _cli() -> None:
                       + f"｜止損 ≤ {s.trade_max_stop_pct:g}%｜資金費率反向不超過 {s.trade_funding_max * 100:.2f}%（8h）"
                       f"｜不做每小時結算的幣｜共振：主幣 ≥ {s.trade_min_mtf}/4"
                       + ((f"、小幣 ≥ {s.trade_radar_min_mtf}/4" if s.trade_radar_min_mtf > 0 else "、小幣不看共振") if s.trade_radar else "")
-                      + "｜資金流中性或有利")
+                      + "｜資金流中性或有利"
+                      + ("｜主幣週末不開單（週六 08:00～週一 05:00）" if s.trade_core_weekend_pause else ""))
                 print(f"風控：主幣每筆 {s.trade_margin_u:,.0f} U × {s.trade_leverage:g} 倍"
                       + (f"｜小幣每筆 {s.trade_radar_margin_u:,.0f} U × {s.trade_leverage:g} 倍" if s.trade_radar else "")
                       + f"｜最多 {s.trade_max_positions} 筆"

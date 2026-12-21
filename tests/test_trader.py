@@ -6,7 +6,7 @@ import pytest
 
 from app.config import Settings
 from app.store import Store
-from app.trader import BinanceError, Trader, check_filters, floor_step, round_tick
+from app.trader import BinanceError, Trader, check_filters, floor_step, round_tick, weekend_pause
 
 
 class FakeEx:
@@ -472,3 +472,42 @@ def test_core_only_macd_div():
     ex = FakeEx()
     t, _, _ = mk(ex)
     assert run(t.execute(sig(strategy="macd_div"), M())) and t.rows()[0]["status"] == "OPEN"
+
+
+def test_weekend_pause_window():
+    from datetime import datetime
+    from app.metrics import TAIPEI
+
+    def ts(y, mo, d, h, mi=0):
+        return datetime(y, mo, d, h, mi, tzinfo=TAIPEI).timestamp()
+    # 2026-12-19 = 週六，12-21 = 週一
+    assert not weekend_pause(ts(2026, 12, 19, 7, 59))
+    assert weekend_pause(ts(2026, 12, 19, 8, 0))
+    assert weekend_pause(ts(2026, 12, 20, 12, 0))
+    assert weekend_pause(ts(2026, 12, 21, 4, 59))
+    assert not weekend_pause(ts(2026, 12, 21, 5, 0))
+    assert not weekend_pause(ts(2026, 12, 18, 23, 0))
+
+
+def test_core_weekend_skipped_radar_not():
+    from datetime import datetime
+    from app.metrics import TAIPEI
+    sat = datetime(2026, 12, 19, 9, 0, tzinfo=TAIPEI).timestamp()
+    ex = FakeEx()
+    t, _, _ = mk(ex, now=sat)
+    assert run(t.execute(sig(strategy="macd_div"), M()))
+    r = t.rows()[0]
+    assert r["status"] == "SKIPPED" and "週末" in r["reason"] and ex.calls == []
+    # 關掉設定就照下
+    ex = FakeEx()
+    t, _, _ = mk(ex, settings=replace(S(), trade_core_weekend_pause=False), now=sat)
+    assert run(t.execute(sig(strategy="macd_div"), M())) and t.rows()[0]["status"] == "OPEN"
+
+
+def test_radar_trades_on_weekend():
+    from datetime import datetime
+    from app.metrics import TAIPEI
+    sun = datetime(2026, 12, 20, 15, 0, tzinfo=TAIPEI).timestamp()
+    ex = FakeEx()
+    t, _, _ = mk(ex, now=sun)
+    assert run(t.execute(sig(market="PEPE", strategy="vegas_vol"), Radar())) and t.rows()[0]["status"] == "OPEN"

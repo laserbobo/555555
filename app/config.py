@@ -102,6 +102,8 @@ class Settings:
     trade_min_mtf: int = 3              # 多周期共振至少 3/4（主幣）
     trade_radar_min_mtf: int = 0        # 雷達小幣的共振門檻；0＝不看共振（使用者 2026-12-21）
     trade_max_stop_pct: float = 8.0     # 止損距離超過 8% 不下實單（使用者 2026-12-20；模擬單仍是 10%）
+    # 使用者 2026-12-21：主幣週末不下實單，台北時間週六 08:00 起到週一 05:00 止（模擬單／通知照常）
+    trade_core_weekend_pause: bool = True
 
     @property
     def has_trade_keys(self) -> bool:
@@ -184,4 +186,5 @@ def load_settings() -> Settings:
         trade_min_mtf=_env_int("TRADE_MIN_MTF", 3),
         trade_radar_min_mtf=_env_int("TRADE_RADAR_MIN_MTF", 0),
         trade_max_stop_pct=_env_float("TRADE_MAX_STOP_PCT", 8.0),
+        trade_core_weekend_pause=_env_bool("TRADE_CORE_WEEKEND_PAUSE", True),
     )
