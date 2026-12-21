@@ -93,6 +93,8 @@ class Settings:
     trade_funding_max: float = 0.0001   # 資金費率（8h）反向超過 0.01% 就不下單（使用者 2026-12-20 由 0.05% 改）
     # 使用者 2026-12-21：雷達小幣（有模擬單的）也自動下單，規則同主幣，但只下這些策略（Vegas＋量能出場）。
     # 舊的 TRADE_CORE_ONLY 已不再使用；自選幣（WATCHLIST）仍不下。
+    # 使用者 2026-12-21：主幣只下 MACD 柱背離（其他策略照樣通知／模擬單，只是不真的下單）。
+    trade_core_strategies: tuple = ("macd_div",)
     trade_radar: bool = True
     trade_radar_strategies: tuple = ("vegas_vol",)
     trade_radar_margin_u: float = 1000.0  # 雷達小幣每筆保證金（× trade_leverage 5 倍＝名目 5000 U；使用者 2026-12-21）
@@ -171,6 +173,8 @@ def load_settings() -> Settings:
         trade_max_positions=_env_int("TRADE_MAX_POSITIONS", 5),
         trade_daily_loss_u=_env_float("TRADE_DAILY_LOSS_U", 1800.0),
         trade_funding_max=_env_float("TRADE_FUNDING_MAX", 0.0001),
+        trade_core_strategies=tuple(x.strip() for x in os.environ.get("TRADE_CORE_STRATEGIES", "macd_div").split(",")
+                                    if x.strip()),
         trade_radar=_env_bool("TRADE_RADAR", True),
         trade_radar_strategies=tuple(x.strip() for x in os.environ.get("TRADE_RADAR_STRATEGIES", "vegas_vol").split(",")
                                      if x.strip()),

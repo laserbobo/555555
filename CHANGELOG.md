@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [0.4.120] - 2026-12-21
+### Changed
+- 幣安自動下單：主幣只下「MACD 柱背離」訊號；主幣的 Vegas、超級趨勢、F 等其他策略不下單（通知、模擬單、網頁照舊）。設定 TRADE_CORE_STRATEGIES（預設 macd_div）。小幣規則不變（只下 Vegas＋量能出場）。`--check` 的「下單幣種」「下單條件」兩行會顯示這個限制。（JIM 2026-12-21）
+
 ## [0.4.119] - 2026-12-21
 ### Changed
 - 幣安自動下單也下雷達小幣（有模擬單的雷達訊號），規則同主幣（止損 ≤ 8%、資金費率 0.01% 上限、不做每小時結算、共振、資金流、最多 5 筆、日虧 1800 U、手動持倉跳過），另加：小幣只下「Vegas＋量能出場」，每筆保證金 1000 U × 5 倍。設定 TRADE_RADAR／TRADE_RADAR_STRATEGIES／TRADE_RADAR_MARGIN_U；舊的 TRADE_CORE_ONLY 不再使用。（JIM 2026-12-21）

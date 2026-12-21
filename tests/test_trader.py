@@ -106,7 +106,7 @@ def mk(ex, settings=None, funding=0.0001, interval=8, now=1_766_000_000):
 
 
 def sig(**kw):
-    d = {"id": 1, "market": "BTC", "direction": "LONG", "mode": "live", "entry": 100.0, "stop": 95.0,
+    d = {"id": 1, "market": "BTC", "strategy": "macd_div", "direction": "LONG", "mode": "live", "entry": 100.0, "stop": 95.0,
          "tp1": 110.0, "tp2": None, "tp3": 120.0, "exit_plan": "half_tp1_be_tp3", "status": "OPEN",
          "params": {"paper": True, "mtf": {"n": 3, "of": 4}, "cvd": {"word": "有利", "text": "x"}}}
     d.update(kw)
@@ -443,3 +443,14 @@ def test_cancelled_stop_is_replaced():
     row = t.rows()[0]
     assert row["orders"]["sl"]["id"] != sl and "重新掛回" in row["reason"]
     assert any(p["type"] == "STOP_MARKET" for p in ex.algos.values())
+
+
+def test_core_only_macd_div():
+    # 使用者 2026-12-21：主幣只下 MACD 柱背離
+    for st in ("vegas", "vegas_vol", "supertrend", "model_f"):
+        ex = FakeEx()
+        t, _, _ = mk(ex)
+        assert run(t.execute(sig(strategy=st), M())) is None and t.rows() == [] and ex.calls == []
+    ex = FakeEx()
+    t, _, _ = mk(ex)
+    assert run(t.execute(sig(strategy="macd_div"), M())) and t.rows()[0]["status"] == "OPEN"

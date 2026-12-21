@@ -244,6 +244,7 @@ class Trader:
                 "max_positions": self.s.trade_max_positions, "daily_loss_u": self.s.trade_daily_loss_u,
                 "funding_max": self.s.trade_funding_max, "min_mtf": self.s.trade_min_mtf,
                 "max_stop_pct": self.s.trade_max_stop_pct, "radar": self.s.trade_radar,
+                "core_strategies": list(self.s.trade_core_strategies),
                 "radar_strategies": list(self.s.trade_radar_strategies),
                 "radar_margin_u": self.s.trade_radar_margin_u,
                 "open": len(self._open_rows()), "today_pnl_u": self.today_pnl(),
@@ -451,6 +452,9 @@ class Trader:
         kind = getattr(market, "kind", None) or "core"
         if kind == "core":
             if sig["market"] not in {m.key for m in CORE if m.kind == "core"}:
+                return None
+            # 使用者 2026-12-21：主幣只下 MACD 柱背離（TRADE_CORE_STRATEGIES）；其他策略不下、也不記一列
+            if sig.get("strategy") not in self.s.trade_core_strategies:
                 return None
         elif kind == "radar":
             # 使用者 2026-12-21：雷達小幣也下，規則同主幣，但只下 Vegas＋量能出場（TRADE_RADAR_STRATEGIES）
@@ -866,10 +870,13 @@ def _cli() -> None:
                 print(f"BTC 資金費率（8h）：{f['rate_8h'] * 100:+.4f}%")
                 from app.markets import CORE
                 coins = " ".join(m.key for m in CORE if m.kind == "core")
-                print(f"下單幣種：主幣 {coins}" + (f"＋雷達小幣（只下 {'、'.join(STRATEGY_NAMES.get(x, x) for x in s.trade_radar_strategies)}；"
+                core_st = "、".join(STRATEGY_NAMES.get(x, x) for x in s.trade_core_strategies)
+                print(f"下單幣種：主幣 {coins}（只下 {core_st}）" + (f"＋雷達小幣（只下 {'、'.join(STRATEGY_NAMES.get(x, x) for x in s.trade_radar_strategies)}；"
                                                   "下單前檢查幣安合約有上市、最小下單量與價格精度，不合就跳過並記錄）"
                                                   if s.trade_radar else "（雷達小幣不下）"))
-                print(f"下單條件：止損 ≤ {s.trade_max_stop_pct:g}%｜資金費率反向不超過 {s.trade_funding_max * 100:.2f}%（8h）"
+                print(f"下單條件：主幣只下 {core_st}"
+                      + (f"｜小幣只下 {'、'.join(STRATEGY_NAMES.get(x, x) for x in s.trade_radar_strategies)}" if s.trade_radar else "")
+                      + f"｜止損 ≤ {s.trade_max_stop_pct:g}%｜資金費率反向不超過 {s.trade_funding_max * 100:.2f}%（8h）"
                       f"｜不做每小時結算的幣｜共振 ≥ {s.trade_min_mtf}/4｜資金流中性或有利")
                 print(f"風控：主幣每筆 {s.trade_margin_u:,.0f} U × {s.trade_leverage:g} 倍"
                       + (f"｜小幣每筆 {s.trade_radar_margin_u:,.0f} U × {s.trade_leverage:g} 倍" if s.trade_radar else "")
