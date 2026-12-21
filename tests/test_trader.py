@@ -146,6 +146,10 @@ def test_filters():
     assert "資金流不利" in check_filters(sig(params={"paper": True, "mtf": {"n": 4}, "cvd": {"word": "不利", "text": ""}}), ok, s)
     assert check_filters(sig(params={"paper": True, "mtf": {"n": 4}, "cvd": {"word": "中性"}}), ok, s) is None
     assert "沒有多周期" in check_filters(sig(params={"paper": True}), ok, s)
+    # 雷達小幣不看共振（min_mtf=0）
+    assert check_filters(sig(params={"paper": True, "mtf": {"n": 1}, "cvd": {"word": "有利"}}), ok, s, 0) is None
+    assert check_filters(sig(params={"paper": True, "cvd": {"word": "中性"}}), ok, s, 0) is None
+    assert "資金流不利" in check_filters(sig(params={"paper": True, "mtf": {"n": 0}, "cvd": {"word": "不利", "text": ""}}), ok, s, 0)
 
 
 def test_open_places_entry_stop_tp1_tp3():
@@ -364,6 +368,20 @@ def test_radar_vegas_vol_trades_with_1000_margin():
     assert rid and r["status"] == "OPEN" and r["symbol"] == "PEPEUSDT"
     assert ex.pos == 50   # 1000 U × 5 倍 / 100
     assert "1,000 U" in msgs[-1]
+
+
+def test_radar_ignores_mtf_but_core_does_not():
+    # 使用者 2026-12-21：小幣不看多周期共振；主幣仍要 ≥ 3/4
+    low = {"paper": True, "mtf": {"n": 1, "of": 4}, "cvd": {"word": "中性"}}
+    ex = FakeEx()
+    t, _, _ = mk(ex)
+    run(t.execute(sig(market="PEPE", strategy="vegas_vol", params=low), Radar()))
+    assert t.rows()[0]["status"] == "OPEN"
+    ex2 = FakeEx()
+    t2, _, _ = mk(ex2)
+    run(t2.execute(sig(id=2, strategy="macd_div", params=low), M()))
+    r = t2.rows()[0]
+    assert r["status"] == "SKIPPED" and "共振" in r["reason"]
 
 
 def test_radar_off():
