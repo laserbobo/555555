@@ -38,6 +38,7 @@ import httpx
 from app.config import Settings
 from app.grading import tp1_fraction
 from app.metrics import TAIPEI
+from app.strategies import STRATEGY_NAMES
 
 log = logging.getLogger("trader")
 
@@ -69,6 +70,10 @@ class BinanceError(Exception):
 
 
 # ------------------------------------------------------------------ helpers
+class SkipTrade(Exception):
+    """下單前就確定不能／不該下（合約沒上市、數量或精度不合規格等）→ 記「跳過」，不算錯誤。"""
+
+
 def _dec(x: float | str) -> Decimal:
     return Decimal(str(x))
 
@@ -238,7 +243,9 @@ class Trader:
                 "notional_u": self.s.trade_margin_u * self.s.trade_leverage,
                 "max_positions": self.s.trade_max_positions, "daily_loss_u": self.s.trade_daily_loss_u,
                 "funding_max": self.s.trade_funding_max, "min_mtf": self.s.trade_min_mtf,
-                "max_stop_pct": self.s.trade_max_stop_pct, "core_only": self.s.trade_core_only,
+                "max_stop_pct": self.s.trade_max_stop_pct, "radar": self.s.trade_radar,
+                "radar_strategies": list(self.s.trade_radar_strategies),
+                "radar_margin_u": self.s.trade_radar_margin_u,
                 "open": len(self._open_rows()), "today_pnl_u": self.today_pnl(),
                 "web_toggle": bool(self.s.trade_admin_token)}
 
@@ -294,14 +301,37 @@ class Trader:
             info = {}
             for s in d.get("symbols", []):
                 f = {x["filterType"]: x for x in s.get("filters", [])}
-                info[s["symbol"]] = {"step": f.get("MARKET_LOT_SIZE", f.get("LOT_SIZE", {})).get("stepSize", "0.001"),
+                lot = f.get("LOT_SIZE", {})
+                mlot = f.get("MARKET_LOT_SIZE", lot)
+                step = mlot.get("stepSize") or lot.get("stepSize") or "0.001"
+                if float(step) <= 0:
+                    step = lot.get("stepSize") or "0.001"
+                info[s["symbol"]] = {"step": step,
                                      "tick": f.get("PRICE_FILTER", {}).get("tickSize", "0.01"),
                                      "min_notional": float(f.get("MIN_NOTIONAL", {}).get("notional", 5)),
-                                     "status": s.get("status")}
+                                     "min_qty": max(float(mlot.get("minQty") or 0), float(lot.get("minQty") or 0)),
+                                     "max_qty": float(mlot.get("maxQty") or 0) or float(lot.get("maxQty") or 0) or None,
+                                     "status": s.get("status"),
+                                     "contract": s.get("contractType", "PERPETUAL"),
+                                     "quote": s.get("quoteAsset", "USDT")}
             self._info, self._info_at = info, self.now_fn()
         if symbol not in self._info:
             raise BinanceError(f"{symbol} 在{'測試網' if self.env == 'testnet' else '交易所'}沒有這個合約")
         return self._info[symbol]
+
+    async def _tradable(self, symbol: str) -> str | None:
+        """合約有上市、正在交易、是 USDT 永續 → None；否則回傳跳過原因（雷達小幣常見）。"""
+        try:
+            info = await self._symbol_info(symbol)
+        except BinanceError as e:
+            if "沒有這個合約" in str(e):
+                return f"幣安合約沒有 {symbol}"
+            raise
+        if info.get("status") != "TRADING":
+            return f"{symbol} 合約目前不能交易（狀態 {info.get('status')}）"
+        if info.get("contract") != "PERPETUAL" or info.get("quote") != "USDT":
+            return f"{symbol} 不是 USDT 永續合約"
+        return None
 
     async def _position_amt(self, symbol: str, ps: str | None = None) -> float:
         """部位數量（多正空負）。ps＝雙向持倉的 LONG／SHORT 只看那一邊；None 或 BOTH 看全部。"""
@@ -417,20 +447,32 @@ class Trader:
         if self._seen(sig["id"]):
             return None
         symbol = (getattr(market, "symbols", None) or {}).get("binance") or f"{sig['market']}USDT"
-        if self.s.trade_core_only:
-            from app.markets import CORE
-            kind = getattr(market, "kind", None)
-            if (kind or "core") != "core" or sig["market"] not in {m.key for m in CORE if m.kind == "core"}:
-                return None   # 使用者 2026-12-20：只下主幣；雷達／自選幣不下、也不記一列
+        from app.markets import CORE
+        kind = getattr(market, "kind", None) or "core"
+        if kind == "core":
+            if sig["market"] not in {m.key for m in CORE if m.kind == "core"}:
+                return None
+        elif kind == "radar":
+            # 使用者 2026-12-21：雷達小幣也下，規則同主幣，但只下 Vegas＋量能出場（TRADE_RADAR_STRATEGIES）
+            if not self.s.trade_radar or sig.get("strategy") not in self.s.trade_radar_strategies:
+                return None   # 不下、也不記一列
+        else:
+            return None       # 自選幣、只看圖表、已移除的幣都不下
         b = self.blocked_reason()
         if b is not None:
             # 開關沒開時不記錄（避免每筆訊號都塞一列）；只記「開著但被條件擋下」的
             return None
         skip = None
         try:
-            funding = await self._funding(symbol)
+            skip = await self._tradable(symbol)
         except Exception as e:  # noqa: BLE001
-            funding, skip = None, f"資金費率查詢失敗：{e}"
+            skip = f"合約規格查詢失敗：{e}"
+        funding = None
+        if skip is None:
+            try:
+                funding = await self._funding(symbol)
+            except Exception as e:  # noqa: BLE001
+                skip = f"資金費率查詢失敗：{e}"
         skip = skip or check_filters(sig, funding, self.s)
         opens = self._open_rows()
         if skip is None and len(opens) >= self.s.trade_max_positions:
@@ -443,9 +485,11 @@ class Trader:
             rid = self._insert(sig, symbol, "SKIPPED", skip)
             self._say(f"⏭ 實單跳過｜{sig['market']} {'做多' if sig['direction'] == 'LONG' else '做空'}：{skip}")
             return rid
-        return await self._open(sig, symbol)
+        margin = self.s.trade_radar_margin_u if kind == "radar" else self.s.trade_margin_u
+        return await self._open(sig, symbol, margin)
 
-    async def _open(self, sig: dict, symbol: str) -> int | None:
+    async def _open(self, sig: dict, symbol: str, margin: float | None = None) -> int | None:
+        margin = self.s.trade_margin_u if margin is None else margin
         d = sig["direction"]
         side, exit_side = ("BUY", "SELL") if d == "LONG" else ("SELL", "BUY")
         rid = self._insert(sig, symbol, "ERROR", "下單中", stop=sig["stop"], tp1=sig["tp1"], tp3=sig.get("tp3"))
@@ -467,12 +511,11 @@ class Trader:
             except BinanceError as e:
                 if e.code != -4046:   # -4046 = 已經是逐倉
                     raise
-            await self.http("POST", "/fapi/v1/leverage", {"symbol": symbol, "leverage": int(self.s.trade_leverage)})
+            try:
+                await self.http("POST", "/fapi/v1/leverage", {"symbol": symbol, "leverage": int(self.s.trade_leverage)})
+            except BinanceError as e:
+                raise SkipTrade(f"設定 {self.s.trade_leverage:g} 倍槓桿失敗：{e}") from e
             mark = float((await self.http("GET", "/fapi/v1/premiumIndex", {"symbol": symbol}, signed=False))["markPrice"])
-            notional = self.s.trade_margin_u * self.s.trade_leverage
-            qty = floor_step(notional / mark, step)
-            if qty <= 0 or qty * mark < info["min_notional"]:
-                raise BinanceError(f"數量太小（{qty}）")
             # 下單前再確認止損／TP1 還在正確的一邊（價格已越過就不追）
             sgn = 1 if d == "LONG" else -1
             if (sig["stop"] - mark) * sgn >= 0 or (sig["tp1"] - mark) * sgn <= 0:
@@ -483,6 +526,18 @@ class Trader:
                 self._update(rid, status="SKIPPED",
                              reason=f"以現價算止損 {sl_now:.1f}% 超過 {self.s.trade_max_stop_pct:g}%，不下單")
                 return rid
+            self._check_spec(sig, info, mark)
+            notional = margin * self.s.trade_leverage
+            qty = floor_step(notional / mark, step)
+            if qty <= 0 or qty < info.get("min_qty", 0) or qty * mark < info["min_notional"]:
+                raise SkipTrade(f"數量 {fmt_qty(qty, step)} 低於幣安最小下單量／金額")
+            if info.get("max_qty") and qty > info["max_qty"]:
+                raise SkipTrade(f"數量 {fmt_qty(qty, step)} 超過幣安市價單上限 {info['max_qty']:g}")
+            frac0 = tp1_fraction(sig.get("exit_plan"))
+            if frac0 < 1:
+                q1 = floor_step(qty * frac0, step)
+                if q1 < max(info.get("min_qty", 0), float(step)) or (qty - q1) < info.get("min_qty", 0):
+                    raise SkipTrade("數量太小，TP1 分批出場無法符合最小下單量")
             r = await self.http("POST", "/fapi/v1/order", {"symbol": symbol, "side": side, "type": "MARKET",
                                                            "quantity": fmt_qty(qty, step), "newOrderRespType": "RESULT",
                                                            **({} if ps == "BOTH" else {"positionSide": ps})})
@@ -516,7 +571,11 @@ class Trader:
                       f"{'做多' if d == 'LONG' else '做空'} {fmt_qty(filled, step)} @ {avg:g}\n"
                       f"止損 {round_tick(sig['stop'], tick)}｜TP1 {round_tick(sig['tp1'], tick)}（出 {frac:.0%}）"
                       + (f"｜TP3 {round_tick(sig['tp3'], tick)}" if "tp3" in orders else "")
-                      + f"\n保證金 {self.s.trade_margin_u:,.0f} U × {self.s.trade_leverage:g} 倍（逐倉）")
+                      + f"\n保證金 {margin:,.0f} U × {self.s.trade_leverage:g} 倍（逐倉）")
+            return rid
+        except SkipTrade as e:
+            self._update(rid, status="SKIPPED", reason=str(e), orders=orders)
+            self._say(f"⏭ 實單跳過｜{sig['market']} {'做多' if d == 'LONG' else '做空'}：{e}")
             return rid
         except Exception as e:  # noqa: BLE001
             row = self.store._one("SELECT status FROM live_trades WHERE id=?", (rid,))
@@ -528,6 +587,19 @@ class Trader:
             self._say(f"⚠️ 實單錯誤｜{sig['market']}：{e}")
             log.warning("trade %s failed: %s", sig["id"], e)
             return rid
+
+    def _check_spec(self, sig: dict, info: dict, mark: float) -> None:
+        """價格精度：對齊 tickSize 後，止損／TP 仍在現價正確的一邊、彼此不重疊，且 tick 不會粗到失真。"""
+        tick = float(info["tick"] or 0)
+        if tick <= 0:
+            raise SkipTrade("幣安沒有給價格精度（tickSize）")
+        if tick / mark * 100 > self.s.trade_max_tick_pct:
+            raise SkipTrade(f"價格最小跳動 {info['tick']} 占現價 {tick / mark * 100:.2f}%，精度太粗")
+        sgn = 1 if sig["direction"] == "LONG" else -1
+        sl = float(round_tick(sig["stop"], info["tick"]))
+        tps = [float(round_tick(sig[k], info["tick"])) for k in ("tp1", "tp3") if sig.get(k)]
+        if (sl - mark) * sgn >= 0 or any((tp - mark) * sgn <= 0 for tp in tps) or sl in tps:
+            raise SkipTrade("止損／止盈價對齊價格精度後落在現價錯的一邊，無法掛單")
 
     # ---------------------------------------------------------- reconcile
     async def reconcile(self) -> None:
@@ -794,10 +866,14 @@ def _cli() -> None:
                 print(f"BTC 資金費率（8h）：{f['rate_8h'] * 100:+.4f}%")
                 from app.markets import CORE
                 coins = " ".join(m.key for m in CORE if m.kind == "core")
-                print("下單幣種：" + (f"只下主幣 {coins}" if s.trade_core_only else "主幣＋雷達／自選幣"))
+                print(f"下單幣種：主幣 {coins}" + (f"＋雷達小幣（只下 {'、'.join(STRATEGY_NAMES.get(x, x) for x in s.trade_radar_strategies)}；"
+                                                  "下單前檢查幣安合約有上市、最小下單量與價格精度，不合就跳過並記錄）"
+                                                  if s.trade_radar else "（雷達小幣不下）"))
                 print(f"下單條件：止損 ≤ {s.trade_max_stop_pct:g}%｜資金費率反向不超過 {s.trade_funding_max * 100:.2f}%（8h）"
                       f"｜不做每小時結算的幣｜共振 ≥ {s.trade_min_mtf}/4｜資金流中性或有利")
-                print(f"風控：每筆 {s.trade_margin_u:,.0f} U × {s.trade_leverage:g} 倍｜最多 {s.trade_max_positions} 筆"
+                print(f"風控：主幣每筆 {s.trade_margin_u:,.0f} U × {s.trade_leverage:g} 倍"
+                      + (f"｜小幣每筆 {s.trade_radar_margin_u:,.0f} U × {s.trade_leverage:g} 倍" if s.trade_radar else "")
+                      + f"｜最多 {s.trade_max_positions} 筆"
                       f"｜當日虧損上限 {s.trade_daily_loss_u:,.0f} U")
                 print("開關狀態：" + (t.blocked_reason() or "可以下單"))
     try:

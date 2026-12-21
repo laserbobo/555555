@@ -20,6 +20,8 @@ class FakeEx:
         self.algos = {}
         self.next_id = 1
         self.trades = []
+        self.max_qty = "100000"
+        self.tick = "0.01"
 
     async def __call__(self, method, path, params=None, signed=True):
         p = dict(params or {})
@@ -28,7 +30,13 @@ class FakeEx:
             return {"symbols": [{"symbol": "BTCUSDT", "status": "TRADING", "filters": [
                 {"filterType": "LOT_SIZE", "stepSize": "0.001"},
                 {"filterType": "PRICE_FILTER", "tickSize": "0.10"},
-                {"filterType": "MIN_NOTIONAL", "notional": "5"}]}]}
+                {"filterType": "MIN_NOTIONAL", "notional": "5"}]},
+                {"symbol": "PEPEUSDT", "status": "TRADING", "contractType": "PERPETUAL", "quoteAsset": "USDT", "filters": [
+                    {"filterType": "LOT_SIZE", "stepSize": "1", "minQty": "1", "maxQty": "1000000"},
+                    {"filterType": "MARKET_LOT_SIZE", "stepSize": "1", "minQty": "1", "maxQty": self.max_qty},
+                    {"filterType": "PRICE_FILTER", "tickSize": self.tick},
+                    {"filterType": "MIN_NOTIONAL", "notional": "5"}]},
+                {"symbol": "DEADUSDT", "status": "SETTLING", "filters": []}]}
         if path == "/fapi/v1/positionSide/dual":
             return {"dualSidePosition": self.dual}
         if path == "/fapi/v3/positionRisk":
@@ -342,10 +350,59 @@ def test_stop_over_8pct_skipped():
     assert t.rows()[0]["status"] == "SKIPPED" and "現價" in t.rows()[0]["reason"] and ex.pos == 0
 
 
-def test_core_only():
+def test_radar_only_vegas_vol():
     ex = FakeEx()
     t, _, _ = mk(ex)
-    assert run(t.execute(sig(market="PEPE"), Radar())) is None and t.rows() == [] and ex.calls == []
+    assert run(t.execute(sig(market="PEPE", strategy="macd_div"), Radar())) is None and t.rows() == [] and ex.calls == []
+
+
+def test_radar_vegas_vol_trades_with_1000_margin():
+    ex = FakeEx()
+    t, _, msgs = mk(ex)
+    rid = run(t.execute(sig(market="PEPE", strategy="vegas_vol"), Radar()))
+    r = t.rows()[0]
+    assert rid and r["status"] == "OPEN" and r["symbol"] == "PEPEUSDT"
+    assert ex.pos == 50   # 1000 U × 5 倍 / 100
+    assert "1,000 U" in msgs[-1]
+
+
+def test_radar_off():
+    ex = FakeEx()
+    t, _, _ = mk(ex, settings=S(trade_radar=False))
+    assert run(t.execute(sig(market="PEPE", strategy="vegas_vol"), Radar())) is None and t.rows() == []
+
+
+def test_radar_not_listed_or_not_trading_skipped():
+    for sym in ("NOPEUSDT", "DEADUSDT"):
+        ex = FakeEx()
+        t, _, _ = mk(ex)
+
+        class R(Radar):
+            symbols = {"binance": sym}
+        run(t.execute(sig(market=sym[:-4], strategy="vegas_vol"), R()))
+        r = t.rows()[0]
+        assert r["status"] == "SKIPPED" and sym in r["reason"] and ex.pos == 0
+
+
+def test_radar_qty_over_max_or_coarse_tick_skipped():
+    ex = FakeEx()
+    ex.max_qty = "10"
+    t, _, _ = mk(ex)
+    run(t.execute(sig(market="PEPE", strategy="vegas_vol"), Radar()))
+    assert t.rows()[0]["status"] == "SKIPPED" and "上限" in t.rows()[0]["reason"] and ex.pos == 0
+    ex = FakeEx()
+    ex.tick = "1"
+    t, _, _ = mk(ex)
+    run(t.execute(sig(market="PEPE", strategy="vegas_vol"), Radar()))
+    assert t.rows()[0]["status"] == "SKIPPED" and "精度" in t.rows()[0]["reason"] and ex.pos == 0
+
+
+def test_watchlist_not_traded():
+    class W(Radar):
+        kind = "watch"
+    ex = FakeEx()
+    t, _, _ = mk(ex)
+    assert run(t.execute(sig(market="PEPE", strategy="vegas_vol"), W())) is None and ex.calls == []
 
 
 def test_manual_partial_close_does_not_move_be():

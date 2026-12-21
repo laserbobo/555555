@@ -3,7 +3,8 @@
 > 全程先用**測試網**（假錢）。正式盤要另外加確認字串，現在不要開。
 
 ## 下單規則
-- 只下主幣（BTC ETH SOL XRP NEAR AAVE HYPE ZEC；`TRADE_CORE_ONLY`），雷達／自選幣不下。
+- 主幣（BTC ETH SOL XRP NEAR AAVE AVAX LTC LINK HYPE）＋雷達小幣（v0.4.119，`TRADE_RADAR=1`）。雷達小幣只下「Vegas＋量能出場」（`TRADE_RADAR_STRATEGIES=vegas_vol`），每筆保證金 1000 U × 5 倍（`TRADE_RADAR_MARGIN_U`）。自選幣不下。
+- 雷達小幣下單前檢查：幣安合約有上市且正在交易、是 USDT 永續、數量符合最小／最大下單量與最小金額、價格精度對齊後止損／止盈仍可掛。不合就記「跳過」與原因。
 - 只跟「模擬持倉」同一批訊號（即時、開模擬單的），遲到單不下。
 - 另外五個條件全部通過才下單，否則只記「跳過」與原因：
   0. 止損距離 ≤ 8%（`TRADE_MAX_STOP_PCT`；訊號進場價算一次、下單前用現價再算一次）。模擬單仍是 10%。

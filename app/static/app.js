@@ -1122,7 +1122,7 @@ function renderTrade(d) {
   const st = s.active ? "<b class=\"pos\">運作中</b>" : "<b class=\"neg\">停止</b>（" + esc(s.blocked || "") + "）";
   $("#trade-head").innerHTML = `${env}｜${st}<br>每筆保證金 ${intU(s.margin_u)} U × ${s.leverage} 倍（逐倉，名目 ${intU(s.notional_u)} U）｜` +
     `持倉 ${s.open}/${s.max_positions}｜今天已實現 <span class="${cls(s.today_pnl_u)}">${num(s.today_pnl_u)} U</span>（虧損上限 ${intU(s.daily_loss_u)} U）｜` +
-    `${s.core_only ? "只下主幣｜" : ""}止損 ≤ ${s.max_stop_pct}%｜資金費率反向上限 ${(s.funding_max * 100).toFixed(2)}%（8h）｜共振 ≥ ${s.min_mtf}/4`;
+    `${s.radar ? `雷達小幣只下 Vegas＋量能出場（每筆 ${intU(s.radar_margin_u)} U × ${s.leverage} 倍）｜` : "只下主幣｜"}止損 ≤ ${s.max_stop_pct}%｜資金費率反向上限 ${(s.funding_max * 100).toFixed(2)}%（8h）｜共振 ≥ ${s.min_mtf}/4`;
   $("#trade-ctl").hidden = !s.web_toggle;
   const tok = $("#trade-token"); if (!tok.value) tok.value = localStorage.getItem("tradeToken") || "";
   const rows = (d.rows || []).map((x) => {
