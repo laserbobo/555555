@@ -455,6 +455,26 @@ def test_radar_funding_cap_005_core_001(direction, rate, radar_ok, core_ok):
             assert r["status"] == "SKIPPED" and f"上限 {cap}" in r["reason"]
 
 
+@pytest.mark.parametrize("hourly,ok", [
+    (0.00001, True), (0.00015 / 8, True), (0.00002, False), (0.00015, False), (-0.00015 / 8, True), (-0.00002, False), (-0.02, False)])
+@pytest.mark.parametrize("direction", ["LONG", "SHORT"])
+def test_radar_hourly_settlement_cap_0015(direction, hourly, ok):
+    # 使用者 2026-12-22：每小時結算的小幣可下，換算 8 小時不分方向 ≤ 0.015%（負值＝順向，同樣受限）；主幣仍跳過
+    px = {} if direction == "LONG" else {"stop": 105.0, "tp1": 95.0, "tp3": 85.0}
+    rate = hourly if direction == "LONG" else -hourly
+    for market, strategy, m in (("PEPE", "vegas_vol", Radar()), ("BTC", "macd_div", M())):
+        t, _, _ = mk(FakeEx(), funding=rate)
+        t._ivs, t._ivs_at = {"BTCUSDT": 1, **{x: 1 for x in Radar.symbols.values()}}, t.now_fn()
+        run(t.execute(sig(market=market, strategy=strategy, direction=direction, **px), m))
+        r = t.rows()[0]
+        if market == "BTC":
+            assert r["status"] == "SKIPPED" and "每 1 小時結算" in r["reason"]
+        elif ok:
+            assert r["status"] == "OPEN", r["reason"]
+        else:
+            assert r["status"] == "SKIPPED" and "上限 ±0.015%" in r["reason"]
+
+
 def test_radar_off():
     ex = FakeEx()
     t, _, _ = mk(ex, settings=S(trade_radar=False))

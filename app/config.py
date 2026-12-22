@@ -101,6 +101,8 @@ class Settings:
     trade_max_tick_pct: float = 0.2     # 價格最小跳動超過現價 0.2% 視為精度太粗，跳過
     trade_min_mtf: int = 2              # 主幣多周期共振至少 2/4（使用者 2026-12-22 由 3/4 改）
     trade_radar_funding_max: float = 0.0005  # 雷達小幣的資金費率上限（8h）0.05%；主幣用 trade_funding_max（使用者 2026-12-22）
+    # 每 1 小時結算的雷達小幣也下單，但費率（換算 8 小時）不分方向不得超過 ±0.015%；主幣仍不做 1 小時結算的幣（使用者 2026-12-22）
+    trade_radar_1h_funding_max: float = 0.00015
     trade_radar_min_mtf: int = 0        # 雷達小幣的共振門檻；0＝不看共振（使用者 2026-12-21）
     trade_skip_adverse: bool = True     # 共振標示是「不利」就不下單，主幣小幣都一樣（使用者 2026-12-22）
     trade_max_stop_pct: float = 5.0     # 止損距離超過 5% → 實單保證金 × trade_far_stop_size（使用者 2026-12-22 由 8% 改）
@@ -189,6 +191,7 @@ def load_settings() -> Settings:
         trade_max_tick_pct=_env_float("TRADE_MAX_TICK_PCT", 0.2),
         trade_min_mtf=_env_int("TRADE_MIN_MTF", 2),
         trade_radar_funding_max=_env_float("TRADE_RADAR_FUNDING_MAX", 0.0005),
+        trade_radar_1h_funding_max=_env_float("TRADE_RADAR_1H_FUNDING_MAX", 0.00015),
         trade_radar_min_mtf=_env_int("TRADE_RADAR_MIN_MTF", 0),
         trade_skip_adverse=_env_bool("TRADE_SKIP_ADVERSE", True),
         trade_max_stop_pct=_env_float("TRADE_MAX_STOP_PCT", 5.0),
