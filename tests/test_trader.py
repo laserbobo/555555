@@ -456,10 +456,10 @@ def test_radar_funding_cap_005_core_001(direction, rate, radar_ok, core_ok):
 
 
 @pytest.mark.parametrize("hourly,ok", [
-    (0.00001, True), (0.00015 / 8, True), (0.00002, False), (0.00015, False), (-0.00015 / 8, True), (-0.00002, False), (-0.02, False)])
+    (0.00001, True), (0.00015, True), (0.00016, False), (-0.00015, True), (-0.00016, False), (-0.02, False)])
 @pytest.mark.parametrize("direction", ["LONG", "SHORT"])
 def test_radar_hourly_settlement_cap_0015(direction, hourly, ok):
-    # 使用者 2026-12-22：每小時結算的小幣可下，換算 8 小時不分方向 ≤ 0.015%（負值＝順向，同樣受限）；主幣仍跳過
+    # 使用者 2026-12-22：每小時結算的小幣可下，每小時單次費率不分方向 ≤ 0.015%（負值＝順向，同樣受限）；主幣仍跳過
     px = {} if direction == "LONG" else {"stop": 105.0, "tp1": 95.0, "tp3": 85.0}
     rate = hourly if direction == "LONG" else -hourly
     for market, strategy, m in (("PEPE", "vegas_vol", Radar()), ("BTC", "macd_div", M())):

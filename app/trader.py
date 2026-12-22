@@ -3,7 +3,7 @@
 只跟「模擬持倉」同一批訊號下單（即時、params.paper=True），並且另外要全部通過：
   1. 資金費率不能和方向反太多：做多時費率（換算 8 小時）> +上限、做空時 < −上限就跳過（剛好等於放行）。
      主幣 TRADE_FUNDING_MAX（預設 0.01%，使用者 2026-12-20）、雷達小幣 TRADE_RADAR_FUNDING_MAX（預設 0.05%，使用者 2026-12-22）。費率中性或對我方有利一律放行（小幣每 1 小時結算的例外，見 2）。
-  2. 每 1 小時結算資金費率的幣：主幣跳過；雷達小幣可下，但費率（換算 8 小時）不分方向，絕對值超過 TRADE_RADAR_1H_FUNDING_MAX（預設 0.015%，使用者 2026-12-22）就跳過。
+  2. 每 1 小時結算資金費率的幣：主幣跳過；雷達小幣可下，但每小時單次費率（不換算）不分方向，絕對值超過 TRADE_RADAR_1H_FUNDING_MAX（預設 0.015%，使用者 2026-12-22）就跳過。
   3. 多周期共振 ≥ TRADE_MIN_MTF（預設 2/4，使用者 2026-12-22）；雷達小幣用 TRADE_RADAR_MIN_MTF（預設 0＝不看幾個同向，使用者 2026-12-21），
      主幣、小幣的共振標示是「不利」（做多遇新空增倉、做空遇新多增倉）就不下（TRADE_SKIP_ADVERSE，使用者 2026-12-22）。
   4. 資金流（CVD）標籤是「中性」或「有利」。
@@ -128,7 +128,7 @@ def check_filters(sig: dict, funding: dict | None, settings: Settings, min_mtf: 
     min_mtf：共振門檻（None＝主幣的 trade_min_mtf；0＝不看幾個同向，雷達小幣預設）。
     skip_adverse：共振標示為「不利」就跳過（主幣、小幣）；沒有持倉變化標籤時無從判斷，放行。
     funding_max：資金費率上限（None＝主幣的 trade_funding_max；雷達小幣傳 trade_radar_funding_max）。
-    hourly_max：每 1 小時結算的幣改用的上限，不分方向看絕對值，同樣是 8 小時口徑（None＝這種幣不下，主幣）。"""
+    hourly_max：每 1 小時結算的幣改用的上限，看每小時單次費率（不換算 8 小時）的絕對值（None＝這種幣不下，主幣）。"""
     funding_max = settings.trade_funding_max if funding_max is None else funding_max
     min_mtf = settings.trade_min_mtf if min_mtf is None else min_mtf
     p = sig.get("params") or {}
@@ -145,8 +145,8 @@ def check_filters(sig: dict, funding: dict | None, settings: Settings, min_mtf: 
     if int(funding.get("interval_h") or 8) == 1:
         if hourly_max is None:
             return "每 1 小時結算資金費率的幣，先跳過"
-        if abs(r) > hourly_max + 1e-12:
-            return (f"資金費率 {r * 100:+.4f}%（每小時 {r / 8 * 100:+.4f}% × 8）超過"
+        if abs(r / 8) > hourly_max + 1e-12:   # rate_8h ÷ 8 ＝ 每小時單次費率
+            return (f"資金費率每小時 {r / 8 * 100:+.4f}% 超過"
                     f"每小時結算小幣的上限 ±{hourly_max * 100:.3f}%")
     elif funding_against(d, r, funding_max):
         return f"資金費率 {r * 100:+.4f}%（8h）和方向反太多（上限 {funding_max * 100:.2f}%）"
@@ -1022,7 +1022,7 @@ def _cli() -> None:
                       + f"｜止損 ≤ {s.trade_hard_stop_pct:g}%（超過 {s.trade_max_stop_pct:g}% 倉位減半）｜資金費率反向不超過 {s.trade_funding_max * 100:.2f}%"
                       + (f"（小幣 {s.trade_radar_funding_max * 100:.2f}%）" if s.trade_radar else "")
                       + "（8h）"
-                      + (f"｜每小時結算的幣：主幣不做、小幣費率不分方向不超過 ±{s.trade_radar_1h_funding_max * 100:.3f}%（換算 8h）"
+                      + (f"｜每小時結算的幣：主幣不做、小幣費率不分方向不超過 ±{s.trade_radar_1h_funding_max * 100:.3f}%（每小時單次）"
                          if s.trade_radar else "｜不做每小時結算的幣")
                       + f"｜共振：主幣 ≥ {s.trade_min_mtf}/4"
                       + ((f"、小幣 ≥ {s.trade_radar_min_mtf}/4" if s.trade_radar_min_mtf > 0 else "、小幣不看幾個同向") if s.trade_radar else "")
