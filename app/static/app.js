@@ -1162,10 +1162,11 @@ function renderTrade(d) {
   $("#trade-ctl").hidden = !s.web_toggle;
   const tok = $("#trade-token"); if (!tok.value) tok.value = localStorage.getItem("tradeToken") || "";
   const rows = (d.rows || []).map((x) => {
-    return `<tr><td>${tw(x.created_at)}</td><td>${esc(x.market)}</td><td>${x.direction === "LONG" ? "多" : "空"}</td>` +
-      `<td>${TRADE_ST[x.status] || esc(x.status)}</td><td>${x.entry ? num(x.entry) : "—"}</td><td>${x.price ? `<span class="${cls(x.float_pct)}">${num(x.price)}</span>` : "—"}</td><td>${tradePnl(x)}</td><td class="sm">${esc(x.reason || "")}</td></tr>`;
+    return `<tr><td>${esc(x.market)}</td><td>${x.direction === "LONG" ? "多" : "空"}</td><td>${tradePnl(x)}</td>` +
+      `<td>${x.price ? `<span class="${cls(x.float_pct)}">${num(x.price)}</span>` : "—"}</td><td>${x.entry ? num(x.entry) : "—"}</td>` +
+      `<td>${TRADE_ST[x.status] || esc(x.status)}</td><td>${tw(x.created_at)}</td><td class="sm">${esc(x.reason || "")}</td></tr>`;
   }).join("");
-  $("#trade-rows").innerHTML = rows ? "<thead><tr><th>時間</th><th>市場</th><th>方向</th><th>狀態</th><th>成交價</th><th>現價</th><th>損益</th><th>說明</th></tr></thead><tbody>" + rows + "</tbody>"
+  $("#trade-rows").innerHTML = rows ? "<thead><tr><th>市場</th><th>方向</th><th>損益</th><th>現價</th><th>成交價</th><th>狀態</th><th>時間</th><th>說明</th></tr></thead><tbody>" + rows + "</tbody>"
     : "<tbody><tr><td class=\"mut\">還沒有下單紀錄</td></tr></tbody>";
 }
 async function tradePost(url) {
