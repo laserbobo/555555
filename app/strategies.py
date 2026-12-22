@@ -442,5 +442,8 @@ MAIN_TF = {k: tf for k, tf in BACKTEST_PLAN}
 ACTIVE_NAMES = {k: v for k, v in STRATEGY_NAMES.items() if k not in RETIRED}
 # 使用者 2026-12-09：這四個策略都開模擬單（不論回測是否通過；驗證結果仍照實標示）
 PAPER_STRATEGIES = {"vegas_vol", "supertrend", "model_f", "macd_div"}
+# 使用者 2026-12-22：雷達小幣（kind=radar）不做這些策略——不產生新訊號，所以也沒有模擬單、通知、自動下單；
+# 已經開的單照常追蹤到出場。主幣與自選幣不受影響。
+RADAR_OFF_STRATEGIES = {"macd_div"}
 # 使用者 2026-12-09：評分門檻（R010 加密版）。這些策略要等 1H 收盤確認、分數 ≥ 門檻才通知與開模擬單
 WB_GATES = {"supertrend": 90}  # 90 分本身就要 1H 確認。F 於 v0.4.39 依使用者決定改回現行（回測顯示門檻沒有更好）

@@ -109,3 +109,27 @@ def test_retired_market_tracks_open_trades_only(tmp_path):
     asyncio.run(eng.scan_all())
     after = {s["id"] for s in store.signals(market="ZEC")}
     assert after == before
+
+
+def test_radar_has_no_macd_signals_but_tracks_open_ones(tmp_path):
+    """JIM 2026-12-22：雷達小幣不做 MACD 柱背離；主幣照做；已經開的雷達 MACD 單追蹤到出場。"""
+    from dataclasses import replace
+    from app.markets import MARKET_BY_KEY
+    eng, store = make(tmp_path, {"demo": DemoSource(lambda: NOW)}, ("demo",))
+    core = MARKET_BY_KEY["BTC"]
+    asyncio.run(eng.scan_market(core))
+    macd = store.signals(market="BTC", strategy="macd_div")
+    assert macd, "主幣的 MACD 柱背離不受影響"
+    others = {s["strategy"] for s in store.signals(market="BTC")} - {"macd_div"}
+
+    radar = replace(core, key="RDR", kind="radar")
+    # 停用前就開的單：用主幣已出場的那筆改成雷達幣的進行中單
+    old = next(s for s in macd if s["status"] != "OPEN")
+    row = {k: v for k, v in old.items() if k != "id"}
+    row.update(uid="RDR:old", market="RDR", mode="live", status="OPEN", exit_ts=None, exit_reason=None)
+    old_id = store.insert_signal(row)
+    asyncio.run(eng.scan_market(radar))
+    assert [s["id"] for s in store.signals(market="RDR", strategy="macd_div")] == [old_id]
+    done = store.signal(old_id)
+    assert (done["status"], done["exit_reason"], done["net_r"]) == (old["status"], old["exit_reason"], old["net_r"])
+    assert {s["strategy"] for s in store.signals(market="RDR")} - {"macd_div"} == others

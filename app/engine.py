@@ -16,7 +16,7 @@ from app.flows import COOLDOWN_SEC, detect_events
 from app.studies import volflat
 from app.state import LIVE_GATES, MAX_STOP_PCT, grade_in, grade_signal, market_state
 from app.store import Store
-from app.strategies import EXIT_FLAGS, LIVE_1H, STRATEGIES, WB_GATES, Signal
+from app.strategies import EXIT_FLAGS, LIVE_1H, RADAR_OFF_STRATEGIES, STRATEGIES, WB_GATES, Signal
 
 log = logging.getLogger("engine")
 
@@ -252,7 +252,9 @@ class Engine:
             default = live_since if existing else now - LATE_GRACE_SEC
             since = max(live_since, int(self.store.meta_default(since_key, str(default))))
             deleted = self.store.deleted_uids()
-            for sig in (detect(bars) if market.kind != "retired" else ()):   # 已移出主幣：不產生新訊號
+            # 已移出主幣、雷達小幣停用的策略：不產生新訊號，只把進行中的單追蹤到出場
+            no_new = market.kind == "retired" or (market.kind == "radar" and strat in RADAR_OFF_STRATEGIES)
+            for sig in (() if no_new else detect(bars)):
                 if sig.bar_index < MIN_BARS - 1:
                     continue
                 bar_close = sig.bar_ts + tf_sec
