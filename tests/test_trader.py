@@ -345,20 +345,20 @@ def test_drill_cleans_up_when_be_triggers():
     assert t.rows()[0]["status"] == "CLOSED"
 
 
-def test_stop_8_to_10pct_half_margin_over_10_skipped():
-    # 使用者 2026-12-21：≤ 8% 原倉位；8%～10% 保證金減半；> 10% 不下
+def test_stop_5_to_10pct_half_margin_over_10_skipped():
+    # 使用者 2026-12-22：≤ 5% 原倉位；5%～10% 保證金減半；> 10% 不下
     ok = {"rate_8h": 0.0, "interval_h": 8}
     assert check_filters(sig(stop=91.0), ok, S()) is None           # 9% → 可以下
     assert "10%" in check_filters(sig(stop=89.0), ok, S())          # 11% → 跳過
-    ex = FakeEx(mark=101.5)                                         # 進場價 100、止損 92.5 → 現價算 8.9%
+    ex = FakeEx(mark=101.0)                                         # 進場價算 4.5%、現價算 5.4% → 減半
     t, _, msgs = mk(ex)
-    run(t.execute(sig(stop=92.5), M()))
+    run(t.execute(sig(stop=95.5), M()))
     r = t.rows()[0]
     assert r["status"] == "OPEN" and "減半" in r["reason"] and "1,000 U" in msgs[-1]
-    assert abs(ex.pos - 1000 * 5 / 101.5) < 0.01
-    ex = FakeEx(mark=100.0)                                         # 7.5% → 原倉位
+    assert abs(ex.pos - 1000 * 5 / 101.0) < 0.01
+    ex = FakeEx(mark=100.0)                                         # 剛好 5% → 原倉位
     t, _, msgs = mk(ex)
-    run(t.execute(sig(stop=92.5), M()))
+    run(t.execute(sig(stop=95.0), M()))
     assert t.rows()[0]["status"] == "OPEN" and ex.pos == 100 and "減半" not in msgs[-1]
     ex = FakeEx(mark=103.0)                                         # 止損 92.5 → 現價算 10.2%
     t, _, _ = mk(ex)
@@ -366,8 +366,8 @@ def test_stop_8_to_10pct_half_margin_over_10_skipped():
     assert t.rows()[0]["status"] == "SKIPPED" and "現價" in t.rows()[0]["reason"] and ex.pos == 0
     ex = FakeEx()                                                   # 小幣也減半
     t, _, msgs = mk(ex)
-    run(t.execute(sig(market="PEPE", strategy="vegas_vol", stop=91.0), Radar()))
-    assert t.rows()[0]["status"] == "OPEN" and ex.pos == 37 and "750 U" in msgs[-1]
+    run(t.execute(sig(market="PEPE", strategy="vegas_vol", stop=94.0), Radar()))
+    assert t.rows()[0]["status"] == "OPEN" and ex.pos == 50 and "1,000 U" in msgs[-1]
 
 
 def test_radar_only_vegas_vol():
@@ -376,14 +376,14 @@ def test_radar_only_vegas_vol():
     assert run(t.execute(sig(market="PEPE", strategy="macd_div"), Radar())) is None and t.rows() == [] and ex.calls == []
 
 
-def test_radar_vegas_vol_trades_with_1500_margin():
+def test_radar_vegas_vol_trades_with_2000_margin():
     ex = FakeEx()
     t, _, msgs = mk(ex)
     rid = run(t.execute(sig(market="PEPE", strategy="vegas_vol"), Radar()))
     r = t.rows()[0]
     assert rid and r["status"] == "OPEN" and r["symbol"] == "PEPEUSDT"
-    assert ex.pos == 75   # 1500 U × 5 倍 / 100
-    assert "1,500 U" in msgs[-1]
+    assert ex.pos == 100   # 2000 U × 5 倍 / 100
+    assert "2,000 U" in msgs[-1]
 
 
 def test_radar_ignores_mtf_but_core_does_not():

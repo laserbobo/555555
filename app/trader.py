@@ -129,7 +129,7 @@ def check_filters(sig: dict, funding: dict | None, settings: Settings, min_mtf: 
     min_mtf = settings.trade_min_mtf if min_mtf is None else min_mtf
     p = sig.get("params") or {}
     d = sig["direction"]
-    # 使用者 2026-12-21：止損 ≤ trade_max_stop_pct（8%）原倉位；8%～10% 照下但保證金減半（見 Trader._open）；
+    # 使用者 2026-12-22：止損 ≤ trade_max_stop_pct（5%）原倉位；5%～10% 照下但保證金減半（見 Trader._open）；
     # 超過 trade_hard_stop_pct（10%）仍然不下單
     if sig.get("entry"):
         sl = abs(sig["entry"] - sig["stop"]) / sig["entry"] * 100
