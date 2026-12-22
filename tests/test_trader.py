@@ -366,7 +366,7 @@ def test_stop_8_to_10pct_half_margin_over_10_skipped():
     ex = FakeEx()                                                   # 小幣也減半
     t, _, msgs = mk(ex)
     run(t.execute(sig(market="PEPE", strategy="vegas_vol", stop=91.0), Radar()))
-    assert t.rows()[0]["status"] == "OPEN" and ex.pos == 75 and "1,500 U" in msgs[-1]
+    assert t.rows()[0]["status"] == "OPEN" and ex.pos == 37 and "750 U" in msgs[-1]
 
 
 def test_radar_only_vegas_vol():
@@ -375,14 +375,14 @@ def test_radar_only_vegas_vol():
     assert run(t.execute(sig(market="PEPE", strategy="macd_div"), Radar())) is None and t.rows() == [] and ex.calls == []
 
 
-def test_radar_vegas_vol_trades_with_3000_margin():
+def test_radar_vegas_vol_trades_with_1500_margin():
     ex = FakeEx()
     t, _, msgs = mk(ex)
     rid = run(t.execute(sig(market="PEPE", strategy="vegas_vol"), Radar()))
     r = t.rows()[0]
     assert rid and r["status"] == "OPEN" and r["symbol"] == "PEPEUSDT"
-    assert ex.pos == 150   # 3000 U × 5 倍 / 100
-    assert "3,000 U" in msgs[-1]
+    assert ex.pos == 75   # 1500 U × 5 倍 / 100
+    assert "1,500 U" in msgs[-1]
 
 
 def test_radar_ignores_mtf_but_core_does_not():

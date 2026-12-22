@@ -97,7 +97,7 @@ class Settings:
     trade_core_strategies: tuple = ("macd_div",)
     trade_radar: bool = True
     trade_radar_strategies: tuple = ("vegas_vol",)
-    trade_radar_margin_u: float = 3000.0  # 雷達小幣每筆保證金（× trade_leverage 5 倍＝名目 15000 U；止損 8%～10% 減半＝7500 U；使用者 2026-12-22）
+    trade_radar_margin_u: float = 1500.0  # 雷達小幣每筆保證金（× trade_leverage 5 倍＝名目 7500 U；使用者 2026-12-22）
     trade_max_tick_pct: float = 0.2     # 價格最小跳動超過現價 0.2% 視為精度太粗，跳過
     trade_min_mtf: int = 3              # 多周期共振至少 3/4（主幣）
     trade_radar_min_mtf: int = 0        # 雷達小幣的共振門檻；0＝不看共振（使用者 2026-12-21）
@@ -184,7 +184,7 @@ def load_settings() -> Settings:
         trade_radar=_env_bool("TRADE_RADAR", True),
         trade_radar_strategies=tuple(x.strip() for x in os.environ.get("TRADE_RADAR_STRATEGIES", "vegas_vol").split(",")
                                      if x.strip()),
-        trade_radar_margin_u=_env_float("TRADE_RADAR_MARGIN_U", 3000.0),
+        trade_radar_margin_u=_env_float("TRADE_RADAR_MARGIN_U", 1500.0),
         trade_max_tick_pct=_env_float("TRADE_MAX_TICK_PCT", 0.2),
         trade_min_mtf=_env_int("TRADE_MIN_MTF", 3),
         trade_radar_min_mtf=_env_int("TRADE_RADAR_MIN_MTF", 0),
