@@ -1,8 +1,8 @@
 """幣安 USDⓈ-M 合約自動下單（使用者 2026-12-19）。預設關閉，先在測試網驗證。
 
 只跟「模擬持倉」同一批訊號下單（即時、params.paper=True），並且另外要全部通過：
-  1. 資金費率不能和方向反太多：做多時費率（換算 8 小時）≥ +TRADE_FUNDING_MAX、做空時 ≤ −TRADE_FUNDING_MAX 就跳過
-     （預設 0.05%，使用者 2026-12-19 選定；平常約 0.01%）。費率中性或對我方有利一律放行。
+  1. 資金費率不能和方向反太多：做多時費率（換算 8 小時）> +上限、做空時 < −上限就跳過（剛好等於放行）。
+     主幣 TRADE_FUNDING_MAX（預設 0.01%，使用者 2026-12-20）、雷達小幣 TRADE_RADAR_FUNDING_MAX（預設 0.05%，使用者 2026-12-22）。費率中性或對我方有利一律放行。
   2. 每 1 小時結算資金費率的幣先跳過。
   3. 多周期共振 ≥ TRADE_MIN_MTF（預設 2/4，使用者 2026-12-22）；雷達小幣用 TRADE_RADAR_MIN_MTF（預設 0＝不看幾個同向，使用者 2026-12-21），
      主幣、小幣的共振標示是「不利」（做多遇新空增倉、做空遇新多增倉）就不下（TRADE_SKIP_ADVERSE，使用者 2026-12-22）。
@@ -122,10 +122,12 @@ def funding_against(direction: str, rate_8h: float, limit: float) -> bool:
 
 
 def check_filters(sig: dict, funding: dict | None, settings: Settings, min_mtf: int | None = None,
-                  skip_adverse: bool = False) -> str | None:
+                  skip_adverse: bool = False, funding_max: float | None = None) -> str | None:
     """四個下單條件。全部通過回傳 None，否則回傳跳過原因（中文）。
     min_mtf：共振門檻（None＝主幣的 trade_min_mtf；0＝不看幾個同向，雷達小幣預設）。
-    skip_adverse：共振標示為「不利」就跳過（主幣、小幣）；沒有持倉變化標籤時無從判斷，放行。"""
+    skip_adverse：共振標示為「不利」就跳過（主幣、小幣）；沒有持倉變化標籤時無從判斷，放行。
+    funding_max：資金費率上限（None＝主幣的 trade_funding_max；雷達小幣傳 trade_radar_funding_max）。"""
+    funding_max = settings.trade_funding_max if funding_max is None else funding_max
     min_mtf = settings.trade_min_mtf if min_mtf is None else min_mtf
     p = sig.get("params") or {}
     d = sig["direction"]
@@ -140,8 +142,8 @@ def check_filters(sig: dict, funding: dict | None, settings: Settings, min_mtf: 
     if int(funding.get("interval_h") or 8) == 1:
         return "每 1 小時結算資金費率的幣，先跳過"
     r = funding["rate_8h"]
-    if funding_against(d, r, settings.trade_funding_max):
-        return f"資金費率 {r * 100:+.4f}%（8h）和方向反太多（上限 {settings.trade_funding_max * 100:.2f}%）"
+    if funding_against(d, r, funding_max):
+        return f"資金費率 {r * 100:+.4f}%（8h）和方向反太多（上限 {funding_max * 100:.2f}%）"
     if min_mtf > 0:
         m = p.get("mtf") or {}
         if m.get("n") is None:
@@ -270,7 +272,8 @@ class Trader:
                 "margin_u": self.s.trade_margin_u, "leverage": self.s.trade_leverage,
                 "notional_u": self.s.trade_margin_u * self.s.trade_leverage,
                 "max_positions": self.s.trade_max_positions, "daily_loss_u": self.s.trade_daily_loss_u,
-                "funding_max": self.s.trade_funding_max, "min_mtf": self.s.trade_min_mtf,
+                "funding_max": self.s.trade_funding_max,
+                "radar_funding_max": self.s.trade_radar_funding_max, "min_mtf": self.s.trade_min_mtf,
                 "radar_min_mtf": self.s.trade_radar_min_mtf,
                 "skip_adverse": self.s.trade_skip_adverse,
                 "max_stop_pct": self.s.trade_max_stop_pct, "far_stop_size": self.s.trade_far_stop_size,
@@ -581,7 +584,8 @@ class Trader:
                 skip = f"資金費率查詢失敗：{e}"
         skip = skip or check_filters(sig, funding, self.s,
                                      self.s.trade_radar_min_mtf if kind == "radar" else self.s.trade_min_mtf,
-                                     skip_adverse=self.s.trade_skip_adverse)
+                                     skip_adverse=self.s.trade_skip_adverse,
+                                     funding_max=self.s.trade_radar_funding_max if kind == "radar" else self.s.trade_funding_max)
         opens = self._open_rows()
         if skip is None and len(opens) >= self.s.trade_max_positions:
             skip = f"同時持倉已達上限 {self.s.trade_max_positions} 筆"
@@ -1007,7 +1011,9 @@ def _cli() -> None:
                                                   if s.trade_radar else "（雷達小幣不下）"))
                 print(f"下單條件：主幣只下 {core_st}"
                       + (f"｜小幣只下 {'、'.join(STRATEGY_NAMES.get(x, x) for x in s.trade_radar_strategies)}" if s.trade_radar else "")
-                      + f"｜止損 ≤ {s.trade_hard_stop_pct:g}%（超過 {s.trade_max_stop_pct:g}% 倉位減半）｜資金費率反向不超過 {s.trade_funding_max * 100:.2f}%（8h）"
+                      + f"｜止損 ≤ {s.trade_hard_stop_pct:g}%（超過 {s.trade_max_stop_pct:g}% 倉位減半）｜資金費率反向不超過 {s.trade_funding_max * 100:.2f}%"
+                      + (f"（小幣 {s.trade_radar_funding_max * 100:.2f}%）" if s.trade_radar else "")
+                      + "（8h）"
                       f"｜不做每小時結算的幣｜共振：主幣 ≥ {s.trade_min_mtf}/4"
                       + ((f"、小幣 ≥ {s.trade_radar_min_mtf}/4" if s.trade_radar_min_mtf > 0 else "、小幣不看幾個同向") if s.trade_radar else "")
                       + ("；標示不利都不下" if s.trade_skip_adverse else "")

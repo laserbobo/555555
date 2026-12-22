@@ -439,6 +439,22 @@ def test_core_mtf_2_and_not_adverse(n, tag, ok):
         assert "共振" in r["reason"] and ex.pos == 0
 
 
+@pytest.mark.parametrize("rate,radar_ok,core_ok", [
+    (0.0001, True, True), (0.0003, True, False), (0.0005, True, False), (0.00051, False, False)])
+@pytest.mark.parametrize("direction", ["LONG", "SHORT"])
+def test_radar_funding_cap_005_core_001(direction, rate, radar_ok, core_ok):
+    px = {} if direction == "LONG" else {"stop": 105.0, "tp1": 95.0, "tp3": 85.0}
+    for market, strategy, m, ok, cap in (("PEPE", "vegas_vol", Radar(), radar_ok, "0.05%"),
+                                         ("BTC", "macd_div", M(), core_ok, "0.01%")):
+        t, _, _ = mk(FakeEx(), funding=rate if direction == "LONG" else -rate)
+        run(t.execute(sig(market=market, strategy=strategy, direction=direction, **px), m))
+        r = t.rows()[0]
+        if ok:
+            assert r["status"] == "OPEN", r["reason"]
+        else:
+            assert r["status"] == "SKIPPED" and f"上限 {cap}" in r["reason"]
+
+
 def test_radar_off():
     ex = FakeEx()
     t, _, _ = mk(ex, settings=S(trade_radar=False))
