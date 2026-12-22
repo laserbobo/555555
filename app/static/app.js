@@ -1120,7 +1120,7 @@ async function refresh() {
     renderStrip(); renderStrategySeg(); renderStates();
     refreshQuotes().catch(() => {});
     refreshOpen().catch(() => {});
-    getJSON("/api/trade").then(renderTrade).catch(() => {});
+    refreshTrade();
     loadBacktest().catch(() => {});
     getJSON("/api/scorecard").then(renderScorecard).catch(() => {});
     $("#run-history").hidden = !SHOW_RUN_HISTORY;
@@ -1140,6 +1140,16 @@ setInterval(refresh, 60000);
 // 自動下單（使用者 2026-12-19）：狀態、跳過原因、開關（管理密碼存在這台瀏覽器）
 const TRADE_ST = { OPEN: "持倉中", CLOSED: "已出場", SKIPPED: "跳過", ERROR: "錯誤" };
 const intU = (x) => Math.round(+x || 0).toLocaleString("en-US");
+const signU = (x) => (x > 0 ? "+" : "") + x.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " U";
+// 實單損益（JIM 2026-12-22）：持倉中＝即時浮動（5 秒更新），已出場＝幣安實際損益
+function tradePnl(x) {
+  if (x.status !== "OPEN") return x.pnl_u === null || x.pnl_u === undefined ? "" : `<span class="${cls(x.pnl_u)}">${signU(x.pnl_u)}</span>`;
+  const real = x.realized_u === null || x.realized_u === undefined ? "" : `<div class="sm">已出場部分 <span class="${cls(x.realized_u)}">${signU(x.realized_u)}</span></div>`;
+  if (x.left === 0) return '<span class="mut">已平倉，結算中</span>' + real;
+  if (x.float_u === null || x.float_u === undefined) return '<span class="mut">等待報價</span>' + real;
+  return `<span class="${cls(x.float_u)}" title="剩餘數量 ×（標記價 − 進場價），和幣安 App 的未實現盈虧同算法，未扣手續費與資金費">${signU(x.float_u)}</span> <span class="tag open">浮動</span>` +
+    `<div class="sm"><span class="${cls(x.float_pct)}">${fpct(x.float_pct)}</span></div>${real}`;
+}
 function renderTrade(d) {
   const s = d && d.summary;
   $("#trade-sec").hidden = !s || (!s.enabled && !(d.rows || []).length);
@@ -1152,11 +1162,10 @@ function renderTrade(d) {
   $("#trade-ctl").hidden = !s.web_toggle;
   const tok = $("#trade-token"); if (!tok.value) tok.value = localStorage.getItem("tradeToken") || "";
   const rows = (d.rows || []).map((x) => {
-    const pnl = x.pnl_u === null || x.pnl_u === undefined ? "" : `<span class="${cls(x.pnl_u)}">${num(x.pnl_u)} U</span>`;
     return `<tr><td>${tw(x.created_at)}</td><td>${esc(x.market)}</td><td>${x.direction === "LONG" ? "多" : "空"}</td>` +
-      `<td>${TRADE_ST[x.status] || esc(x.status)}</td><td>${x.entry ? num(x.entry) : "—"}</td><td>${pnl}</td><td class="sm">${esc(x.reason || "")}</td></tr>`;
+      `<td>${TRADE_ST[x.status] || esc(x.status)}</td><td>${x.entry ? num(x.entry) : "—"}</td><td>${x.price ? `<span class="${cls(x.float_pct)}">${num(x.price)}</span>` : "—"}</td><td>${tradePnl(x)}</td><td class="sm">${esc(x.reason || "")}</td></tr>`;
   }).join("");
-  $("#trade-rows").innerHTML = rows ? "<thead><tr><th>時間</th><th>市場</th><th>方向</th><th>狀態</th><th>成交價</th><th>損益</th><th>說明</th></tr></thead><tbody>" + rows + "</tbody>"
+  $("#trade-rows").innerHTML = rows ? "<thead><tr><th>時間</th><th>市場</th><th>方向</th><th>狀態</th><th>成交價</th><th>現價</th><th>損益</th><th>說明</th></tr></thead><tbody>" + rows + "</tbody>"
     : "<tbody><tr><td class=\"mut\">還沒有下單紀錄</td></tr></tbody>";
 }
 async function tradePost(url) {
@@ -1170,8 +1179,9 @@ async function tradePost(url) {
 $("#trade-on").addEventListener("click", () => tradePost("/api/trade/switch?on=true"));
 $("#trade-off").addEventListener("click", () => tradePost("/api/trade/switch?on=false"));
 $("#trade-close").addEventListener("click", () => tradePost("/api/trade/close-all"));
-setInterval(() => { if (!document.hidden) { refreshOpen().catch(() => {}); refreshQuotes().catch(() => {}); } }, 5000);  // v0.4.126：現價 15 秒 → 5 秒
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { refreshOpen().catch(() => {}); refreshQuotes().catch(() => {}); } });  // 切回頁面立刻更新現價
+const refreshTrade = () => getJSON("/api/trade").then(renderTrade).catch(() => {});
+setInterval(() => { if (!document.hidden) { refreshOpen().catch(() => {}); refreshTrade(); refreshQuotes().catch(() => {}); } }, 5000);  // v0.4.126：現價 15 秒 → 5 秒
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { refreshOpen().catch(() => {}); refreshTrade(); refreshQuotes().catch(() => {}); } });  // 切回頁面立刻更新現價
 setInterval(pollFeed, 60000);
 
 // ---------------------------------------------------------------- 幣種圖表頁

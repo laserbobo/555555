@@ -211,6 +211,10 @@ class Trader:
         self._info_at = 0.0
         self._ivs: dict[str, int] = {}
         self._ivs_at = 0.0
+        self._pos_lock = asyncio.Lock()
+        self._pos: list[dict] | None = None      # 網頁浮動損益用的部位快取
+        self._pos_until = 0.0
+        self._realized: dict[int, tuple[float, float]] = {}   # row id -> (查詢時的剩餘數量, 已實現淨損益)
         with store.lock, store.conn:
             store.conn.executescript(SCHEMA)
 
@@ -238,9 +242,11 @@ class Trader:
     def set_switch(self, on: bool) -> None:
         self.store.set_meta("trade_switch", "on" if on else "off")
 
-    def rows(self, limit: int = 50) -> list[dict]:
+    def rows(self, limit: int = 50, env: str | None = None) -> list[dict]:
+        """最近紀錄；env 有給就只取該環境（正式盤不混入測試網的單）。"""
         out = []
-        for r in self.store._all("SELECT * FROM live_trades ORDER BY id DESC LIMIT ?", (limit,)):
+        for r in self.store._all("SELECT * FROM live_trades WHERE ? IS NULL OR env=? ORDER BY id DESC LIMIT ?",
+                                 (env, env, limit)):
             d = dict(r)
             d["orders"] = json.loads(d["orders"] or "{}")
             out.append(d)
@@ -366,6 +372,61 @@ class Trader:
         d = await self.http("GET", "/fapi/v3/positionRisk", {"symbol": symbol})
         return sum(float(x.get("positionAmt") or 0) for x in (d or []) if x.get("symbol") == symbol
                    and (ps in (None, "BOTH") or x.get("positionSide") == ps))
+
+    # ---------------------------------------------------------- 浮動損益（只給網頁顯示，不影響下單與對帳）
+    async def _positions(self) -> list[dict] | None:
+        """帳戶全部部位，5 秒內共用（多個瀏覽器同時開也只問一次）；問不到回 None，30 秒後再試。"""
+        async with self._pos_lock:
+            now = time.monotonic()
+            if now >= self._pos_until:
+                try:
+                    self._pos = await asyncio.wait_for(self.http("GET", "/fapi/v3/positionRisk", {}), 6) or []
+                    self._pos_until = time.monotonic() + 5
+                except Exception as e:  # noqa: BLE001
+                    log.info("live positions: %s", e)
+                    self._pos, self._pos_until = None, time.monotonic() + 30
+            return self._pos
+
+    async def _realized_part(self, row: dict, left: float) -> float | None:
+        """已分批出場那段的實際損益（扣手續費）；剩餘數量沒變就用快取。"""
+        hit = self._realized.get(row["id"])
+        if hit and hit[0] == left:
+            return hit[1]
+        try:
+            pnl, fee = await asyncio.wait_for(self._fills(row), 6)
+        except Exception as e:  # noqa: BLE001
+            log.info("live realized %s: %s", row["symbol"], e)
+            return None
+        self._realized[row["id"]] = (left, pnl - fee)
+        return pnl - fee
+
+    async def floats(self, prices: dict[str, float] | None = None) -> dict[int, dict]:
+        """持倉中實單的浮動損益：剩餘數量 ×（標記價 − 進場價），和幣安 App 的未實現盈虧同口徑。
+        部位問不到時退回用紀錄的數量與 prices（幣安最新價）估算。"""
+        rows = [r for r in self._open_rows() if r["env"] == self.env]
+        if not rows:
+            return {}
+        pos = await self._positions() if self.http is not None else None
+        out = {}
+        for r in rows:
+            qty, sgn = r["qty"] or 0.0, 1 if r["direction"] == "LONG" else -1
+            if pos is None:
+                left = r["orders"].get("manual_left") or (qty - (r["tp1_qty"] or 0) if r["be_moved"] else qty)
+                price = (prices or {}).get(r["symbol"])
+            else:
+                ps = r["orders"].get("ps", "BOTH")
+                mine = [x for x in pos if x.get("symbol") == r["symbol"]
+                        and (ps == "BOTH" or x.get("positionSide") == ps)]
+                left = min(qty, max(0.0, sgn * sum(float(x.get("positionAmt") or 0) for x in mine)))
+                price = next((float(x["markPrice"]) for x in mine if float(x.get("markPrice") or 0) > 0), None)
+            f = {"price": price, "left": left, "float_u": None, "float_pct": None, "realized_u": None}
+            if left > 0 and price and r["entry"]:
+                f["float_u"] = (price - r["entry"]) * sgn * left
+                f["float_pct"] = (price / r["entry"] - 1) * sgn
+            if left < qty * 0.9999 and self.http is not None:
+                f["realized_u"] = await self._realized_part(r, left)
+            out[r["id"]] = f
+        return out
 
     async def _external(self, symbol: str) -> str | None:
         """交易所上這個幣已有部位或掛單（不是機器人開的，例如手動單）→ 回傳原因；乾淨回傳 None。
@@ -720,14 +781,20 @@ class Trader:
             await self._market_close(symbol, amt, info["step"], ps, cap=row["qty"])
             await self._finish(row, sig, info, note=f"跟隨模擬單出場（{sig.get('exit_reason')}）")
 
+    async def _fills(self, row: dict) -> tuple[float, float]:
+        """這筆單進場後的成交：(已實現損益, 手續費)。"""
+        pnl = fee = 0.0
+        start = int((row["opened_at"] or row["created_at"]) * 1000) - 60_000
+        trades = await self.http("GET", "/fapi/v1/userTrades", {"symbol": row["symbol"], "startTime": start, "limit": 1000})
+        for t in trades or []:
+            pnl += float(t.get("realizedPnl") or 0)
+            fee += float(t.get("commission") or 0)
+        return pnl, fee
+
     async def _finish(self, row: dict, sig: dict, info: dict, note: str | None = None) -> None:
         pnl = fee = 0.0
         try:
-            start = int((row["opened_at"] or row["created_at"]) * 1000) - 60_000
-            trades = await self.http("GET", "/fapi/v1/userTrades", {"symbol": row["symbol"], "startTime": start, "limit": 1000})
-            for t in trades or []:
-                pnl += float(t.get("realizedPnl") or 0)
-                fee += float(t.get("commission") or 0)
+            pnl, fee = await self._fills(row)
         except BinanceError as e:
             log.warning("userTrades %s: %s", row["symbol"], e)
         net = pnl - fee

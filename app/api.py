@@ -247,14 +247,16 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             raise HTTPException(403, "管理密碼錯誤")
 
     @app.get("/api/trade")
-    def trade_status() -> dict:
-        """自動下單狀態與最近紀錄（不含任何金鑰）。"""
+    async def trade_status() -> dict:
+        """自動下單狀態與最近紀錄（不含任何金鑰）。只列目前環境的單；持倉中的附即時浮動損益。"""
         t = state.get("trader")
         if t is None:
             return {"summary": None, "rows": []}
         keep = ("id", "signal_id", "market", "symbol", "direction", "env", "status", "reason", "qty", "entry",
                 "stop", "tp1", "tp3", "be_moved", "created_at", "opened_at", "closed_at", "exit_reason", "pnl_u", "fee_u")
-        return {"summary": t.summary(), "rows": [{k: r[k] for k in keep} for r in t.rows(30)]}
+        fl = await t.floats(await _binance_all())
+        return {"summary": t.summary(), "rows": [{**{k: r[k] for k in keep}, **fl.get(r["id"], {})}
+                                               for r in t.rows(30, env=t.env)]}
 
     @app.post("/api/trade/switch")
     def trade_switch(on: bool, x_admin_token: str | None = Header(default=None)) -> dict:

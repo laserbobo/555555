@@ -43,7 +43,8 @@ class FakeEx:
             if self.dual:
                 return [{"symbol": p["symbol"], "positionSide": "LONG", "positionAmt": str(max(self.pos, 0))},
                         {"symbol": p["symbol"], "positionSide": "SHORT", "positionAmt": str(min(self.pos, 0) + self.ext)}]
-            return [{"symbol": p["symbol"], "positionSide": "BOTH", "positionAmt": str(self.pos + self.ext)}]
+            return [{"symbol": p.get("symbol", "BTCUSDT"), "positionSide": "BOTH", "positionAmt": str(self.pos + self.ext),
+                     "markPrice": str(self.mark)}]
         if path == "/fapi/v1/openOrders":
             return list(self.manual_orders) + [{"orderId": k} for k in self.std]
         if path == "/fapi/v1/openAlgoOrders":
@@ -561,3 +562,48 @@ def test_radar_trades_on_weekend():
     ex = FakeEx()
     t, _, _ = mk(ex, now=sun)
     assert run(t.execute(sig(market="PEPE", strategy="vegas_vol"), Radar())) and t.rows()[0]["status"] == "OPEN"
+
+
+# ---------------------------------------------------------- 實單即時浮動損益（v0.4.134）
+def test_floats_live_partial_and_settling():
+    ex = FakeEx()
+    t, _, _ = mk(ex)
+    rid = run(t.execute(sig(), M()))                # 100 顆 @ 100
+    ex.mark, ex.ext = 102.0, 50.0                   # 使用者另外手動加倉，不算進這筆
+    f = run(t.floats())[rid]
+    assert f["float_u"] == pytest.approx(200) and f["float_pct"] == pytest.approx(0.02) and f["realized_u"] is None
+    n = len(ex.calls)
+    run(t.floats())
+    assert len(ex.calls) == n                       # 5 秒內共用，不重複問幣安
+    t._pos_until, ex.ext, ex.pos = 0, 0.0, 30.0     # TP1 已出 70 顆
+    ex.trades = [{"realizedPnl": "700", "commission": "4"}]
+    f = run(t.floats())[rid]
+    assert f["float_u"] == pytest.approx(60) and f["realized_u"] == pytest.approx(696)
+    t._pos_until, ex.pos = 0, 0.0                   # 已全平、還沒對帳
+    f = run(t.floats())[rid]
+    assert f["left"] == 0 and f["float_u"] is None
+
+
+def test_floats_short_and_fallback_price():
+    ex = FakeEx()
+    t, _, _ = mk(ex)
+    rid = run(t.execute(sig(direction="SHORT", stop=105.0, tp1=90.0, tp3=80.0), M()))
+    ex.mark = 98.0
+    assert run(t.floats())[rid]["float_u"] == pytest.approx(200)
+
+    async def down(*a, **k):
+        raise BinanceError("連線失敗")
+    t.http, t._pos_until = down, 0
+    assert run(t.floats({"BTCUSDT": 101.0}))[rid]["float_u"] == pytest.approx(-100)
+    t._pos_until = 0
+    assert run(t.floats())[rid]["float_u"] is None
+
+
+def test_rows_only_current_env():
+    ex = FakeEx()
+    t, _, _ = mk(ex)
+    t._insert(sig(id=-5, market="測試 BTC"), "BTCUSDT", "CLOSED", "測試單", pnl_u=-6.5)
+    t.s = replace(t.s, trade_env="live")
+    t._insert(sig(id=7), "BTCUSDT", "OPEN", "已進場", qty=1.0, entry=100.0)
+    assert [r["market"] for r in t.rows(30, env=t.env)] == ["BTC"]
+    assert len(t.rows()) == 2
