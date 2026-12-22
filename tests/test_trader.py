@@ -142,7 +142,8 @@ def test_filters():
     assert check_filters(sig(), {"rate_8h": 0.0001, "interval_h": 8}, s) is None      # 剛好基準 0.01% 放行
     assert check_filters(sig(), {"rate_8h": -0.002, "interval_h": 8}, s) is None   # 做多、費率負 → 對我們有利
     assert "反太多" in check_filters(sig(direction="SHORT"), {"rate_8h": -0.0002, "interval_h": 4}, s)
-    assert "共振" in check_filters(sig(params={"paper": True, "mtf": {"n": 2}, "cvd": {"word": "有利"}}), ok, s)
+    assert "共振" in check_filters(sig(params={"paper": True, "mtf": {"n": 1}, "cvd": {"word": "有利"}}), ok, s)
+    assert check_filters(sig(params={"paper": True, "mtf": {"n": 2}, "cvd": {"word": "有利"}}), ok, s) is None   # 主幣 2/4 即可
     assert "資金流不利" in check_filters(sig(params={"paper": True, "mtf": {"n": 4}, "cvd": {"word": "不利", "text": ""}}), ok, s)
     assert check_filters(sig(params={"paper": True, "mtf": {"n": 4}, "cvd": {"word": "中性"}}), ok, s) is None
     assert "沒有多周期" in check_filters(sig(params={"paper": True}), ok, s)
@@ -386,7 +387,7 @@ def test_radar_vegas_vol_trades_with_1500_margin():
 
 
 def test_radar_ignores_mtf_but_core_does_not():
-    # 使用者 2026-12-21：小幣不看多周期共振；主幣仍要 ≥ 3/4
+    # 使用者 2026-12-21：小幣不看多周期共振；主幣要 ≥ 2/4
     low = {"paper": True, "mtf": {"n": 1, "of": 4}, "cvd": {"word": "中性"}}
     ex = FakeEx()
     t, _, _ = mk(ex)
@@ -418,12 +419,19 @@ def test_radar_skips_adverse_mtf(direction, tag, ok):
         assert r["status"] == "SKIPPED" and "共振不利" in r["reason"] and ex.pos == 0
 
 
-def test_core_adverse_mtf_unchanged():
-    p = {"paper": True, "mtf": {"n": 3, "of": 4, "tag": "新空增倉"}, "cvd": {"word": "中性"}}
+@pytest.mark.parametrize("n,tag,ok", [
+    (2, "新多增倉", True), (2, "多頭平倉", True), (2, None, True),
+    (1, "新多增倉", False), (2, "新空增倉", False), (3, "新空增倉", False)])
+def test_core_mtf_2_and_not_adverse(n, tag, ok):
+    # 使用者 2026-12-22：主幣共振至少 2/4，而且標示「不利」不下單
+    p = {"paper": True, "mtf": {"n": n, "of": 4, **({"tag": tag} if tag else {})}, "cvd": {"word": "中性"}}
     ex = FakeEx()
     t, _, _ = mk(ex)
     run(t.execute(sig(params=p), M()))
-    assert t.rows()[0]["status"] == "OPEN"
+    r = t.rows()[0]
+    assert r["status"] == ("OPEN" if ok else "SKIPPED")
+    if not ok:
+        assert "共振" in r["reason"] and ex.pos == 0
 
 
 def test_radar_off():
