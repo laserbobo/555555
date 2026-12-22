@@ -1148,7 +1148,7 @@ function renderTrade(d) {
   const st = s.active ? "<b class=\"pos\">運作中</b>" : "<b class=\"neg\">停止</b>（" + esc(s.blocked || "") + "）";
   $("#trade-head").innerHTML = `${env}｜${st}<br>每筆保證金 ${intU(s.margin_u)} U × ${s.leverage} 倍（逐倉，名目 ${intU(s.notional_u)} U）｜` +
     `持倉 ${s.open}/${s.max_positions}｜今天已實現 <span class="${cls(s.today_pnl_u)}">${num(s.today_pnl_u)} U</span>（虧損上限 ${intU(s.daily_loss_u)} U）｜` +
-    `${s.radar ? `雷達小幣只下 Vegas＋量能出場（每筆 ${intU(s.radar_margin_u)} U × ${s.leverage} 倍）｜` : "只下主幣｜"}止損 ≤ ${s.hard_stop_pct ?? 10}%（超過 ${s.max_stop_pct}% 倉位減半）｜資金費率反向上限 ${(s.funding_max * 100).toFixed(2)}%（8h）｜共振：主幣 ≥ ${s.min_mtf}/4${s.radar ? (s.radar_min_mtf > 0 ? `、小幣 ≥ ${s.radar_min_mtf}/4` : "、小幣不看共振") : ""}${s.core_weekend_pause ? "｜主幣週末不開單（週六 08:00～週一 05:00）" : ""}`;
+    `${s.radar ? `雷達小幣只下 Vegas＋量能出場（每筆 ${intU(s.radar_margin_u)} U × ${s.leverage} 倍）｜` : "只下主幣｜"}止損 ≤ ${s.hard_stop_pct ?? 10}%（超過 ${s.max_stop_pct}% 倉位減半）｜資金費率反向上限 ${(s.funding_max * 100).toFixed(2)}%（8h）｜共振：主幣 ≥ ${s.min_mtf}/4${s.radar ? (s.radar_min_mtf > 0 ? `、小幣 ≥ ${s.radar_min_mtf}/4` : "、小幣不看幾個同向") + (s.radar_skip_adverse ? "（標示不利不下）" : "") : ""}${s.core_weekend_pause ? "｜主幣週末不開單（週六 08:00～週一 05:00）" : ""}`;
   $("#trade-ctl").hidden = !s.web_toggle;
   const tok = $("#trade-token"); if (!tok.value) tok.value = localStorage.getItem("tradeToken") || "";
   const rows = (d.rows || []).map((x) => {

@@ -3,14 +3,14 @@
 > 全程先用**測試網**（假錢）。正式盤要另外加確認字串，現在不要開。
 
 ## 下單規則
-- 主幣（BTC ETH SOL XRP NEAR AAVE AVAX LTC LINK HYPE；v0.4.120 起只下「MACD 柱背離」，`TRADE_CORE_STRATEGIES=macd_div`）＋雷達小幣（v0.4.119，`TRADE_RADAR=1`）。雷達小幣只下「Vegas＋量能出場」（`TRADE_RADAR_STRATEGIES=vegas_vol`），每筆保證金 1000 U × 5 倍（`TRADE_RADAR_MARGIN_U`）。自選幣不下。
+- 主幣（BTC ETH SOL XRP NEAR AAVE AVAX LTC LINK HYPE；v0.4.120 起只下「MACD 柱背離」，`TRADE_CORE_STRATEGIES=macd_div`）＋雷達小幣（v0.4.119，`TRADE_RADAR=1`）。雷達小幣只下「Vegas＋量能出場」（`TRADE_RADAR_STRATEGIES=vegas_vol`），每筆保證金 1500 U × 5 倍（v0.4.129，`TRADE_RADAR_MARGIN_U`）。自選幣不下。
 - 雷達小幣下單前檢查：幣安合約有上市且正在交易、是 USDT 永續、數量符合最小／最大下單量與最小金額、價格精度對齊後止損／止盈仍可掛。不合就記「跳過」與原因。
 - 只跟「模擬持倉」同一批訊號（即時、開模擬單的），遲到單不下。
 - 另外五個條件全部通過才下單，否則只記「跳過」與原因：
   0. 止損距離 ≤ 10%（`TRADE_HARD_STOP_PCT`）；超過 8%（`TRADE_MAX_STOP_PCT`）照下但保證金減半（`TRADE_FAR_STOP_SIZE`=0.5），主幣、小幣都一樣。訊號進場價算一次、下單前用現價再算一次，取較遠的。
   1. 資金費率（換算 8 小時）不能和方向反太多：做多時 > +0.01%、做空時 < −0.01% 就跳過（剛好 0.01% 基準費率放行）（`TRADE_FUNDING_MAX`）。
   2. 每 1 小時結算資金費率的幣先跳過。
-  3. 多周期共振 ≥ 3/4（`TRADE_MIN_MTF`）。雷達小幣不看共振（v0.4.121，`TRADE_RADAR_MIN_MTF=0`；改成 3 就恢復）。
+  3. 多周期共振 ≥ 3/4（`TRADE_MIN_MTF`）。雷達小幣不看共振（v0.4.121，`TRADE_RADAR_MIN_MTF=0`；改成 3 就恢復），但共振標示是「不利」（做多遇新空增倉、做空遇新多增倉）就不下（v0.4.129，`TRADE_RADAR_SKIP_ADVERSE=1`）。
   4. 資金流（CVD）是「中性」或「有利」。
   5. 主幣週末不開新單：台北時間週六 08:00 到週一 05:00（v0.4.123，`TRADE_CORE_WEEKEND_PAUSE=1`；改 0 就關掉）。已開的單照常管理；雷達小幣不受影響。
 - 風控：同時最多 5 筆（`TRADE_MAX_POSITIONS`）、台北時間當天已實現虧損達 1800 U 停開新單（`TRADE_DAILY_LOSS_U`）、同幣已有部位不再開。

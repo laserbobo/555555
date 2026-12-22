@@ -4,7 +4,8 @@
   1. 資金費率不能和方向反太多：做多時費率（換算 8 小時）≥ +TRADE_FUNDING_MAX、做空時 ≤ −TRADE_FUNDING_MAX 就跳過
      （預設 0.05%，使用者 2026-12-19 選定；平常約 0.01%）。費率中性或對我方有利一律放行。
   2. 每 1 小時結算資金費率的幣先跳過。
-  3. 多周期共振 ≥ TRADE_MIN_MTF（預設 3/4）；雷達小幣用 TRADE_RADAR_MIN_MTF（預設 0＝不看共振，使用者 2026-12-21）。
+  3. 多周期共振 ≥ TRADE_MIN_MTF（預設 3/4）；雷達小幣用 TRADE_RADAR_MIN_MTF（預設 0＝不看幾個同向，使用者 2026-12-21），
+     但共振標示是「不利」（做多遇新空增倉、做空遇新多增倉）就不下（TRADE_RADAR_SKIP_ADVERSE，使用者 2026-12-22）。
   4. 資金流（CVD）標籤是「中性」或「有利」。
   5. 主幣週末不開單：台北時間週六 08:00 到週一 05:00（TRADE_CORE_WEEKEND_PAUSE，使用者 2026-12-21）；雷達小幣不受影響。
   6. 風控：總開關（.env 允許＋網頁／指令開關都要開）、同時持倉上限、今天（台北時間）已實現虧損上限、同幣已有部位不再開。
@@ -39,6 +40,7 @@ import httpx
 from app.config import Settings
 from app.grading import tp1_fraction
 from app.metrics import TAIPEI
+from app.resonance import note as mtf_note
 from app.strategies import STRATEGY_NAMES
 
 log = logging.getLogger("trader")
@@ -119,9 +121,11 @@ def funding_against(direction: str, rate_8h: float, limit: float) -> bool:
     return rate_8h > limit + 1e-12 if direction == "LONG" else rate_8h < -limit - 1e-12
 
 
-def check_filters(sig: dict, funding: dict | None, settings: Settings, min_mtf: int | None = None) -> str | None:
+def check_filters(sig: dict, funding: dict | None, settings: Settings, min_mtf: int | None = None,
+                  skip_adverse: bool = False) -> str | None:
     """四個下單條件。全部通過回傳 None，否則回傳跳過原因（中文）。
-    min_mtf：共振門檻（None＝主幣的 trade_min_mtf；0＝不看共振，雷達小幣預設）。"""
+    min_mtf：共振門檻（None＝主幣的 trade_min_mtf；0＝不看幾個同向，雷達小幣預設）。
+    skip_adverse：共振標示為「不利」就跳過（雷達小幣）；沒有持倉變化標籤時無從判斷，放行。"""
     min_mtf = settings.trade_min_mtf if min_mtf is None else min_mtf
     p = sig.get("params") or {}
     d = sig["direction"]
@@ -144,6 +148,8 @@ def check_filters(sig: dict, funding: dict | None, settings: Settings, min_mtf: 
             return "沒有多周期共振資料"
         if m["n"] < min_mtf:
             return f"多周期共振 {m['n']}/{m.get('of', 4)} 未達 {min_mtf}/4"
+    if skip_adverse and mtf_note(p.get("mtf"), d) == "不利":
+        return f"多周期共振不利（{p['mtf']['tag']}）"
     c = p.get("cvd") or {}
     if not c.get("word"):
         return "沒有資金流資料"
@@ -260,6 +266,7 @@ class Trader:
                 "max_positions": self.s.trade_max_positions, "daily_loss_u": self.s.trade_daily_loss_u,
                 "funding_max": self.s.trade_funding_max, "min_mtf": self.s.trade_min_mtf,
                 "radar_min_mtf": self.s.trade_radar_min_mtf,
+                "radar_skip_adverse": self.s.trade_radar_skip_adverse,
                 "max_stop_pct": self.s.trade_max_stop_pct, "far_stop_size": self.s.trade_far_stop_size,
                 "hard_stop_pct": self.s.trade_hard_stop_pct,
                 "radar": self.s.trade_radar,
@@ -501,7 +508,8 @@ class Trader:
             except Exception as e:  # noqa: BLE001
                 skip = f"資金費率查詢失敗：{e}"
         skip = skip or check_filters(sig, funding, self.s,
-                                     self.s.trade_radar_min_mtf if kind == "radar" else self.s.trade_min_mtf)
+                                     self.s.trade_radar_min_mtf if kind == "radar" else self.s.trade_min_mtf,
+                                     skip_adverse=kind == "radar" and self.s.trade_radar_skip_adverse)
         opens = self._open_rows()
         if skip is None and len(opens) >= self.s.trade_max_positions:
             skip = f"同時持倉已達上限 {self.s.trade_max_positions} 筆"
@@ -909,7 +917,8 @@ def _cli() -> None:
                       + (f"｜小幣只下 {'、'.join(STRATEGY_NAMES.get(x, x) for x in s.trade_radar_strategies)}" if s.trade_radar else "")
                       + f"｜止損 ≤ {s.trade_hard_stop_pct:g}%（超過 {s.trade_max_stop_pct:g}% 倉位減半）｜資金費率反向不超過 {s.trade_funding_max * 100:.2f}%（8h）"
                       f"｜不做每小時結算的幣｜共振：主幣 ≥ {s.trade_min_mtf}/4"
-                      + ((f"、小幣 ≥ {s.trade_radar_min_mtf}/4" if s.trade_radar_min_mtf > 0 else "、小幣不看共振") if s.trade_radar else "")
+                      + ((f"、小幣 ≥ {s.trade_radar_min_mtf}/4" if s.trade_radar_min_mtf > 0 else "、小幣不看幾個同向")
+                         + ("（標示不利不下）" if s.trade_radar_skip_adverse else "") if s.trade_radar else "")
                       + "｜資金流中性或有利"
                       + ("｜主幣週末不開單（週六 08:00～週一 05:00）" if s.trade_core_weekend_pause else ""))
                 print(f"風控：主幣每筆 {s.trade_margin_u:,.0f} U × {s.trade_leverage:g} 倍"

@@ -97,10 +97,11 @@ class Settings:
     trade_core_strategies: tuple = ("macd_div",)
     trade_radar: bool = True
     trade_radar_strategies: tuple = ("vegas_vol",)
-    trade_radar_margin_u: float = 1000.0  # 雷達小幣每筆保證金（× trade_leverage 5 倍＝名目 5000 U；使用者 2026-12-21）
+    trade_radar_margin_u: float = 1500.0  # 雷達小幣每筆保證金（× trade_leverage 5 倍＝名目 7500 U；使用者 2026-12-22）
     trade_max_tick_pct: float = 0.2     # 價格最小跳動超過現價 0.2% 視為精度太粗，跳過
     trade_min_mtf: int = 3              # 多周期共振至少 3/4（主幣）
     trade_radar_min_mtf: int = 0        # 雷達小幣的共振門檻；0＝不看共振（使用者 2026-12-21）
+    trade_radar_skip_adverse: bool = True  # 小幣的共振標示是「不利」就不下單（使用者 2026-12-22）
     trade_max_stop_pct: float = 8.0     # 止損距離超過 8% → 實單保證金 × trade_far_stop_size（使用者 2026-12-21；原本是不下單）
     trade_far_stop_size: float = 0.5   # 止損過遠時的倉位比例（使用者 2026-12-21：砍半，主幣小幣都一樣）
     trade_hard_stop_pct: float = 10.0  # 止損超過 10% 一律不下實單（使用者 2026-12-21）
@@ -183,10 +184,11 @@ def load_settings() -> Settings:
         trade_radar=_env_bool("TRADE_RADAR", True),
         trade_radar_strategies=tuple(x.strip() for x in os.environ.get("TRADE_RADAR_STRATEGIES", "vegas_vol").split(",")
                                      if x.strip()),
-        trade_radar_margin_u=_env_float("TRADE_RADAR_MARGIN_U", 1000.0),
+        trade_radar_margin_u=_env_float("TRADE_RADAR_MARGIN_U", 1500.0),
         trade_max_tick_pct=_env_float("TRADE_MAX_TICK_PCT", 0.2),
         trade_min_mtf=_env_int("TRADE_MIN_MTF", 3),
         trade_radar_min_mtf=_env_int("TRADE_RADAR_MIN_MTF", 0),
+        trade_radar_skip_adverse=_env_bool("TRADE_RADAR_SKIP_ADVERSE", True),
         trade_max_stop_pct=_env_float("TRADE_MAX_STOP_PCT", 8.0),
         trade_far_stop_size=_env_float("TRADE_FAR_STOP_SIZE", 0.5),
         trade_hard_stop_pct=_env_float("TRADE_HARD_STOP_PCT", 10.0),

@@ -366,7 +366,7 @@ def test_stop_8_to_10pct_half_margin_over_10_skipped():
     ex = FakeEx()                                                   # 小幣也減半
     t, _, msgs = mk(ex)
     run(t.execute(sig(market="PEPE", strategy="vegas_vol", stop=91.0), Radar()))
-    assert t.rows()[0]["status"] == "OPEN" and ex.pos == 25 and "500 U" in msgs[-1]
+    assert t.rows()[0]["status"] == "OPEN" and ex.pos == 37 and "750 U" in msgs[-1]
 
 
 def test_radar_only_vegas_vol():
@@ -375,14 +375,14 @@ def test_radar_only_vegas_vol():
     assert run(t.execute(sig(market="PEPE", strategy="macd_div"), Radar())) is None and t.rows() == [] and ex.calls == []
 
 
-def test_radar_vegas_vol_trades_with_1000_margin():
+def test_radar_vegas_vol_trades_with_1500_margin():
     ex = FakeEx()
     t, _, msgs = mk(ex)
     rid = run(t.execute(sig(market="PEPE", strategy="vegas_vol"), Radar()))
     r = t.rows()[0]
     assert rid and r["status"] == "OPEN" and r["symbol"] == "PEPEUSDT"
-    assert ex.pos == 50   # 1000 U × 5 倍 / 100
-    assert "1,000 U" in msgs[-1]
+    assert ex.pos == 75   # 1500 U × 5 倍 / 100
+    assert "1,500 U" in msgs[-1]
 
 
 def test_radar_ignores_mtf_but_core_does_not():
@@ -397,6 +397,33 @@ def test_radar_ignores_mtf_but_core_does_not():
     run(t2.execute(sig(id=2, strategy="macd_div", params=low), M()))
     r = t2.rows()[0]
     assert r["status"] == "SKIPPED" and "共振" in r["reason"]
+
+
+@pytest.mark.parametrize("direction,tag,ok", [
+    ("LONG", "新空增倉", False), ("SHORT", "新多增倉", False),
+    ("LONG", "新多增倉", True), ("SHORT", "新空增倉", True),
+    ("LONG", "多頭平倉", True), ("SHORT", "空頭平倉", True), ("LONG", None, True)])
+def test_radar_skips_adverse_mtf(direction, tag, ok):
+    # 使用者 2026-12-22：小幣不看幾個同向，但共振標示「不利」就不下單
+    mtf = {"n": 0, "of": 4, **({"tag": tag} if tag else {})}
+    p = {"paper": True, "mtf": mtf, "cvd": {"word": "中性"}}
+    px = {} if direction == "LONG" else {"stop": 105.0, "tp1": 90.0, "tp3": 80.0}
+    ex = FakeEx()
+    t, _, _ = mk(ex)
+    run(t.execute(sig(market="PEPE", strategy="vegas_vol", direction=direction, params=p, **px), Radar()))
+    r = t.rows()[0]
+    if ok:
+        assert r["status"] == "OPEN"
+    else:
+        assert r["status"] == "SKIPPED" and "共振不利" in r["reason"] and ex.pos == 0
+
+
+def test_core_adverse_mtf_unchanged():
+    p = {"paper": True, "mtf": {"n": 3, "of": 4, "tag": "新空增倉"}, "cvd": {"word": "中性"}}
+    ex = FakeEx()
+    t, _, _ = mk(ex)
+    run(t.execute(sig(params=p), M()))
+    assert t.rows()[0]["status"] == "OPEN"
 
 
 def test_radar_off():
