@@ -20,6 +20,8 @@ class FakeEx:
         self.algos = {}
         self.next_id = 1
         self.trades = []
+        self.income = []
+        self.pos_extra = {}     # positionRisk 額外欄位（均價、未實現盈虧…）
         self.max_qty = "100000"
         self.tick = "0.01"
 
@@ -44,7 +46,7 @@ class FakeEx:
                 return [{"symbol": p["symbol"], "positionSide": "LONG", "positionAmt": str(max(self.pos, 0))},
                         {"symbol": p["symbol"], "positionSide": "SHORT", "positionAmt": str(min(self.pos, 0) + self.ext)}]
             return [{"symbol": p.get("symbol", "BTCUSDT"), "positionSide": "BOTH", "positionAmt": str(self.pos + self.ext),
-                     "markPrice": str(self.mark)}]
+                     "markPrice": str(self.mark), **self.pos_extra}]
         if path == "/fapi/v1/openOrders":
             return list(self.manual_orders) + [{"orderId": k} for k in self.std]
         if path == "/fapi/v1/openAlgoOrders":
@@ -83,6 +85,8 @@ class FakeEx:
         if path in ("/fapi/v1/algoOpenOrders", "/fapi/v1/allOpenOrders"):
             self.algos.clear()
             return {}
+        if path == "/fapi/v1/income":
+            return self.income
         if path == "/fapi/v1/userTrades":
             return self.trades
         raise AssertionError(f"unexpected {method} {path}")
@@ -565,23 +569,43 @@ def test_radar_trades_on_weekend():
 
 
 # ---------------------------------------------------------- 實單即時浮動損益（v0.4.134）
-def test_floats_live_partial_and_settling():
+def test_floats_match_binance_app():
+    """JIM 2026-12-22 截圖：PORTAL 多單，App 未實現 -105.29、收益率 -10.73%、已實現 -3.01。"""
     ex = FakeEx()
     t, _, _ = mk(ex)
-    rid = run(t.execute(sig(), M()))                # 100 顆 @ 100
-    ex.mark, ex.ext = 102.0, 50.0                   # 使用者另外手動加倉，不算進這筆
+    rid = t._insert(sig(), "BTCUSDT", "OPEN", "已進場", qty=337702.3, entry=0.01480594, opened_at=1_766_000_000)
+    ex.pos, ex.mark = 337702.3, 0.01453
+    ex.pos_extra = {"entryPrice": "0.0148417", "unRealizedProfit": "-105.29"}
+    ex.income = [{"incomeType": "COMMISSION", "income": "-2.51", "asset": "USDT"},
+                 {"incomeType": "FUNDING_FEE", "income": "-0.50", "asset": "USDT"},
+                 {"incomeType": "TRANSFER", "income": "999", "asset": "USDT"}]
     f = run(t.floats())[rid]
-    assert f["float_u"] == pytest.approx(200) and f["float_pct"] == pytest.approx(0.02) and f["realized_u"] is None
+    assert f["float_u"] == -105.29 and round(f["float_pct"] * 100, 2) == -10.73
+    assert f["entry"] == 0.0148417 and f["realized_u"] == pytest.approx(-3.01)
     n = len(ex.calls)
     run(t.floats())
-    assert len(ex.calls) == n                       # 5 秒內共用，不重複問幣安
-    t._pos_until, ex.ext, ex.pos = 0, 0.0, 30.0     # TP1 已出 70 顆
-    ex.trades = [{"realizedPnl": "700", "commission": "4"}]
-    f = run(t.floats())[rid]
-    assert f["float_u"] == pytest.approx(60) and f["realized_u"] == pytest.approx(696)
+    assert len(ex.calls) == n                       # 快取期間不重複問幣安
     t._pos_until, ex.pos = 0, 0.0                   # 已全平、還沒對帳
     f = run(t.floats())[rid]
     assert f["left"] == 0 and f["float_u"] is None
+
+
+def test_reconcile_fixes_entry_and_be_stop_uses_it():
+    ex = FakeEx()
+    t, _, _ = mk(ex)
+    run(t.execute(sig(), M()))
+    ex.pos_extra = {"entryPrice": "100.4"}          # 真正成交均價，和下單前標記價 100 不同
+    ex.ext = 5.0
+    run(t.reconcile())
+    assert t.rows()[0]["entry"] == 100.0            # 手動加過倉，均價已混合，不採用
+    ex.ext = 0.0
+    run(t.reconcile())
+    assert t.rows()[0]["entry"] == 100.4
+    ex.pos = 30.0
+    ex.algos.pop(t.rows()[0]["orders"]["tp1"]["id"])
+    run(t.reconcile())
+    stops = [p["triggerPrice"] for p in ex.algos.values() if p["type"] == "STOP_MARKET"]
+    assert stops == ["100.4"]
 
 
 def test_floats_short_and_fallback_price():

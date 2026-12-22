@@ -1144,10 +1144,12 @@ const signU = (x) => (x > 0 ? "+" : "") + x.toLocaleString("en-US", { minimumFra
 // 實單損益（JIM 2026-12-22）：持倉中＝即時浮動（5 秒更新），已出場＝幣安實際損益
 function tradePnl(x) {
   if (x.status !== "OPEN") return x.pnl_u === null || x.pnl_u === undefined ? "" : `<span class="${cls(x.pnl_u)}">${signU(x.pnl_u)}</span>`;
-  const real = x.realized_u === null || x.realized_u === undefined ? "" : `<div class="sm">已出場部分 <span class="${cls(x.realized_u)}">${signU(x.realized_u)}</span></div>`;
+  const has = (v) => v !== null && v !== undefined;
+  const real = !has(x.realized_u) ? "" : `<div class="sm" title="已平倉損益＋手續費＋資金費，和幣安 App 的已實現盈虧同算法">已實現 <span class="${cls(x.realized_u)}">${signU(x.realized_u)}</span></div>` +
+    (has(x.float_u) ? `<div class="sm">合計 <span class="${cls(x.float_u + x.realized_u)}">${signU(x.float_u + x.realized_u)}</span></div>` : "");
   if (x.left === 0) return '<span class="mut">已平倉，結算中</span>' + real;
-  if (x.float_u === null || x.float_u === undefined) return '<span class="mut">等待報價</span>' + real;
-  return `<span class="${cls(x.float_u)}" title="剩餘數量 ×（標記價 − 進場價），和幣安 App 的未實現盈虧同算法，未扣手續費與資金費">${signU(x.float_u)}</span> <span class="tag open">浮動</span>` +
+  if (!has(x.float_u)) return '<span class="mut">等待報價</span>' + real;
+  return `<span class="${cls(x.float_u)}" title="幣安的未實現盈虧（標記價）；% 是保證金收益率，和幣安 App 相同">${signU(x.float_u)}</span> <span class="tag open">浮動</span>` +
     `<div class="sm"><span class="${cls(x.float_pct)}">${fpct(x.float_pct)}</span></div>${real}`;
 }
 function renderTrade(d) {

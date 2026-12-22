@@ -214,7 +214,7 @@ class Trader:
         self._pos_lock = asyncio.Lock()
         self._pos: list[dict] | None = None      # 網頁浮動損益用的部位快取
         self._pos_until = 0.0
-        self._realized: dict[int, tuple[float, float]] = {}   # row id -> (查詢時的剩餘數量, 已實現淨損益)
+        self._realized: dict[int, tuple[float, float | None, float]] = {}   # row id -> (剩餘數量, 已實現淨損益, 快取期限)
         with store.lock, store.conn:
             store.conn.executescript(SCHEMA)
 
@@ -388,21 +388,27 @@ class Trader:
             return self._pos
 
     async def _realized_part(self, row: dict, left: float) -> float | None:
-        """已分批出場那段的實際損益（扣手續費）；剩餘數量沒變就用快取。"""
-        hit = self._realized.get(row["id"])
-        if hit and hit[0] == left:
+        """這筆單到目前的已實現盈虧（已平倉損益＋手續費＋資金費），和幣安 App 持倉卡的「已實現盈虧」同口徑。
+        剩餘數量沒變就 60 秒內用快取。"""
+        hit, now = self._realized.get(row["id"]), time.monotonic()
+        if hit and hit[0] == left and now < hit[2]:
             return hit[1]
         try:
-            pnl, fee = await asyncio.wait_for(self._fills(row), 6)
+            start = int((row["opened_at"] or row["created_at"]) * 1000) - 60_000
+            inc = await asyncio.wait_for(self.http("GET", "/fapi/v1/income", {
+                "symbol": row["symbol"], "startTime": start, "limit": 1000}), 6)
+            v = sum(float(x.get("income") or 0) for x in inc or [] if x.get("asset", "USDT") == "USDT"
+                    and x.get("incomeType") in ("REALIZED_PNL", "COMMISSION", "FUNDING_FEE"))
         except Exception as e:  # noqa: BLE001
             log.info("live realized %s: %s", row["symbol"], e)
-            return None
-        self._realized[row["id"]] = (left, pnl - fee)
-        return pnl - fee
+            v = hit[1] if hit else None
+        self._realized[row["id"]] = (left, v, now + 60)
+        return v
 
     async def floats(self, prices: dict[str, float] | None = None) -> dict[int, dict]:
-        """持倉中實單的浮動損益：剩餘數量 ×（標記價 − 進場價），和幣安 App 的未實現盈虧同口徑。
-        部位問不到時退回用紀錄的數量與 prices（幣安最新價）估算。"""
+        """持倉中實單的浮動損益：直接用幣安部位的開倉均價、數量、標記價與未實現盈虧，數字和幣安 App 一致；
+        收益率＝未實現盈虧 ÷ 起始保證金（標記價名目 ÷ 槓桿），也和 App 同算法。
+        部位問不到時退回用紀錄的數量、均價與 prices（幣安最新價）估算。"""
         rows = [r for r in self._open_rows() if r["env"] == self.env]
         if not rows:
             return {}
@@ -410,20 +416,25 @@ class Trader:
         out = {}
         for r in rows:
             qty, sgn = r["qty"] or 0.0, 1 if r["direction"] == "LONG" else -1
+            entry, upnl, margin = r["entry"], None, None
             if pos is None:
                 left = r["orders"].get("manual_left") or (qty - (r["tp1_qty"] or 0) if r["be_moved"] else qty)
                 price = (prices or {}).get(r["symbol"])
             else:
                 ps = r["orders"].get("ps", "BOTH")
-                mine = [x for x in pos if x.get("symbol") == r["symbol"]
-                        and (ps == "BOTH" or x.get("positionSide") == ps)]
-                left = min(qty, max(0.0, sgn * sum(float(x.get("positionAmt") or 0) for x in mine)))
-                price = next((float(x["markPrice"]) for x in mine if float(x.get("markPrice") or 0) > 0), None)
-            f = {"price": price, "left": left, "float_u": None, "float_pct": None, "realized_u": None}
-            if left > 0 and price and r["entry"]:
-                f["float_u"] = (price - r["entry"]) * sgn * left
-                f["float_pct"] = (price / r["entry"] - 1) * sgn
-            if left < qty * 0.9999 and self.http is not None:
+                x = next((x for x in pos if x.get("symbol") == r["symbol"]
+                          and (ps == "BOTH" or x.get("positionSide") == ps)
+                          and sgn * float(x.get("positionAmt") or 0) > 0), {})
+                left = abs(float(x.get("positionAmt") or 0))
+                price = float(x.get("markPrice") or 0) or None
+                entry = float(x.get("entryPrice") or 0) or entry
+                upnl = float(x["unRealizedProfit"]) if x.get("unRealizedProfit") not in (None, "") else None
+                margin = float(x.get("positionInitialMargin") or 0) or None
+            f = {"entry": entry, "price": price, "left": left, "float_u": None, "float_pct": None, "realized_u": None}
+            if left > 0 and price and entry:
+                f["float_u"] = upnl if upnl is not None else (price - entry) * sgn * left
+                f["float_pct"] = f["float_u"] / (margin or left * price / self.s.trade_leverage)
+            if self.http is not None:
                 f["realized_u"] = await self._realized_part(r, left)
             out[r["id"]] = f
         return out
@@ -717,6 +728,19 @@ class Trader:
                 except Exception as e:  # noqa: BLE001
                     log.warning("reconcile %s: %s", row["id"], e)
 
+    async def _sync_entry(self, row: dict, amt: float, info: dict, ps: str) -> None:
+        """進場均價改用幣安部位的開倉均價。市價單回覆常沒有 avgPrice，先前記的是下單前標記價，
+        會讓損益與保本止損價有偏差。只在部位數量和這筆完全相同時更新（手動加減倉後不動）。"""
+        if row["be_moved"] or abs(abs(amt) - (row["qty"] or 0)) > float(info["step"]) / 2:
+            return
+        d = await self.http("GET", "/fapi/v3/positionRisk", {"symbol": row["symbol"]})
+        x = next((x for x in d or [] if x.get("symbol") == row["symbol"] and float(x.get("positionAmt") or 0) == amt
+                  and (ps == "BOTH" or x.get("positionSide") == ps)), {})
+        avg = float(x.get("entryPrice") or 0)
+        if avg > 0 and avg != row["entry"]:
+            row["entry"] = avg
+            self._update(row["id"], entry=avg)
+
     async def _reconcile_one(self, row: dict) -> None:
         symbol, orders = row["symbol"], row["orders"]
         ps = orders.get("ps", "BOTH")
@@ -727,6 +751,7 @@ class Trader:
             await self._cancel_own(symbol, orders)
             await self._finish(row, sig, info)
             return
+        await self._sync_entry(row, amt, info, ps)
         live = await self._live_ids(symbol)
 
         def alive(o: dict | None) -> bool:
