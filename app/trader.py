@@ -268,6 +268,12 @@ class Trader:
         return [dict(r) | {"orders": json.loads(r["orders"] or "{}")}
                 for r in self.store._all("SELECT * FROM live_trades WHERE status='OPEN' ORDER BY id")]
 
+    def open_markets(self) -> list[str]:
+        """目前有實單部位的市場（收盤時優先掃描用）。"""
+        if self.http is None or not self.s.has_trade_keys:
+            return []
+        return list(dict.fromkeys(r["market"] for r in self._open_rows() if r["env"] == self.env))
+
     def today_pnl(self) -> float:
         day = tpe_day(self.now_fn())
         return sum((r["pnl_u"] or 0) for r in self.store._all(

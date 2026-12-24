@@ -242,11 +242,23 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                         if getattr(e, "status", None) in (418, 429):   # 幣安限流 → 先停一下
                             await asyncio.sleep(30)
             trade_task = asyncio.create_task(trade_watch())
+
+            async def close_watch() -> None:
+                # v0.4.142：4H 收盤後 10 秒，有實單的幣先掃，判定規則出場就馬上平倉，不排在整輪掃描裡
+                while True:
+                    await asyncio.sleep(next_scan_wait(time.time(), engine.tf_sec, engine.tf_sec))
+                    try:
+                        close_ts = int(time.time()) // engine.tf_sec * engine.tf_sec
+                        await engine.scan_held(trader.open_markets(), close_ts, trader.reconcile)
+                    except Exception:  # noqa: BLE001
+                        log.exception("close watch failed")
+            close_task = asyncio.create_task(close_watch())
         yield
         if task:
             task.cancel()
             watch_task.cancel()
             trade_task.cancel()
+            close_task.cancel()
         if _running():
             bt["cancel"] = True
             await _stop_proc()

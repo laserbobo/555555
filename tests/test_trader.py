@@ -749,3 +749,11 @@ def test_watch_positions_moves_be_as_soon_as_qty_changes():
     assert run(t.watch_positions()) is True
     assert t.rows()[0]["be_moved"] == 1
     assert [p["triggerPrice"] for p in ex.algos.values() if p["type"] == "STOP_MARKET"] == ["100.0"]
+
+
+def test_open_markets_lists_held_only():
+    ex = FakeEx()
+    t, _, _ = mk(ex)
+    assert t.open_markets() == []
+    run(t.execute(sig(), M()))
+    assert t.open_markets() == ["BTC"]

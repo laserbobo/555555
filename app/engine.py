@@ -5,7 +5,7 @@ import asyncio
 import json
 import logging
 import time
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from app.config import Settings
 from app.grading import grade
@@ -671,6 +671,31 @@ class Engine:
             except Exception:  # noqa: BLE001
                 log.exception("exit rescan %s failed", key)
         return list(due)
+
+    async def scan_held(self, keys: list[str], close_ts: int, after: Callable[[], Awaitable[Any]],
+                        tries: int = 4, wait: float = 2.0) -> list[str]:
+        """v0.4.142（JIM 2026-12-24）：4H 收盤後先掃有實單的幣，每掃完一個就呼叫 after（對帳），
+        規則出場（RULE／TIMEOUT）不用排在其他市場後面。判斷和排程掃描同一套，出場規則不變。
+        剛收完的 K 線還抓不到就隔 wait 秒重試，最多 tries 次；仍抓不到就留給排程掃描。回傳有掃到新 K 線的市場。"""
+        done = []
+        for key in dict.fromkeys(keys):
+            m = MARKET_BY_KEY.get(key) or RETIRED_BY_KEY.get(key)
+            if m is None:
+                continue
+            for i in range(tries):
+                if i:
+                    await asyncio.sleep(wait)
+                try:
+                    async with self.scan_lock:
+                        st = await self.scan_market(m)
+                except Exception:  # noqa: BLE001
+                    log.exception("held scan %s failed", key)
+                    continue
+                if (st.get("last_bar_close") or 0) >= close_ts:
+                    done.append(key)
+                    break
+            await after()
+        return done
 
     async def scan_all(self) -> list[dict]:
         out = []
