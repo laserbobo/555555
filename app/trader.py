@@ -51,6 +51,8 @@ LIVE_CONFIRM = "I_UNDERSTAND"
 STOP_EXISTS = -4130       # 同方向已有一張「全部平倉」的止損／止盈單，不能再掛第二張
 RECON_ALERT_AFTER = 6     # 對帳連續失敗幾次才推播（10 秒一次，約 1 分鐘）
 
+FILL_RETRY_S = 1.0   # 成交紀錄還沒齊時，隔幾秒再問
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS live_trades (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -166,6 +168,11 @@ def check_filters(sig: dict, funding: dict | None, settings: Settings, min_mtf: 
     if c["word"] not in ("中性", "有利"):
         return f"資金流{c['word']}（{c.get('text', '')}）"
     return None
+
+
+def fmt_num(x: float) -> str:
+    """給人看的數量：千分位、不用科學記號（3611150 → 3,611,150）。"""
+    return f"{x:,.8f}".rstrip("0").rstrip(".")
 
 
 # ------------------------------------------------------------------ REST client
@@ -690,7 +697,9 @@ class Trader:
                 await self._market_close(symbol, filled if d == "LONG" else -filled, step, ps)
                 self._update(rid, status="ERROR", reason=f"止損掛單失敗，已市價平倉：{e}", closed_at=int(self.now_fn()),
                              orders=orders)
-                self._say(f"⚠️ 實單錯誤｜{sig['market']}：止損掛單失敗，已市價平倉（{e}）")
+                self._say(f"⚠️ 實單錯誤｜{sig['market']}：止損掛單失敗，已市價平倉（{e}）\n"
+                          + await self._part_pnl({"symbol": symbol, "direction": d, "orders": orders, "qty": filled,
+                                                  "entry": avg, "opened_at": int(self.now_fn())}, 0.0))
                 return rid
             frac = tp1_fraction(sig.get("exit_plan"))
             tp1_qty = floor_step(filled * frac, step) if frac < 1 else filled
@@ -704,7 +713,7 @@ class Trader:
             self._update(rid, reason="已進場，止損／止盈已掛" + (f"（止損 {sl_far:.1f}% 超過 {self.s.trade_max_stop_pct:g}%，保證金減半）" if half else ""),
                          tp1_qty=tp1_qty, orders=orders)
             self._say(f"✅ 實單進場（{'測試網' if self.env == 'testnet' else '正式盤'}）｜{sig['market']} "
-                      f"{'做多' if d == 'LONG' else '做空'} {fmt_qty(filled, step)} @ {avg:g}\n"
+                      f"{'做多' if d == 'LONG' else '做空'} {fmt_num(filled)} @ {avg:g}\n"
                       f"止損 {round_tick(sig['stop'], tick)}｜TP1 {round_tick(sig['tp1'], tick)}（出 {frac:.0%}）"
                       + (f"｜TP3 {round_tick(sig['tp3'], tick)}" if "tp3" in orders else "")
                       + f"\n保證金 {margin:,.0f} U × {self.s.trade_leverage:g} 倍（逐倉）"
@@ -808,8 +817,9 @@ class Trader:
             # 部位變少但 TP1 單還掛著 → 不是 TP1 成交，是使用者在 App 手動減倉；止損／止盈照舊，不移保本
             if orders.get("manual_left") != abs(amt):
                 orders["manual_left"] = abs(amt)
-                self._update(row["id"], orders=orders, reason=f"偵測到手動減倉（剩 {abs(amt):g}），止損／止盈照舊")
-                self._say(f"✋ 實單手動減倉｜{row['market']}：剩 {abs(amt):g}，止損／止盈照舊")
+                self._update(row["id"], orders=orders, reason=f"偵測到手動減倉（剩 {fmt_num(abs(amt))}），止損／止盈照舊")
+                self._say(f"✋ 實單手動減倉｜{row['market']}：剩 {fmt_num(abs(amt))}，止損／止盈照舊\n"
+                          + await self._part_pnl(row, abs(amt)))
         elif not row["be_moved"] and row["tp1_qty"] and reduced:
             # TP1 已成交 → 止損移到進場價（保本），和模擬單一樣
             await self._cancel(symbol, orders.get("sl"))
@@ -831,7 +841,8 @@ class Trader:
                     return
             else:
                 self._update(row["id"], be_moved=1, orders=orders, reason="TP1 已成交，止損移到保本")
-                self._say(f"🎯 實單 TP1 成交｜{row['market']}：剩餘 {abs(amt):g}，止損移到保本 {round_tick(row['entry'], info['tick'])}")
+                self._say(f"🎯 實單 TP1 成交｜{row['market']}：剩餘 {fmt_num(abs(amt))}，止損移到保本 {round_tick(row['entry'], info['tick'])}\n"
+                          + await self._part_pnl(row, abs(amt)))
                 return
         if not be_wait and live is not None and orders.get("sl") and not alive(orders["sl"]):
             if await self._position_amt(symbol, ps) != amt:
@@ -874,22 +885,51 @@ class Trader:
         why = "TP1 後價格已回到保本價，市價平倉（等同保本出場）" if e.code == -2021 \
             else f"保本止損掛單失敗，已市價平倉：{e}"
         self._update(row["id"], be_moved=1, orders=orders)
+        row["be_moved"] = 1
         await self._finish(row, sig, info, note=why)
 
-    async def _fills(self, row: dict) -> tuple[float, float]:
-        """這筆單進場後的成交：(已實現損益, 手續費)。"""
-        pnl = fee = 0.0
+    async def _fills(self, row: dict, closed: float) -> tuple[float, float, bool]:
+        """這筆單進場後的成交：(已實現損益, 手續費, 是否完整)。
+        closed：應已平掉的數量；剛成交時幣安成交紀錄可能慢一點才出現，不足就隔 1 秒再問，最多問 3 次。"""
         start = int((row["opened_at"] or row["created_at"]) * 1000) - 60_000
-        trades = await self.http("GET", "/fapi/v1/userTrades", {"symbol": row["symbol"], "startTime": start, "limit": 1000})
-        for t in trades or []:
-            pnl += float(t.get("realizedPnl") or 0)
-            fee += float(t.get("commission") or 0)
-        return pnl, fee
+        side = "SELL" if row["direction"] == "LONG" else "BUY"
+        ps = row["orders"].get("ps", "BOTH")
+        pnl = fee = 0.0
+        for i in range(3):
+            if i:
+                await asyncio.sleep(FILL_RETRY_S)
+            trades = await self.http("GET", "/fapi/v1/userTrades",
+                                     {"symbol": row["symbol"], "startTime": start, "limit": 1000}) or []
+            pnl = sum(float(t.get("realizedPnl") or 0) for t in trades)
+            fee = sum(float(t.get("commission") or 0) for t in trades)
+            got = sum(float(t.get("qty") or 0) for t in trades if t.get("side") == side
+                      and (ps == "BOTH" or t.get("positionSide") == ps))
+            if got >= closed * (1 - 1e-6):
+                return pnl, fee, True
+        return pnl, fee, False
+
+    def _pnl_text(self, row: dict, net: float, fee: float) -> str:
+        """盈虧金額與 %。% ＝ 淨盈虧 ÷ 這筆單進場時的整筆保證金，TP1 和最後出場用同一個分母。"""
+        margin = (row["qty"] or 0) * (row["entry"] or 0) / self.s.trade_leverage
+        pct = f"（{net / margin * 100:+.2f}%，以保證金 {margin:,.0f} U 計）" if margin > 0 else ""
+        return f"{net:+,.2f} U{pct}，已扣手續費 {fee:,.2f} U"
+
+    async def _part_pnl(self, row: dict, left: float) -> str:
+        """部分平倉（TP1、手動減倉）通知用的已實現盈虧；查不到就明說，不影響對帳。"""
+        try:
+            pnl, fee, full = await self._fills(row, (row["qty"] or 0) - left)
+            if full:
+                net = pnl - fee
+                return f"{'🟢 已實現盈利' if net >= 0 else '🔴 已實現虧損'} {self._pnl_text(row, net, fee)}"
+        except Exception as e:  # noqa: BLE001
+            log.warning("part pnl %s: %s", row["symbol"], e)
+        return "已實現盈虧暫時查不到，請看幣安 App"
 
     async def _finish(self, row: dict, sig: dict, info: dict, note: str | None = None) -> None:
         pnl = fee = 0.0
+        full = False
         try:
-            pnl, fee = await self._fills(row)
+            pnl, fee, full = await self._fills(row, row["qty"] or 0)
         except BinanceError as e:
             log.warning("userTrades %s: %s", row["symbol"], e)
         net = pnl - fee
@@ -897,8 +937,13 @@ class Trader:
                           + (f"（模擬單：{sig.get('exit_reason')}）" if sig.get("exit_reason") else ""))
         self._update(row["id"], status="CLOSED", closed_at=int(self.now_fn()), pnl_u=net, fee_u=fee,
                      exit_reason=sig.get("exit_reason"), reason=reason)
-        self._say(f"{'🟢' if net >= 0 else '🔴'} 實單出場｜{row['market']} {'做多' if row['direction'] == 'LONG' else '做空'}："
-                  f"{net:+,.2f} U（含手續費 {fee:,.2f} U）｜{reason}")
+        head = f"實單出場｜{row['market']} {'做多' if row['direction'] == 'LONG' else '做空'}"
+        if full:
+            whole = "總" if row["be_moved"] else ""
+            self._say(f"{'🟢' if net >= 0 else '🔴'} {head}：{whole}{'盈利' if net >= 0 else '虧損'} "
+                      f"{self._pnl_text(row, net, fee)}\n{reason}")
+        else:
+            self._say(f"⚪ {head}：盈虧暫時查不到完整成交紀錄，請看幣安 App\n{reason}")
 
     async def _close_row(self, row: dict, note: str) -> None:
         info = await self._symbol_info(row["symbol"])

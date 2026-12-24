@@ -9,6 +9,11 @@ from app.store import Store
 from app.trader import BinanceError, Trader, check_filters, floor_step, round_tick, weekend_pause
 
 
+@pytest.fixture(autouse=True)
+def _no_retry_wait(monkeypatch):
+    monkeypatch.setattr("app.trader.FILL_RETRY_S", 0)
+
+
 class FakeEx:
     def __init__(self, mark=100.0, dual=False, algo_404=False, sl_fail=False, be_fail=False):
         self.mark, self.dual, self.algo_404, self.sl_fail, self.be_fail = mark, dual, algo_404, sl_fail, be_fail
@@ -259,7 +264,8 @@ def test_reconcile_tp1_moves_stop_to_breakeven_then_close():
     stops = [p for p in ex.algos.values() if p["type"] == "STOP_MARKET"]
     assert len(stops) == 1 and stops[0]["triggerPrice"] == "100.0"
     ex.pos = 0.0
-    ex.trades = [{"realizedPnl": "700", "commission": "4"}, {"realizedPnl": "0", "commission": "1"}]
+    ex.trades = [{"side": "SELL", "qty": "100", "realizedPnl": "700", "commission": "4"},
+                 {"side": "BUY", "qty": "100", "realizedPnl": "0", "commission": "1"}]
     run(t.reconcile())
     row = t.rows()[0]
     assert row["status"] == "CLOSED" and row["pnl_u"] == pytest.approx(695)
@@ -757,3 +763,72 @@ def test_open_markets_lists_held_only():
     assert t.open_markets() == []
     run(t.execute(sig(), M()))
     assert t.open_markets() == ["BTC"]
+
+
+# ---------------------------------------------------------- 通知盈虧金額與 %（v0.4.143）
+BUY100 = {"side": "BUY", "qty": "100", "realizedPnl": "0", "commission": "5"}
+
+
+def test_tp1_notice_has_profit_and_pct():
+    ex = FakeEx()
+    t, store, msgs = mk(ex)
+    store.signal = lambda i: sig()
+    _tp1_filled(ex, t)
+    ex.trades = [BUY100, {"side": "SELL", "qty": "70", "realizedPnl": "700", "commission": "3.85"}]
+    run(t.reconcile())
+    m = [m for m in msgs if "TP1 成交" in m]
+    assert len(m) == 1 and "已實現盈利 +691.15 U（+34.56%，以保證金 2,000 U 計）" in m[0]   # 100×100÷5
+
+
+def test_stop_loss_notice_has_loss_and_pct():
+    ex = FakeEx()
+    t, store, msgs = mk(ex)
+    store.signal = lambda i: sig(status="CLOSED", exit_reason="SL")
+    run(t.execute(sig(), M()))
+    ex.pos = 0.0
+    ex.trades = [BUY100, {"side": "SELL", "qty": "100", "realizedPnl": "-500", "commission": "4.75"}]
+    run(t.reconcile())
+    assert msgs[-1].startswith("🔴 實單出場") and "虧損 -509.75 U（-25.49%，" in msgs[-1]
+
+
+def test_exit_after_tp1_reports_whole_trade():
+    ex = FakeEx()
+    t, store, msgs = mk(ex)
+    store.signal = lambda i: sig()
+    _tp1_filled(ex, t)
+    ex.trades = [BUY100, {"side": "SELL", "qty": "70", "realizedPnl": "700", "commission": "3.85"}]
+    run(t.reconcile())
+    ex.pos = 0.0
+    ex.trades.append({"side": "SELL", "qty": "30", "realizedPnl": "0", "commission": "1.5"})
+    run(t.reconcile())
+    assert "總盈利 +689.65 U（+34.48%，" in msgs[-1]
+
+
+def test_missing_fills_never_shows_wrong_number():
+    # 幣安成交紀錄還沒出現／查詢失敗：不寫假數字，保本止損照樣移
+    ex = FakeEx()
+    t, store, msgs = mk(ex)
+    store.signal = lambda i: sig()
+    _tp1_filled(ex, t)
+    ex.trades = [BUY100]
+    run(t.reconcile())
+    assert t.rows()[0]["be_moved"] == 1 and "暫時查不到" in msgs[-1] and " U" not in msgs[-1]
+    ex.pos = 0.0
+    run(t.reconcile())
+    assert t.rows()[0]["status"] == "CLOSED" and "暫時查不到" in msgs[-1]
+
+
+def test_manual_reduce_notice_has_pnl():
+    ex = FakeEx()
+    t, store, msgs = mk(ex)
+    store.signal = lambda i: sig()
+    run(t.execute(sig(), M()))
+    ex.pos = 60.0
+    ex.trades = [BUY100, {"side": "SELL", "qty": "40", "realizedPnl": "-80", "commission": "2"}]
+    run(t.reconcile())
+    assert "手動減倉" in msgs[-1] and "已實現虧損 -87.00 U（-4.35%，" in msgs[-1]
+
+
+def test_fmt_num():
+    from app.trader import fmt_num
+    assert fmt_num(3611151.0) == "3,611,151" and fmt_num(0.012) == "0.012" and fmt_num(100.0) == "100"
