@@ -224,10 +224,29 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                     except Exception:  # noqa: BLE001
                         log.exception("exit watch failed")
             watch_task = asyncio.create_task(exit_watch())
+
+            async def trade_watch() -> None:
+                # v0.4.141：實單對帳不再等整輪掃描跑完（TP1 成交後保本止損會晚好幾分鐘才掛）。
+                # 每 2 秒看一次部位數量，一變動就立刻對帳；每 10 秒再完整對帳一次當備援
+                n = 0
+                while True:
+                    await asyncio.sleep(2)
+                    n += 1
+                    try:
+                        if n % 5 == 0:
+                            await trader.reconcile()
+                        else:
+                            await trader.watch_positions()
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("trade watch: %s", e)
+                        if getattr(e, "status", None) in (418, 429):   # 幣安限流 → 先停一下
+                            await asyncio.sleep(30)
+            trade_task = asyncio.create_task(trade_watch())
         yield
         if task:
             task.cancel()
             watch_task.cancel()
+            trade_task.cancel()
         if _running():
             bt["cancel"] = True
             await _stop_proc()

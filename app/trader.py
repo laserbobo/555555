@@ -15,7 +15,7 @@
   設逐倉＋槓桿 → 市價進場（名目 = 保證金 × 槓桿，預設 2000 U × 5 = 10000 U）
   → 止損 STOP_MARKET（整個部位）→ TP1 TAKE_PROFIT_MARKET（只出 TP1 比例）→ 有 TP3 的方案再掛 TP3（整個部位）。
   止損／止盈價格與模擬單完全相同（只對齊到 tickSize）；進場價是實際成交價，所以 R 會和模擬單略有差距。
-每輪掃描對帳（reconcile）：
+對帳（reconcile，有持倉時每 2 秒看部位數量，一變動就立刻做；另外每 10 秒、每輪掃描後也各做一次）：
   - 交易所部位變少（TP1 成交）→ 撤舊止損、改掛保本止損（進場價），對應模擬單的 TP1 後保本。
   - 模擬單已出場（趨勢反轉 RULE、持有到期 TIMEOUT 或任何出場）而交易所還有部位 → 市價平倉。
   - 交易所部位歸零 → 撤掉剩下的條件單，用成交紀錄算已實現損益（含手續費）。
@@ -48,6 +48,8 @@ log = logging.getLogger("trader")
 URLS = {"testnet": "https://demo-fapi.binance.com", "live": "https://fapi.binance.com"}
 PUBLIC = "https://fapi.binance.com"   # 資金費率、結算週期一律看正式盤（測試網的費率不真實）
 LIVE_CONFIRM = "I_UNDERSTAND"
+STOP_EXISTS = -4130       # 同方向已有一張「全部平倉」的止損／止盈單，不能再掛第二張
+RECON_ALERT_AFTER = 6     # 對帳連續失敗幾次才推播（10 秒一次，約 1 分鐘）
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS live_trades (
@@ -222,6 +224,8 @@ class Trader:
         self._pos_lock = asyncio.Lock()
         self._pos: list[dict] | None = None      # 網頁浮動損益用的部位快取
         self._pos_until = 0.0
+        self._last_amt: dict[int, float] = {}    # row id -> 上次看到的部位數量
+        self._recon_fail: dict[int, int] = {}    # row id -> 連續對帳失敗次數
         self._realized: dict[int, tuple[float, float | None, float]] = {}   # row id -> (剩餘數量, 已實現淨損益, 快取期限)
         with store.lock, store.conn:
             store.conn.executescript(SCHEMA)
@@ -730,15 +734,38 @@ class Trader:
 
     # ---------------------------------------------------------- reconcile
     async def reconcile(self) -> None:
-        """每輪掃描後對帳（開關關掉也照做，已有的部位要繼續照規則管理）。"""
+        """對帳（開關關掉也照做，已有的部位要繼續照規則管理）。沒有持倉就不會呼叫幣安。"""
         if self.http is None or not self.s.has_trade_keys:
             return
         async with self._lock:
             for row in self._open_rows():
                 try:
                     await self._reconcile_one(row)
+                    self._recon_fail.pop(row["id"], None)
                 except Exception as e:  # noqa: BLE001
                     log.warning("reconcile %s: %s", row["id"], e)
+                    n = self._recon_fail[row["id"]] = self._recon_fail.get(row["id"], 0) + 1
+                    if n == RECON_ALERT_AFTER:   # 連續失敗只提醒一次，恢復後才會再提醒
+                        self._say(f"⚠️ 實單對帳連續失敗｜{row['market']}：止損可能沒有跟著移動，請到幣安 App 確認（{e}）")
+
+    async def watch_positions(self) -> bool:
+        """輕量檢查：一次請求看全部部位，持倉單的數量和上次不同（TP1／止損成交、手動減倉）就立刻對帳。
+        沒有持倉就不呼叫幣安。回傳這次有沒有對帳。"""
+        rows = self._open_rows() if self.http is not None and self.s.has_trade_keys else []
+        if not rows:
+            self._last_amt.clear()
+            return False
+        pos = await self.http("GET", "/fapi/v3/positionRisk", {}) or []
+        cur = {}
+        for r in rows:
+            ps = r["orders"].get("ps", "BOTH")
+            cur[r["id"]] = sum(float(x.get("positionAmt") or 0) for x in pos if x.get("symbol") == r["symbol"]
+                               and (ps == "BOTH" or x.get("positionSide") == ps))
+        changed = any(i in self._last_amt and self._last_amt[i] != a for i, a in cur.items())
+        self._last_amt = cur
+        if changed:
+            await self.reconcile()
+        return changed
 
     async def _sync_entry(self, row: dict, amt: float, info: dict, ps: str) -> None:
         """進場均價改用幣安部位的開倉均價。市價單回覆常沒有 avgPrice，先前記的是下單前標記價，
@@ -769,6 +796,7 @@ class Trader:
         def alive(o: dict | None) -> bool:
             return bool(o) and live is not None and (o.get("kind"), str(o.get("id"))) in live
 
+        be_wait = False
         reduced = abs(amt) < (row["qty"] or 0) - float(info["step"]) / 2
         if not row["be_moved"] and row["tp1_qty"] and reduced and alive(orders.get("tp1")):
             # 部位變少但 TP1 單還掛著 → 不是 TP1 成交，是使用者在 App 手動減倉；止損／止盈照舊，不移保本
@@ -784,20 +812,24 @@ class Trader:
                 orders["sl"] = await self._cond(symbol, exit_side, "STOP_MARKET", round_tick(row["entry"], info["tick"]),
                                                 None, ps)
             except BinanceError as e:
-                # 價格已經回到（或越過）保本價，保本止損會「立刻觸發」（-2021）→ 直接市價平倉，等同模擬單的保本出場。
-                # 其他錯誤也一樣平倉：舊止損已撤，不能留沒有止損的部位。
-                orders.pop("sl", None)
-                await self._cancel_own(symbol, orders)
-                await self._market_close(symbol, amt, info["step"], ps, cap=row["qty"])
-                why = "TP1 後價格已回到保本價，市價平倉（等同保本出場）" if e.code == -2021 \
-                    else f"保本止損掛單失敗，已市價平倉：{e}"
-                self._update(row["id"], be_moved=1, orders=orders)
-                await self._finish(row, sig, info, note=why)
+                if e.code == STOP_EXISTS:
+                    # 幣安上已有一張全部平倉的止損（使用者手動掛的，或舊止損沒撤成功）→ 部位有保護，不平倉；下一輪再試
+                    be_wait = True
+                    why = "TP1 已成交，但幣安上已有另一張全部平倉止損，保本止損還沒掛上（會持續重試）"
+                    if row["reason"] != why:
+                        self._update(row["id"], reason=why)
+                        self._say(f"⚠️ 實單保本止損還沒掛上｜{row['market']}：幣安上已有另一張全部平倉的止損單，"
+                                  f"請確認它的觸發價；撤掉它，機器人就會掛上保本 {round_tick(row['entry'], info['tick'])}")
+                else:
+                    await self._be_failed(row, sig, info, amt, e)
+                    return
+            else:
+                self._update(row["id"], be_moved=1, orders=orders, reason="TP1 已成交，止損移到保本")
+                self._say(f"🎯 實單 TP1 成交｜{row['market']}：剩餘 {abs(amt):g}，止損移到保本 {round_tick(row['entry'], info['tick'])}")
                 return
-            self._update(row["id"], be_moved=1, orders=orders, reason="TP1 已成交，止損移到保本")
-            self._say(f"🎯 實單 TP1 成交｜{row['market']}：剩餘 {abs(amt):g}，止損移到保本 {round_tick(row['entry'], info['tick'])}")
-            return
-        if live is not None and orders.get("sl") and not alive(orders["sl"]):
+        if not be_wait and live is not None and orders.get("sl") and not alive(orders["sl"]):
+            if await self._position_amt(symbol, ps) != amt:
+                return   # 止損正在成交（部位剛變動），不是被撤掉；下一輪再對帳
             # 止損單不見了（使用者在 App 撤掉）但部位還在 → 為了安全重新掛回（保本後掛保本價，否則原止損價）
             level = row["entry"] if row["be_moved"] else row["stop"]
             exit_side = "SELL" if amt > 0 else "BUY"
@@ -807,16 +839,36 @@ class Trader:
                 self._say(f"🛡 實單止損被撤｜{row['market']}：已重新掛回 {round_tick(level, info['tick'])}"
                           f"（不想讓機器人管這筆，請直接在 App 全部平倉）")
             except BinanceError as e:
-                orders.pop("sl", None)
-                await self._cancel_own(symbol, orders)
-                await self._market_close(symbol, amt, info["step"], ps, cap=row["qty"])
-                await self._finish(row, sig, info, note=f"止損單被撤且價格已越過止損，市價平倉（{e}）")
-            return
+                if e.code != STOP_EXISTS:
+                    orders.pop("sl", None)
+                    await self._cancel_own(symbol, orders)
+                    await self._market_close(symbol, amt, info["step"], ps, cap=row["qty"])
+                    await self._finish(row, sig, info, note=f"止損單被撤且價格已越過止損，市價平倉（{e}）")
+                    return
+                # 使用者換成自己的全部平倉止損 → 部位有保護，不平倉、不重掛，繼續往下看模擬單是否已出場
+                why = "機器人的止損單已不在，沿用幣安上另一張全部平倉止損"
+                if row["reason"] != why:
+                    self._update(row["id"], reason=why)
+                    self._say(f"🛡 實單止損｜{row['market']}：{why}，請確認它的觸發價")
+            else:
+                return
         if sig.get("status") == "CLOSED":
             # 模擬單已出場（趨勢反轉、持有到期等）→ 實單跟著平倉
             await self._cancel_own(symbol, orders)
             await self._market_close(symbol, amt, info["step"], ps, cap=row["qty"])
             await self._finish(row, sig, info, note=f"跟隨模擬單出場（{sig.get('exit_reason')}）")
+
+    async def _be_failed(self, row: dict, sig: dict, info: dict, amt: float, e: BinanceError) -> None:
+        """保本止損掛不上：價格已經回到（或越過）保本價會「立刻觸發」（-2021）→ 直接市價平倉，等同模擬單的保本出場。
+        其他錯誤也一樣平倉：舊止損已撤，不能留沒有止損的部位。"""
+        symbol, orders = row["symbol"], row["orders"]
+        orders.pop("sl", None)
+        await self._cancel_own(symbol, orders)
+        await self._market_close(symbol, amt, info["step"], orders.get("ps", "BOTH"), cap=row["qty"])
+        why = "TP1 後價格已回到保本價，市價平倉（等同保本出場）" if e.code == -2021 \
+            else f"保本止損掛單失敗，已市價平倉：{e}"
+        self._update(row["id"], be_moved=1, orders=orders)
+        await self._finish(row, sig, info, note=why)
 
     async def _fills(self, row: dict) -> tuple[float, float]:
         """這筆單進場後的成交：(已實現損益, 手續費)。"""

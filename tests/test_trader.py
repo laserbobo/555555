@@ -74,6 +74,9 @@ class FakeEx:
                 raise BinanceError("not found", status=404)
             if self.be_fail and p["type"] == "STOP_MARKET" and p["triggerPrice"] == "100.0":
                 raise BinanceError("Order would immediately trigger.", code=-2021, status=400)
+            if p.get("closePosition") and p["type"] == "STOP_MARKET" and any(
+                    o["type"] == "STOP_MARKET" and o.get("closePosition") for o in self.algos.values()):
+                raise BinanceError("closePosition order exists", code=-4130, status=400)
             if self.sl_fail and p["type"] == "STOP_MARKET":
                 raise BinanceError("Order would immediately trigger", code=-2021, status=400)
             self.next_id += 1
@@ -667,3 +670,82 @@ def test_rows_only_current_env():
     t._insert(sig(id=7), "BTCUSDT", "OPEN", "已進場", qty=1.0, entry=100.0)
     assert [r["market"] for r in t.rows(30, env=t.env)] == ["BTC"]
     assert len(t.rows()) == 2
+
+
+def _tp1_filled(ex, t):
+    run(t.execute(sig(), M()))
+    ex.pos = 30.0
+    ex.algos.pop(t.rows()[0]["orders"]["tp1"]["id"])
+
+
+def test_tp1_with_manual_full_stop_keeps_position_and_retries():
+    # 使用者撤掉機器人的止損、自己掛一張全部平倉止損：不可市價平倉；他撤掉後機器人補掛保本
+    ex = FakeEx()
+    t, store, msgs = mk(ex)
+    store.signal = lambda i: sig()
+    _tp1_filled(ex, t)
+    ex.algos.pop(t.rows()[0]["orders"]["sl"]["id"])
+    ex.algos[999] = {"type": "STOP_MARKET", "closePosition": "true", "triggerPrice": "100.5"}
+    run(t.reconcile())
+    run(t.reconcile())
+    row = t.rows()[0]
+    assert ex.pos == 30.0 and row["status"] == "OPEN" and row["be_moved"] == 0 and 999 in ex.algos
+    assert sum("還沒掛上" in m for m in msgs) == 1
+    ex.algos.pop(999)
+    run(t.reconcile())
+    assert t.rows()[0]["be_moved"] == 1
+    assert [p["triggerPrice"] for p in ex.algos.values() if p["type"] == "STOP_MARKET"] == ["100.0"]
+
+
+def test_tp1_with_manual_reduce_only_stop_still_moves_be():
+    # 使用者手動加掛「指定數量、只減倉」的止損：不影響機器人移保本，也不會被撤
+    ex = FakeEx()
+    t, store, _ = mk(ex)
+    store.signal = lambda i: sig()
+    _tp1_filled(ex, t)
+    ex.algos[999] = {"type": "STOP_MARKET", "quantity": "30", "reduceOnly": "true", "triggerPrice": "100.0"}
+    run(t.reconcile())
+    assert t.rows()[0]["be_moved"] == 1 and 999 in ex.algos and ex.pos == 30.0
+
+
+def test_replaced_by_manual_full_stop_before_tp1_not_closed():
+    ex = FakeEx()
+    t, store, msgs = mk(ex)
+    store.signal = lambda i: sig()
+    run(t.execute(sig(), M()))
+    ex.algos.pop(t.rows()[0]["orders"]["sl"]["id"])
+    ex.algos[999] = {"type": "STOP_MARKET", "closePosition": "true", "triggerPrice": "97"}
+    run(t.reconcile())
+    run(t.reconcile())
+    assert ex.pos == 100.0 and t.rows()[0]["status"] == "OPEN"
+    assert sum("沿用" in m for m in msgs) == 1
+
+
+def test_reconcile_repeated_failure_alerts_once():
+    ex = FakeEx()
+    t, store, msgs = mk(ex)
+    store.signal = lambda i: sig()
+    run(t.execute(sig(), M()))
+
+    async def down(*a, **k):
+        raise BinanceError("timeout")
+    t.http = down
+    for _ in range(10):
+        run(t.reconcile())
+    assert sum("對帳連續失敗" in m for m in msgs) == 1
+
+
+def test_watch_positions_moves_be_as_soon_as_qty_changes():
+    ex = FakeEx()
+    t, store, _ = mk(ex)
+    store.signal = lambda i: sig()
+    assert run(t.watch_positions()) is False and ex.calls == []      # 沒有持倉不呼叫幣安
+    run(t.execute(sig(), M()))
+    assert run(t.watch_positions()) is False
+    n = len(ex.calls)
+    assert run(t.watch_positions()) is False and len(ex.calls) == n + 1   # 沒變動只花一次請求
+    ex.pos = 30.0
+    ex.algos.pop(t.rows()[0]["orders"]["tp1"]["id"])
+    assert run(t.watch_positions()) is True
+    assert t.rows()[0]["be_moved"] == 1
+    assert [p["triggerPrice"] for p in ex.algos.values() if p["type"] == "STOP_MARKET"] == ["100.0"]
