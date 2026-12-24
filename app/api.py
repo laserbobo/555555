@@ -286,7 +286,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         keep = ("id", "signal_id", "market", "symbol", "direction", "env", "status", "reason", "qty", "entry",
                 "stop", "tp1", "tp3", "be_moved", "created_at", "opened_at", "closed_at", "exit_reason", "pnl_u", "fee_u")
         fl = await t.floats(await _binance_all())
-        return {"summary": t.summary(), "rows": [{**{k: r[k] for k in keep}, **fl.get(r["id"], {})}
+        return {"summary": t.summary(), "rows": [{**{k: r[k] for k in keep}, **fl.get(r["id"], {}), **t.skipped_result(r)}
                                                for r in t.rows(30, env=t.env)]}
 
     @app.post("/api/trade/switch")

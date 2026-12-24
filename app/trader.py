@@ -302,6 +302,26 @@ class Trader:
                 total += (r["pnl_u"] or 0.0) - sum(booked.values())
         return total
 
+    def skipped_result(self, row: dict) -> dict:
+        """跳過的單後來怎麼了（使用者 2026-12-24）：同一訊號的模擬單最後損益（已扣估計成本），
+        換算成當時若有下單的名目倉位（止損超過 trade_max_stop_pct 減半）。只供顯示，不進任何損益統計。"""
+        if row["status"] != "SKIPPED":
+            return {}
+        sig = self.store.signal(row["signal_id"])
+        if not sig or not sig.get("entry"):
+            return {"sim_status": "MISSING"}
+        if sig["status"] != "CLOSED":
+            return {"sim_status": "OPEN"}
+        if sig.get("net_r") is None or sig.get("exit_reason") == "INVALID":
+            return {"sim_status": "INVALID"}
+        from app.markets import CORE
+        core = sig["market"] in {m.key for m in CORE}
+        dist = abs(sig["entry"] - sig["stop"]) / sig["entry"]
+        size = (self.s.trade_margin_u if core else self.s.trade_radar_margin_u) * self.s.trade_leverage
+        if dist * 100 > self.s.trade_max_stop_pct:
+            size *= self.s.trade_far_stop_size
+        return {"sim_status": "CLOSED", "sim_u": sig["net_r"] * dist * size, "sim_size_u": size}
+
     async def _book_partial(self, row: dict) -> None:
         """部分平倉（TP1、手動減倉）的已實現淨損益記到成交當天，給面板用；同一個剩餘數量只記一次。
         查不到或紀錄還沒齊就下一輪對帳再試，不影響止損與對帳。"""

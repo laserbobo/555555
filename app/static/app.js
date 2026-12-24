@@ -1143,6 +1143,11 @@ const intU = (x) => Math.round(+x || 0).toLocaleString("en-US");
 const signU = (x) => (x > 0 ? "+" : "") + x.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " U";
 // 實單損益（JIM 2026-12-22）：持倉中＝即時浮動（5 秒更新），已出場＝幣安實際損益
 function tradePnl(x) {
+  // 跳過的單（JIM 2026-12-24）：同一訊號模擬單的最後結果，不是真的賺賠
+  if (x.sim_status === "OPEN") return '<span class="mut">未結束</span>';
+  if (x.sim_status === "MISSING") return '<span class="mut">找不到模擬單</span>';
+  if (x.sim_status === "INVALID") return '<span class="mut">沒有結果</span>';
+  if (x.sim_status === "CLOSED") return `<span class="${cls(x.sim_u)}">${signU(x.sim_u)}</span><div class="sm">模擬，以 ${intU(x.sim_size_u)} U 倉位計</div>`;
   if (x.status !== "OPEN") return x.pnl_u === null || x.pnl_u === undefined ? "" : `<span class="${cls(x.pnl_u)}">${signU(x.pnl_u)}</span>`;
   const has = (v) => v !== null && v !== undefined;
   const real = !has(x.realized_u) ? "" : `<div class="sm" title="已平倉損益＋手續費＋資金費，和幣安 App 的已實現盈虧同算法">已實現 <span class="${cls(x.realized_u)}">${signU(x.realized_u)}</span></div>` +

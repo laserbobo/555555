@@ -873,3 +873,24 @@ def test_today_realized_backfills_trade_already_past_tp1():
     run(t.reconcile())
     assert t.summary()["today_pnl_u"] == pytest.approx(-1.5)   # 今天只算後半段
     assert t.today_pnl() == pytest.approx(689.65)
+
+
+# ---------------------------------------------------------- 跳過的單最後結果（v0.4.145）
+def test_skipped_row_shows_paper_result_only():
+    t, store, _ = mk(FakeEx(), funding=0.0008)
+    run(t.execute(sig(), M()))
+    row = t.rows()[0]
+    assert row["status"] == "SKIPPED"
+    assert t.skipped_result(row) == {"sim_status": "MISSING"}
+    store.signal = lambda i: sig()
+    assert t.skipped_result(row) == {"sim_status": "OPEN"}
+    store.signal = lambda i: sig(status="CLOSED", exit_reason="SL", net_r=-1.02)
+    x = t.skipped_result(row)
+    assert x["sim_size_u"] == 10000 and x["sim_u"] == pytest.approx(-510)      # 止損 5% × 10,000 U × 1.02
+    store.signal = lambda i: sig(status="CLOSED", exit_reason="TP3", net_r=2.0, stop=92.0)
+    x = t.skipped_result(row)
+    assert x["sim_size_u"] == 5000 and x["sim_u"] == pytest.approx(800)        # 止損 8% → 倉位減半
+    store.signal = lambda i: sig(status="CLOSED", exit_reason="INVALID", net_r=0.0)
+    assert t.skipped_result(row) == {"sim_status": "INVALID"}
+    assert t.summary()["today_pnl_u"] == 0 and t.today_pnl() == 0
+    assert t.skipped_result({**row, "status": "OPEN"}) == {}
