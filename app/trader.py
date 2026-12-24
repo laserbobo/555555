@@ -288,6 +288,46 @@ class Trader:
             " AND signal_id > 0")
             if tpe_day(r["closed_at"]) == day)
 
+    def today_realized(self) -> float:
+        """面板顯示用：今天（台北）已實現淨損益，TP1／手動減倉一成交就計入（orders.booked），
+        整筆結束時只再加上「總損益 − 先前已計入的」，不重複算。
+        每日虧損上限不看這個數字，仍用 today_pnl()（只算整筆結束的單）。"""
+        day, total = tpe_day(self.now_fn()), 0.0
+        for r in self.store._all("SELECT status, orders, pnl_u, fee_u, closed_at FROM live_trades"
+                                 " WHERE status IN ('OPEN','CLOSED') AND signal_id > 0 AND env=?", (self.env,)):
+            booked = (json.loads(r["orders"] or "{}").get("booked") or {}).get("days") or {}
+            total += booked.get(str(day), 0.0)
+            # pnl_u 與 fee_u 都是 0 ＝ 出場時查不到成交紀錄，只保留先前已計入的部分
+            if r["status"] == "CLOSED" and r["closed_at"] and tpe_day(r["closed_at"]) == day and (r["pnl_u"] or r["fee_u"]):
+                total += (r["pnl_u"] or 0.0) - sum(booked.values())
+        return total
+
+    async def _book_partial(self, row: dict) -> None:
+        """部分平倉（TP1、手動減倉）的已實現淨損益記到成交當天，給面板用；同一個剩餘數量只記一次。
+        查不到或紀錄還沒齊就下一輪對帳再試，不影響止損與對帳。"""
+        amt, qty = abs(row.get("_amt") or 0.0), row["qty"] or 0.0
+        if not amt or amt >= qty * (1 - 1e-6):
+            return
+        cur = self.store._one("SELECT status, orders FROM live_trades WHERE id=?", (row["id"],))
+        if not cur or cur["status"] != "OPEN":
+            return
+        orders = json.loads(cur["orders"] or "{}")
+        booked = orders.get("booked") or {"left": None, "days": {}}
+        if booked["left"] == amt:
+            return
+        try:
+            pnl, fee, full, ts = await self._fills(row, qty - amt, tries=1)
+        except Exception as e:  # noqa: BLE001
+            log.warning("book partial %s: %s", row["symbol"], e)
+            return
+        if not full:
+            return
+        days = booked["days"]
+        day = str(tpe_day(ts or self.now_fn()))
+        days[day] = days.get(day, 0.0) + pnl - fee - sum(days.values())
+        orders["booked"] = {"left": amt, "days": days}
+        self._update(row["id"], orders=orders)
+
     def summary(self) -> dict:
         b = self.blocked_reason()
         return {"env": self.env, "enabled": self.s.trade_enabled, "switch": self.store.get_meta("trade_switch") == "on",
@@ -307,7 +347,7 @@ class Trader:
                 "radar_strategies": list(self.s.trade_radar_strategies),
                 "radar_margin_u": self.s.trade_radar_margin_u,
                 "core_weekend_pause": self.s.trade_core_weekend_pause,
-                "open": len(self._open_rows()), "today_pnl_u": self.today_pnl(),
+                "open": len(self._open_rows()), "today_pnl_u": self.today_realized(),
                 "web_toggle": bool(self.s.trade_admin_token)}
 
     def _insert(self, sig: dict, symbol: str, status: str, reason: str, **kw) -> int:
@@ -756,6 +796,7 @@ class Trader:
             for row in self._open_rows():
                 try:
                     await self._reconcile_one(row)
+                    await self._book_partial(row)
                     self._recon_fail.pop(row["id"], None)
                 except Exception as e:  # noqa: BLE001
                     log.warning("reconcile %s: %s", row["id"], e)
@@ -799,7 +840,7 @@ class Trader:
         symbol, orders = row["symbol"], row["orders"]
         ps = orders.get("ps", "BOTH")
         info = await self._symbol_info(symbol)
-        amt = await self._position_amt(symbol, ps)
+        amt = row["_amt"] = await self._position_amt(symbol, ps)
         sig = self.store.signal(row["signal_id"]) or {}
         if amt == 0:
             await self._cancel_own(symbol, orders)
@@ -888,25 +929,26 @@ class Trader:
         row["be_moved"] = 1
         await self._finish(row, sig, info, note=why)
 
-    async def _fills(self, row: dict, closed: float) -> tuple[float, float, bool]:
-        """這筆單進場後的成交：(已實現損益, 手續費, 是否完整)。
-        closed：應已平掉的數量；剛成交時幣安成交紀錄可能慢一點才出現，不足就隔 1 秒再問，最多問 3 次。"""
+    async def _fills(self, row: dict, closed: float, tries: int = 3) -> tuple[float, float, bool, float | None]:
+        """這筆單進場後的成交：(已實現損益, 手續費, 是否完整, 最後一次平倉成交的秒數)。
+        closed：應已平掉的數量；剛成交時幣安成交紀錄可能慢一點才出現，不足就隔 1 秒再問，最多問 tries 次。"""
         start = int((row["opened_at"] or row["created_at"]) * 1000) - 60_000
         side = "SELL" if row["direction"] == "LONG" else "BUY"
         ps = row["orders"].get("ps", "BOTH")
-        pnl = fee = 0.0
-        for i in range(3):
+        pnl, fee, ts = 0.0, 0.0, None
+        for i in range(tries):
             if i:
                 await asyncio.sleep(FILL_RETRY_S)
             trades = await self.http("GET", "/fapi/v1/userTrades",
                                      {"symbol": row["symbol"], "startTime": start, "limit": 1000}) or []
             pnl = sum(float(t.get("realizedPnl") or 0) for t in trades)
             fee = sum(float(t.get("commission") or 0) for t in trades)
-            got = sum(float(t.get("qty") or 0) for t in trades if t.get("side") == side
-                      and (ps == "BOTH" or t.get("positionSide") == ps))
+            out = [t for t in trades if t.get("side") == side and (ps == "BOTH" or t.get("positionSide") == ps)]
+            got = sum(float(t.get("qty") or 0) for t in out)
+            ts = max((float(t.get("time") or 0) for t in out), default=0) / 1000 or None
             if got >= closed * (1 - 1e-6):
-                return pnl, fee, True
-        return pnl, fee, False
+                return pnl, fee, True, ts
+        return pnl, fee, False, ts
 
     def _pnl_text(self, row: dict, net: float, fee: float) -> str:
         """盈虧金額與 %。% ＝ 淨盈虧 ÷ 這筆單進場時的整筆保證金，TP1 和最後出場用同一個分母。"""
@@ -917,7 +959,7 @@ class Trader:
     async def _part_pnl(self, row: dict, left: float) -> str:
         """部分平倉（TP1、手動減倉）通知用的已實現盈虧；查不到就明說，不影響對帳。"""
         try:
-            pnl, fee, full = await self._fills(row, (row["qty"] or 0) - left)
+            pnl, fee, full, _ = await self._fills(row, (row["qty"] or 0) - left)
             if full:
                 net = pnl - fee
                 return f"{'🟢 已實現盈利' if net >= 0 else '🔴 已實現虧損'} {self._pnl_text(row, net, fee)}"
@@ -929,7 +971,7 @@ class Trader:
         pnl = fee = 0.0
         full = False
         try:
-            pnl, fee, full = await self._fills(row, row["qty"] or 0)
+            pnl, fee, full, _ = await self._fills(row, row["qty"] or 0)
         except BinanceError as e:
             log.warning("userTrades %s: %s", row["symbol"], e)
         net = pnl - fee

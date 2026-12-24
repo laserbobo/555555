@@ -832,3 +832,44 @@ def test_manual_reduce_notice_has_pnl():
 def test_fmt_num():
     from app.trader import fmt_num
     assert fmt_num(3611151.0) == "3,611,151" and fmt_num(0.012) == "0.012" and fmt_num(100.0) == "100"
+
+
+# ---------------------------------------------------------- 面板今天已實現（v0.4.144）
+def test_today_realized_counts_tp1_once():
+    ex = FakeEx()
+    t, store, _ = mk(ex)
+    store.signal = lambda i: sig()
+    _tp1_filled(ex, t)
+    assert t.summary()["today_pnl_u"] == 0
+    ex.trades = [BUY100, {"side": "SELL", "qty": "70", "realizedPnl": "700", "commission": "3.85"}]
+    run(t.reconcile())
+    assert t.rows()[0]["be_moved"] == 1
+    assert t.summary()["today_pnl_u"] == pytest.approx(691.15)
+    assert t.today_pnl() == 0                       # 風控用的數字不變：只算整筆結束
+    run(t.reconcile())
+    assert t.summary()["today_pnl_u"] == pytest.approx(691.15)
+    ex.pos = 0.0
+    ex.trades.append({"side": "SELL", "qty": "30", "realizedPnl": "0", "commission": "1.5"})
+    run(t.reconcile())
+    assert t.summary()["today_pnl_u"] == pytest.approx(689.65) == t.today_pnl()
+
+
+def test_today_realized_backfills_trade_already_past_tp1():
+    # 更新前就已過 TP1 的單（TOWNS）：更新後第一次對帳就補記，並記在實際成交那天
+    ex = FakeEx()
+    now = [1_766_000_000]
+    t, store, _ = mk(ex)
+    t.now_fn = lambda: now[0]
+    store.signal = lambda i: sig()
+    _tp1_filled(ex, t)
+    run(t.reconcile())                              # 成交紀錄還沒齊 → 先不記
+    assert t.rows()[0]["be_moved"] == 1 and t.summary()["today_pnl_u"] == 0
+    ex.trades = [BUY100, {"side": "SELL", "qty": "70", "realizedPnl": "700", "commission": "3.85", "time": now[0] * 1000}]
+    now[0] += 86400                                 # 隔天才補記到
+    run(t.reconcile())
+    assert t.summary()["today_pnl_u"] == 0          # 屬於昨天
+    ex.pos = 0.0
+    ex.trades.append({"side": "SELL", "qty": "30", "realizedPnl": "0", "commission": "1.5", "time": now[0] * 1000})
+    run(t.reconcile())
+    assert t.summary()["today_pnl_u"] == pytest.approx(-1.5)   # 今天只算後半段
+    assert t.today_pnl() == pytest.approx(689.65)
