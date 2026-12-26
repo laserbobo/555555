@@ -814,7 +814,7 @@ function renderScoreCompare(rows) {
 }
 
 // R013（2026-12-13）三項都待使用者看完回測決定；判定無用的改 false 隱藏（後端照算）
-const SHOW_R013_SCORE = true;    // I-041 計分卡：2026-12-13 只留上線後實測（近 30 天／全期命中＋平均）；回測隨機基準、差距、超額、前後半段表都拿掉
+const SHOW_R013_SCORE = false;   // I-041 計分卡：2026-12-26 JIM 決定隱藏（後端 /api/scorecard 保留，改 true 可還原）；2026-12-13 只留上線後實測（近 30 天／全期命中＋平均）；回測隨機基準、差距、超額、前後半段表都拿掉
 const SHOW_R013_EXIT = true;     // I-042 提前出場對照
 const SHOW_R013_IGNITE = false;  // I-043 雷達點火＋空頭擁擠：R016 歷年回測（446 幣 2023–2026）無優勢 → 2026-12-13 拿掉追蹤表，只留「已急拉・觀望不追高」標籤（後端照算）
 function p1(x) { return x === null || x === undefined ? "—" : (x > 0 ? "+" : "") + (x * 100).toFixed(2) + "%"; }
@@ -1122,7 +1122,7 @@ async function refresh() {
     refreshOpen().catch(() => {});
     refreshTrade();
     loadBacktest().catch(() => {});
-    getJSON("/api/scorecard").then(renderScorecard).catch(() => {});
+    if (SHOW_R013_SCORE) getJSON("/api/scorecard").then(renderScorecard).catch(() => {});
     $("#run-history").hidden = !SHOW_RUN_HISTORY;
     if (SHOW_RUN_HISTORY) getJSON("/api/backtest/runs").then((d) => renderRuns(d.runs)).catch(() => {});
     const q = new URLSearchParams({ mode: "live" });
