@@ -1,0 +1,191 @@
+import asyncio
+
+from app.config import Settings
+from app.engine import Engine
+from app.sources.base import SourceError
+from app.sources.demo import DemoSource
+from app.store import Store
+
+NOW = 1_796_000_000
+
+
+class Blocked:
+    name = "binance"
+
+    async def fetch_klines(self, *a):
+        raise SourceError("HTTP 451", status=451, blocked=True)
+
+    async def fetch_ticker(self, *a):
+        raise SourceError("HTTP 451", status=451, blocked=True)
+
+
+class Renamed(DemoSource):
+    name = "okx"
+
+
+def make(tmp_path, sources, order):
+    s = Settings(data_dir=str(tmp_path), sources=order)
+    store = Store(s.db_path)
+    return Engine(s, store, sources, now_fn=lambda: NOW), store
+
+
+def test_failover_when_primary_blocked(tmp_path):
+    eng, store = make(tmp_path, {"binance": Blocked(), "okx": Renamed(lambda: NOW)},
+                      ("binance", "okx"))
+    from app.markets import MARKET_BY_KEY
+    m = MARKET_BY_KEY["BTC"]
+    m2 = type(m)(m.key, m.name, m.group, {**m.symbols, "okx": "BTC"})
+    st = asyncio.run(eng.scan_market(m2))
+    assert st["source"] == "okx"
+    assert any("451" in e for e in st["errors"])
+    assert st["state"] in ("OK", "WARMUP")
+
+
+def test_first_run_is_backtest_and_published_fields_are_locked(tmp_path):
+    eng, store = make(tmp_path, {"demo": DemoSource(lambda: NOW)}, ("demo",))
+    asyncio.run(eng.scan_all())
+    sigs = store.signals()
+    assert sigs, "示範資料應產生回測訊號"
+    assert {s["mode"] for s in sigs} == {"backtest"}
+    # 同一市場同一策略不重疊
+    for key in {(s["market"], s["strategy"]) for s in sigs}:
+        rows = sorted([s for s in sigs if (s["market"], s["strategy"]) == key],
+                      key=lambda s: s["bar_close_ts"])
+        for a, b in zip(rows, rows[1:]):
+            assert a["exit_ts"] is not None and a["exit_ts"] <= b["bar_close_ts"]
+    before = {s["uid"]: (s["entry"], s["stop"], s["tp1"]) for s in sigs}
+    asyncio.run(eng.scan_all())  # 再跑一次不會重複或改動
+    after = store.signals()
+    assert len(after) == len(sigs)
+    assert {s["uid"]: (s["entry"], s["stop"], s["tp1"]) for s in after} == before
+
+
+def test_store_update_cannot_touch_locked_fields(tmp_path):
+    store = Store(str(tmp_path / "x.db"))
+    row = {"uid": "u", "market": "BTC", "strategy": "vegas", "strategy_version": "v",
+           "direction": "LONG", "tf": "4h", "source": "demo", "bar_ts": 1, "bar_close_ts": 2,
+           "detected_at": 3, "mode": "live", "entry": 100, "stop": 90, "tp1": 110, "tp2": None,
+           "tp3": None, "exit_plan": "full_at_tp1", "max_hold_bars": 5, "reasons": [],
+           "params": {}, "costs": {}}
+    sid = store.insert_signal(row)
+    store.update_outcome(sid, {"status": "CLOSED", "entry": 1, "net_r": 1.0})
+    s = store.signal(sid)
+    assert s["entry"] == 100 and s["status"] == "CLOSED" and s["net_r"] == 1.0
+    assert store.insert_signal(row) is None  # 同一 uid 不重複
+
+
+def test_chart_only_markets_get_quote_but_no_signals(tmp_path):
+    """使用者 2026-12-13：黃金、原油只留報價列與圖表；XRP、NEAR、AAVE 是完整市場。"""
+    from app.backtest import backtest_markets
+    from app.markets import CHART_ONLY, MARKET_BY_KEY
+    assert CHART_ONLY == {"XAU", "CL"}
+    for k in ("XRP", "NEAR", "AAVE", "AVAX", "LTC", "LINK"):
+        assert MARKET_BY_KEY[k].kind == "core" and MARKET_BY_KEY[k].group == "crypto"
+        assert MARKET_BY_KEY[k].symbols["binance"] == k + "USDT"
+    eng, store = make(tmp_path, {"demo": DemoSource(lambda: NOW)}, ("demo",))
+    asyncio.run(eng.scan_all())
+    sigs = store.signals()
+    assert not [s for s in sigs if s["market"] in CHART_ONLY]
+    assert {"XRP", "NEAR", "AAVE", "AVAX", "LTC", "LINK"} <= {s["market"] for s in sigs}
+    st = store.market_status()
+    assert st["XAU"]["ticker"]["price"] and "panel" not in st["XAU"]
+    assert [m.key for m in backtest_markets(Settings(backtest_markets=()))
+            if m.key in CHART_ONLY] == []
+
+
+def test_retired_market_tracks_open_trades_only(tmp_path):
+    """使用者 2026-12-20：ZEC 移出主幣；舊單追蹤到出場，不再產生新訊號，也不在頁籤／回測／下單名單。"""
+    import dataclasses
+    from app.backtest import backtest_markets
+    from app.markets import CORE, MARKET_BY_KEY, RETIRED_BY_KEY
+    assert "ZEC" not in MARKET_BY_KEY and "ZEC" in RETIRED_BY_KEY
+    assert "ZEC" not in {m.key for m in CORE}
+    assert {"AVAX", "LTC", "LINK"} <= {m.key for m in CORE if m.kind == "core"}
+    assert "ZEC" not in {m.key for m in backtest_markets(Settings(backtest_markets=()))}
+    eng, store = make(tmp_path, {"demo": DemoSource(lambda: NOW)}, ("demo",))
+    asyncio.run(eng.scan_market(dataclasses.replace(RETIRED_BY_KEY["ZEC"], kind="core")))   # 移除前的紀錄
+    before = {s["id"] for s in store.signals(market="ZEC")}
+    assert before
+    asyncio.run(eng.scan_all())
+    after = {s["id"] for s in store.signals(market="ZEC")}
+    assert after == before
+
+
+def test_radar_has_no_macd_signals_but_tracks_open_ones(tmp_path):
+    """JIM 2026-12-22：雷達小幣不做 MACD 柱背離；主幣照做；已經開的雷達 MACD 單追蹤到出場。"""
+    from dataclasses import replace
+    from app.markets import MARKET_BY_KEY
+    eng, store = make(tmp_path, {"demo": DemoSource(lambda: NOW)}, ("demo",))
+    core = MARKET_BY_KEY["BTC"]
+    asyncio.run(eng.scan_market(core))
+    macd = store.signals(market="BTC", strategy="macd_div")
+    assert macd, "主幣的 MACD 柱背離不受影響"
+    others = {s["strategy"] for s in store.signals(market="BTC")} - {"macd_div"}
+
+    radar = replace(core, key="RDR", kind="radar")
+    # 停用前就開的單：用主幣已出場的那筆改成雷達幣的進行中單
+    old = next(s for s in macd if s["status"] != "OPEN")
+    row = {k: v for k, v in old.items() if k != "id"}
+    row.update(uid="RDR:old", market="RDR", mode="live", status="OPEN", exit_ts=None, exit_reason=None)
+    old_id = store.insert_signal(row)
+    asyncio.run(eng.scan_market(radar))
+    assert [s["id"] for s in store.signals(market="RDR", strategy="macd_div")] == [old_id]
+    done = store.signal(old_id)
+    assert (done["status"], done["exit_reason"], done["net_r"]) == (old["status"], old["exit_reason"], old["net_r"])
+    assert {s["strategy"] for s in store.signals(market="RDR")} - {"macd_div"} == others | {"vegas_vol"}   # 主幣自 v0.4.147 起不做 Vegas，雷達照做
+
+
+def test_core_has_no_vegas_vol_but_radar_does_and_open_ones_are_tracked(tmp_path):
+    """JIM 2026-12-26：主幣不做 Vegas＋量能；雷達小幣、自選幣照做；停用前開的單追蹤到出場。"""
+    from dataclasses import replace
+    from app.markets import MARKET_BY_KEY
+    eng, store = make(tmp_path, {"demo": DemoSource(lambda: NOW)}, ("demo",))
+    core = MARKET_BY_KEY["BTC"]
+    asyncio.run(eng.scan_market(replace(core, key="RDR", kind="radar")))
+    asyncio.run(eng.scan_market(replace(core, key="WCH", kind="watch")))
+    vegas = store.signals(market="RDR", strategy="vegas_vol")
+    assert vegas and store.signals(market="WCH", strategy="vegas_vol")
+
+    old = next(s for s in vegas if s["status"] != "OPEN")
+    row = {k: v for k, v in old.items() if k != "id"}
+    row.update(uid="BTC:old", market="BTC", mode="live", status="OPEN", exit_ts=None, exit_reason=None)
+    old_id = store.insert_signal(row)
+    asyncio.run(eng.scan_market(core))
+    assert [s["id"] for s in store.signals(market="BTC", strategy="vegas_vol")] == [old_id]
+    done = store.signal(old_id)
+    assert (done["status"], done["exit_reason"], done["net_r"]) == (old["status"], old["exit_reason"], old["net_r"])
+    assert store.signals(market="BTC", strategy="macd_div")
+
+
+def test_disabled_strategy_records_hidden_from_page_and_stats(tmp_path):
+    """JIM 2026-12-26：主幣 Vegas＋量能、雷達 MACD 的舊紀錄不顯示、不計入；進行中的保留；資料庫不刪。"""
+    import time
+    from fastapi.testclient import TestClient
+    from app.api import create_app
+    s = Settings(data_dir=str(tmp_path), demo_mode=True, sources=("demo",))
+    app = create_app(s, start_scheduler=False)
+    store, now = Store(s.db_path), int(time.time())
+
+    def add(market, strategy, status="CLOSED", radar=False, mode="live"):
+        i = store.insert_signal({
+            "uid": f"{market}:{strategy}:{status}:{mode}", "market": market, "strategy": strategy, "strategy_version": "v",
+            "direction": "LONG", "tf": "4h", "source": "demo", "bar_ts": now - 14400, "bar_close_ts": now,
+            "detected_at": now + 5, "mode": mode, "entry": 100.0, "stop": 95.0, "tp1": 105.0, "tp2": None, "tp3": None,
+            "exit_plan": "half_tp1_trail", "max_hold_bars": 180, "reasons": [],
+            "params": {"paper": True, "radar_paper": radar}, "costs": {}})
+        if status == "CLOSED":
+            store.update_outcome(i, {"status": "CLOSED", "exit_ts": now, "exit_reason": "TP", "gross_r": 1.0, "net_r": 1.0, "cost_r": 0.0})
+        return i
+    hidden = {add("BTC", "vegas_vol"), add("BTC", "vegas_vol", mode="backtest"), add("ZEC", "vegas_vol"),
+              add("PEPE", "macd_div", radar=True)}
+    op = add("ETH", "vegas_vol", "OPEN")
+    shown = {op, add("BTC", "macd_div"), add("PEPE", "vegas_vol", radar=True), add("PEPE", "macd_div", "OPEN", radar=True)}
+    with TestClient(app) as c:
+        d = c.get("/api/summary").json()
+        assert {x["id"] for x in d["recent"]} == shown
+        assert d["summary"]["closed"] == 1 and d["by_strategy"]["vegas_vol"]["closed"] == 0
+        assert d["radar_paper"]["summary"]["closed"] == 1
+        assert {x["id"] for x in c.get("/api/feed").json()["items"] if x["type"] == "signal"} == shown
+        assert op in {x["id"] for x in c.get("/api/open").json()["positions"]}
+        assert [r["strategy"] for r in c.get("/api/scorecard").json()["rows"]] == ["macd_div", "all"]
+    assert hidden <= {x["id"] for x in store.signals(include_hidden=True)}
