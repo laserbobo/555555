@@ -2,7 +2,8 @@
 # 自動更新（由 systemd 計時器每幾分鐘執行一次；也可手動：sudo bash scripts/autoupdate.sh --now）
 #
 # 流程：git fetch → 沒有新版就結束 → 有新版時：
-#   回測執行中 → 延後到下一輪；記憶體不足 → 延後；這個新版之前更新失敗過 → 跳過，等更新的版本
+#   回測執行中 → 延後到下一輪；記憶體不足 → 延後
+#   這個新版之前失敗過 → 建置失敗的隔 30 分鐘自動重試（最多 3 輪）；啟動後不健康的跳過，等更新的版本
 #   → 先備份資料庫 → 記住目前版本與映像 → git 快轉到新版 → 低優先權建置 → 重啟
 #   → 檢查健康狀態（最多 3 分鐘）→ 不健康就退回上一版（程式＋映像）並記錄
 # 紀錄：/var/log/trading-intel-autoupdate.log（也可用 journalctl -u trading-intel-autoupdate）
@@ -41,7 +42,10 @@ main() {
     return 0  # 沒有新版：安靜結束，不寫紀錄
   fi
   if [ "$NEW" = "$(state_get bad_commit)" ] && [ "${1:-}" != "--now" ]; then
-    return 0  # 這一版之前更新失敗並已退回，等下一個新版
+    # 這一版之前更新失敗並已退回：建置失敗（多半是網路或主機暫時問題）到時間就重試，其他等下一個新版
+    RETRY_AT=$(state_get retry_at)
+    if [ -z "$RETRY_AT" ] || [ "$(date +%s)" -lt "$RETRY_AT" ]; then return 0; fi
+    log "上次建置失敗的 ${NEW:0:7} 自動重試"
   fi
 
   # 回測執行中 → 延後
@@ -73,9 +77,9 @@ main() {
   docker image inspect "$IMAGE:latest" >/dev/null 2>&1 && docker tag "$IMAGE:latest" "$IMAGE:prev"
 
   export GIT_COMMIT="$NEW" BUILD_TIME="$(date -u +%s)"
-  if ! nice -n 15 ionice -c3 docker compose --profile https build app >>"$LOG" 2>&1; then
-    log "❌ 建置失敗，退回 ${CUR:0:7}"
-    rollback "$CUR" "$NEW" "建置失敗"
+  if ! build_app; then
+    log "❌ 建置失敗（$BUILD_WHY），退回 ${CUR:0:7}"
+    rollback "$CUR" "$NEW" "建置失敗：$BUILD_WHY" build_failed
     return 1
   fi
   docker compose --profile https up -d >>"$LOG" 2>&1
@@ -94,6 +98,36 @@ main() {
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" | tee -a "$LOG"; }
 
+free_disk_mb() { df -Pm "$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || echo /)" 2>/dev/null | awk 'NR==2{print $4}'; }
+
+build_app() {  # 建置，失敗隔 1 分鐘再試一次；仍失敗時把原因分類放進 BUILD_WHY
+  local out rc free
+  free=$(free_disk_mb)
+  if [ "${free:-99999}" -lt "${MIN_DISK_MB:-2000}" ]; then
+    log "磁碟只剩 ${free} MB，先清掉 docker 建置快取（不影響資料與執行中的網站）"
+    docker builder prune -af >>"$LOG" 2>&1 || true
+  fi
+  out=$(mktemp)
+  for try in 1 2; do
+    nice -n 15 ionice -c3 docker compose --profile https build app >"$out" 2>&1
+    rc=$?
+    cat "$out" >>"$LOG"
+    [ "$rc" = 0 ] && { rm -f "$out"; return 0; }
+    BUILD_WHY=$(build_reason "$out" "$rc")
+    log "建置第 $try 次失敗：$BUILD_WHY（磁碟剩 $(free_disk_mb) MB）"
+    [ "$try" = 1 ] && sleep "${BUILD_RETRY_SEC:-60}"
+  done
+  rm -f "$out"
+  return 1
+}
+
+build_reason() {  # $1 建置輸出 $2 結束碼
+  if grep -qiE 'no space left|disk quota' "$1"; then echo "磁碟空間不足"
+  elif [ "$2" = 137 ] || grep -qiE 'out of memory|cannot allocate memory|exit code: 137|signal: killed' "$1"; then echo "記憶體不足"
+  elif grep -qiE 'timeout|timed out|deadline exceeded|connection (refused|reset|broken)|temporary failure|no such host|too many requests|toomanyrequests|TLS handshake|unexpected EOF|failed to resolve|50[0-9] ' "$1"; then echo "下載時網路異常"
+  else echo "原因未分類，見更新紀錄"; fi
+}
+
 wait_healthy() {
   sleep 10
   for _ in $(seq 1 34); do
@@ -103,12 +137,12 @@ wait_healthy() {
   return 1
 }
 
-rollback() {  # $1 舊版 $2 失敗的新版 $3 原因
+rollback() {  # $1 舊版 $2 失敗的新版 $3 原因 $4 種類（build_failed＝之後自動重試）
   sudo -u "$OWNER" -H git reset --hard --quiet "$1"
   docker image inspect "$IMAGE:prev" >/dev/null 2>&1 && docker tag "$IMAGE:prev" "$IMAGE:latest"
   docker compose --profile https up -d --no-build >>"$LOG" 2>&1
   if wait_healthy; then log "已退回 ${1:0:7}，網站正常"; else log "⚠️ 退回後網站仍不正常，請查看：docker compose logs app"; fi
-  state_event rolled_back "$1" "$2" "$3"
+  state_event "${4:-rolled_back}" "$1" "$2" "$3"
 }
 
 state_get() {
@@ -131,9 +165,11 @@ st["events"] = ([ev] + st.get("events", []))[:20]
 st["branch"] = branch
 st["last_check"] = now
 if kind in ("updated", "installed"):
-    st.update(commit=new[:7], updated_at=now, bad_commit="")
-elif kind == "rolled_back":
-    st.update(commit=old[:7], bad_commit=new, last_rollback=ev)
+    st.update(commit=new[:7], updated_at=now, bad_commit="", build_fails=0, retry_at="")
+elif kind in ("rolled_back", "build_failed"):
+    fails = (st.get("build_fails") or 0) + 1 if kind == "build_failed" and st.get("bad_commit") == new else 1
+    retry = now + 1800 if kind == "build_failed" and fails < 3 else ""
+    st.update(commit=old[:7], bad_commit=new, last_rollback=ev, build_fails=fails, retry_at=retry)
 json.dump(st, open(path, "w"), ensure_ascii=False)
 PY
   # 複製一份到容器，讓網頁標題列顯示
