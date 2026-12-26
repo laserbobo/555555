@@ -132,4 +132,60 @@ def test_radar_has_no_macd_signals_but_tracks_open_ones(tmp_path):
     assert [s["id"] for s in store.signals(market="RDR", strategy="macd_div")] == [old_id]
     done = store.signal(old_id)
     assert (done["status"], done["exit_reason"], done["net_r"]) == (old["status"], old["exit_reason"], old["net_r"])
-    assert {s["strategy"] for s in store.signals(market="RDR")} - {"macd_div"} == others
+    assert {s["strategy"] for s in store.signals(market="RDR")} - {"macd_div"} == others | {"vegas_vol"}   # 主幣自 v0.4.147 起不做 Vegas，雷達照做
+
+
+def test_core_has_no_vegas_vol_but_radar_does_and_open_ones_are_tracked(tmp_path):
+    """JIM 2026-12-26：主幣不做 Vegas＋量能；雷達小幣、自選幣照做；停用前開的單追蹤到出場。"""
+    from dataclasses import replace
+    from app.markets import MARKET_BY_KEY
+    eng, store = make(tmp_path, {"demo": DemoSource(lambda: NOW)}, ("demo",))
+    core = MARKET_BY_KEY["BTC"]
+    asyncio.run(eng.scan_market(replace(core, key="RDR", kind="radar")))
+    asyncio.run(eng.scan_market(replace(core, key="WCH", kind="watch")))
+    vegas = store.signals(market="RDR", strategy="vegas_vol")
+    assert vegas and store.signals(market="WCH", strategy="vegas_vol")
+
+    old = next(s for s in vegas if s["status"] != "OPEN")
+    row = {k: v for k, v in old.items() if k != "id"}
+    row.update(uid="BTC:old", market="BTC", mode="live", status="OPEN", exit_ts=None, exit_reason=None)
+    old_id = store.insert_signal(row)
+    asyncio.run(eng.scan_market(core))
+    assert [s["id"] for s in store.signals(market="BTC", strategy="vegas_vol")] == [old_id]
+    done = store.signal(old_id)
+    assert (done["status"], done["exit_reason"], done["net_r"]) == (old["status"], old["exit_reason"], old["net_r"])
+    assert store.signals(market="BTC", strategy="macd_div")
+
+
+def test_disabled_strategy_records_hidden_from_page_and_stats(tmp_path):
+    """JIM 2026-12-26：主幣 Vegas＋量能、雷達 MACD 的舊紀錄不顯示、不計入；進行中的保留；資料庫不刪。"""
+    import time
+    from fastapi.testclient import TestClient
+    from app.api import create_app
+    s = Settings(data_dir=str(tmp_path), demo_mode=True, sources=("demo",))
+    app = create_app(s, start_scheduler=False)
+    store, now = Store(s.db_path), int(time.time())
+
+    def add(market, strategy, status="CLOSED", radar=False, mode="live"):
+        i = store.insert_signal({
+            "uid": f"{market}:{strategy}:{status}:{mode}", "market": market, "strategy": strategy, "strategy_version": "v",
+            "direction": "LONG", "tf": "4h", "source": "demo", "bar_ts": now - 14400, "bar_close_ts": now,
+            "detected_at": now + 5, "mode": mode, "entry": 100.0, "stop": 95.0, "tp1": 105.0, "tp2": None, "tp3": None,
+            "exit_plan": "half_tp1_trail", "max_hold_bars": 180, "reasons": [],
+            "params": {"paper": True, "radar_paper": radar}, "costs": {}})
+        if status == "CLOSED":
+            store.update_outcome(i, {"status": "CLOSED", "exit_ts": now, "exit_reason": "TP", "gross_r": 1.0, "net_r": 1.0, "cost_r": 0.0})
+        return i
+    hidden = {add("BTC", "vegas_vol"), add("BTC", "vegas_vol", mode="backtest"), add("ZEC", "vegas_vol"),
+              add("PEPE", "macd_div", radar=True)}
+    op = add("ETH", "vegas_vol", "OPEN")
+    shown = {op, add("BTC", "macd_div"), add("PEPE", "vegas_vol", radar=True), add("PEPE", "macd_div", "OPEN", radar=True)}
+    with TestClient(app) as c:
+        d = c.get("/api/summary").json()
+        assert {x["id"] for x in d["recent"]} == shown
+        assert d["summary"]["closed"] == 1 and d["by_strategy"]["vegas_vol"]["closed"] == 0
+        assert d["radar_paper"]["summary"]["closed"] == 1
+        assert {x["id"] for x in c.get("/api/feed").json()["items"] if x["type"] == "signal"} == shown
+        assert op in {x["id"] for x in c.get("/api/open").json()["positions"]}
+        assert [r["strategy"] for r in c.get("/api/scorecard").json()["rows"]] == ["macd_div", "all"]
+    assert hidden <= {x["id"] for x in store.signals(include_hidden=True)}

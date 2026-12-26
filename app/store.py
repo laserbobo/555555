@@ -69,6 +69,7 @@ class Store:
             self.conn.execute("PRAGMA journal_mode=WAL")
 
     hidden_strategies: set = set()
+    hidden_record = None   # 可選：訊號 → 是否隱藏（停用策略的舊紀錄）；include_hidden=True 時不套用
 
     def _all(self, sql: str, args=()) -> list:
         """Locked read: the shared connection is used from several threads."""
@@ -151,6 +152,8 @@ class Store:
                 and not (r["entry"] and abs(r["entry"] - r["stop"]) / r["entry"] * 100 > MAX_STOP_PCT_HIDE)]
         if include_hidden:
             return rows
+        if self.hidden_record is not None:
+            rows = [x for x in rows if not self.hidden_record(x)]
         # 評分門檻策略：等待確認中或沒過門檻的訊號不算訊號，不顯示
         return [x for x in rows if not ((x.get("params") or {}).get("wb_gate") and not (x.get("params") or {}).get("wb_pass"))]
 

@@ -117,7 +117,7 @@ function renderSummary(data) {
   const ov = state.overview;
   const pr = ov.paper_rule || {};
   $("#perf-title").textContent = "即時模擬單績效（上線後自動開的模擬單，非真實下單）";
-  $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：${(ov.paper_strategies || []).length ? "策略為使用者採用的 " + ov.paper_strategies.map((k) => ov.strategies[k] || k).join("、") + "、" : ""}${pr.any_grade ? "不限四道門等級" : "等級 " + (pr.grades || []).join("、")}、止損 ≤ 10%${pr.radar ? "（雷達小幣的模擬單另計，見下方）" : "、不是雷達自動加入的幣"}。不符合的標「不開模擬單」（目前 ${data.watch_count || 0} 筆），不算進損益。下面卡片的勝率、損益、曲線只算主幣「已結束」的單；進行中與雷達小幣的單不算在內。回測結果在下方「回測與驗證」。`;
+  $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：${(ov.paper_strategies || []).length ? "策略為使用者採用的 " + ov.paper_strategies.map((k) => ov.strategies[k] || k).join("、") + "（主幣不做 Vegas＋量能出場、雷達小幣不做 MACD 柱背離，這兩種已結束的舊單不顯示也不計入）、" : ""}${pr.any_grade ? "不限四道門等級" : "等級 " + (pr.grades || []).join("、")}、止損 ≤ 10%${pr.radar ? "（雷達小幣的模擬單另計，見下方）" : "、不是雷達自動加入的幣"}。不符合的標「不開模擬單」（目前 ${data.watch_count || 0} 筆），不算進損益。下面卡片的勝率、損益、曲線只算主幣「已結束」的單；進行中與雷達小幣的單不算在內。回測結果在下方「回測與驗證」。`;
   renderTrial(data.trial || {}, data.radar_paper);
   const show = data.available && (s.closed > 0 || s.open > 0);
   $("#perf-body").hidden = !show;

@@ -445,5 +445,31 @@ PAPER_STRATEGIES = {"vegas_vol", "supertrend", "model_f", "macd_div"}
 # 使用者 2026-12-22：雷達小幣（kind=radar）不做這些策略——不產生新訊號，所以也沒有模擬單、通知、自動下單；
 # 已經開的單照常追蹤到出場。主幣與自選幣不受影響。
 RADAR_OFF_STRATEGIES = {"macd_div"}
+# 使用者 2026-12-26：主幣（kind=core）不再用這些策略，做法同上；雷達小幣與自選幣照做。
+CORE_OFF_STRATEGIES = {"vegas_vol"}
+
+
+def off_strategies(kind: str) -> set:
+    """這類標的停用的策略（不產生新訊號）。"""
+    return {"radar": RADAR_OFF_STRATEGIES, "core": CORE_OFF_STRATEGIES}.get(kind, set())
+
+
+def hidden_record(sig: dict) -> bool:
+    """使用者 2026-12-26：停用策略的舊紀錄不顯示、不算進績效（資料庫照留）。
+    停用前就開、還沒出場的即時單照常顯示與追蹤，出場後才隱藏。"""
+    from app.markets import CORE, MARKET_BY_KEY, RETIRED_BY_KEY
+    strat = sig["strategy"]
+    if strat not in RADAR_OFF_STRATEGIES | CORE_OFF_STRATEGIES:
+        return False
+    if sig["status"] == "OPEN" and sig["mode"] == "live":
+        return False
+    key, radar_paper = sig["market"], bool((sig.get("params") or {}).get("radar_paper"))
+    # 已移出主幣的（ZEC）：主幣時期的紀錄照主幣算；之後若以雷達小幣身分開單則照雷達算
+    if key in {m.key for m in CORE} or (key in RETIRED_BY_KEY and not radar_paper):
+        return strat in CORE_OFF_STRATEGIES or (radar_paper and strat in RADAR_OFF_STRATEGIES)
+    m = MARKET_BY_KEY.get(key)
+    if m is not None and m.kind == "watch" and not radar_paper:
+        return False
+    return strat in RADAR_OFF_STRATEGIES
 # 使用者 2026-12-09：評分門檻（R010 加密版）。這些策略要等 1H 收盤確認、分數 ≥ 門檻才通知與開模擬單
 WB_GATES = {"supertrend": 90}  # 90 分本身就要 1H 確認。F 於 v0.4.39 依使用者決定改回現行（回測顯示門檻沒有更好）

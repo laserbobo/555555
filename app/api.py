@@ -33,7 +33,7 @@ from app.sources.bybit import BybitSource
 from app.sources.demo import DemoSource
 from app.sources.okx import OkxSource
 from app.store import Store
-from app.strategies import ACTIVE_NAMES, EXPERIMENTAL, LIVE_1H, PAPER_STRATEGIES, RETIRED, STRATEGIES, STRATEGY_NAMES
+from app.strategies import ACTIVE_NAMES, EXPERIMENTAL, LIVE_1H, PAPER_STRATEGIES, RETIRED, STRATEGIES, STRATEGY_NAMES, hidden_record
 
 log = logging.getLogger("api")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
@@ -67,6 +67,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     set_watchlist(list(settings.watchlist), settings.max_watchlist)
     store = Store(settings.db_path)
     store.hidden_strategies = set(RETIRED | EXPERIMENTAL)  # 淘汰／實驗策略的舊即時訊號不出現在列表、績效、通知
+    store.hidden_record = hidden_record  # 主幣 Vegas＋量能、雷達 MACD 的舊紀錄（使用者 2026-12-26）
     state: dict = {}
     bt: dict = {"task": None, "proc": None, "status": "idle", "progress": "", "error": None,
                 "started_at": None, "cancel": False}
