@@ -39,7 +39,7 @@ import httpx
 
 from app.config import Settings
 from app.grading import tp1_fraction
-from app.metrics import TAIPEI
+from app.metrics import TAIPEI, tp1_realized
 from app.resonance import note as mtf_note
 from app.strategies import STRATEGY_NAMES
 
@@ -311,7 +311,11 @@ class Trader:
         if not sig or not sig.get("entry"):
             return {"sim_status": "MISSING"}
         if sig["status"] != "CLOSED":
-            return {"sim_status": "OPEN"}
+            part = tp1_realized(sig, self.s.costs)
+            if part is None:
+                return {"sim_status": "OPEN"}
+            size = self._would_size(sig["market"], sig["entry"], sig["stop"])
+            return {"sim_status": "OPEN", "sim_tp1_u": part * size, "sim_size_u": size}
         if sig.get("net_r") is None or sig.get("exit_reason") == "INVALID":
             return {"sim_status": "INVALID"}
         size = self._would_size(sig["market"], sig["entry"], sig["stop"])
@@ -328,18 +332,25 @@ class Trader:
         return size
 
     def totals(self) -> dict:
-        """面板兩個總盈虧（使用者 2026-12-27），範圍＝目前環境的全部下單紀錄，只算已結束的單：
+        """面板兩個總盈虧（使用者 2026-12-27），範圍＝目前環境的全部下單紀錄。
+        算已結束的單，加上進行中但已到 TP1 的那一段（tp1＝筆數；其餘部位等出場才計入，出場後改用整筆結果，不重複算）：
         - all：做到＋跳過＋下單失敗的每一筆，都用同一訊號的模擬單結果；有成交的用實際倉位，其餘用當時若下單的倉位。
         - done：真的成交的單，用幣安實際損益（扣手續費，不含資金費）。查不到成交紀錄的不加總，另計筆數。
         只供顯示，每日虧損上限不看這裡。"""
-        al = {"u": 0.0, "n": 0, "open": 0}
-        done = {"u": 0.0, "n": 0, "open": 0, "unknown": 0}
+        al = {"u": 0.0, "n": 0, "open": 0, "tp1": 0}
+        done = {"u": 0.0, "n": 0, "open": 0, "tp1": 0, "unknown": 0}
         for r in self.store._all(
-                "SELECT t.status, t.market, t.qty, t.entry AS fill, t.opened_at, t.pnl_u, t.fee_u,"
-                " s.status AS sig_status, s.entry, s.stop, s.net_r, s.exit_reason"
+                "SELECT t.status, t.market, t.qty, t.entry AS fill, t.opened_at, t.pnl_u, t.fee_u, t.orders,"
+                " s.status AS sig_status, s.entry, s.stop, s.net_r, s.exit_reason,"
+                " s.direction, s.tp1, s.tp1_hit, s.exit_plan"
                 " FROM live_trades t LEFT JOIN signals s ON s.id=t.signal_id WHERE t.env=? AND t.signal_id > 0", (self.env,)):
             if r["status"] == "OPEN":
-                done["open"] += 1
+                days = (json.loads(r["orders"] or "{}").get("booked") or {}).get("days")
+                if days:     # TP1（或手動減倉）已成交的那一段，幣安實際損益
+                    done["u"] += sum(days.values())
+                    done["tp1"] += 1
+                else:
+                    done["open"] += 1
             elif r["status"] == "CLOSED" and (r["pnl_u"] or r["fee_u"]):
                 done["u"] += r["pnl_u"] or 0.0
                 done["n"] += 1
@@ -347,10 +358,15 @@ class Trader:
                 done["unknown"] += 1     # 出場時查不到成交紀錄，或止損掛不上而立刻平倉（沒存損益）
             if not r["entry"]:
                 continue
+            size = (r["qty"] or 0) * (r["fill"] or 0) or self._would_size(r["market"], r["entry"], r["stop"])
             if r["sig_status"] != "CLOSED":
-                al["open"] += 1
+                part = tp1_realized(dict(r), self.s.costs)
+                if part is None:
+                    al["open"] += 1
+                else:
+                    al["u"] += part * size
+                    al["tp1"] += 1
             elif r["net_r"] is not None and r["exit_reason"] != "INVALID":
-                size = (r["qty"] or 0) * (r["fill"] or 0) or self._would_size(r["market"], r["entry"], r["stop"])
                 al["u"] += r["net_r"] * abs(r["entry"] - r["stop"]) / r["entry"] * size
                 al["n"] += 1
         return {"all": al, "done": done}

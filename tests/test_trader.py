@@ -919,5 +919,23 @@ def test_totals_all_vs_done():
     add(7, "CLOSED", net_r=9.0, env="other", pnl_u=999.0, fee_u=1.0)    # 別的環境不算
     add(-8, "CLOSED", pnl_u=999.0, fee_u=1.0)                           # 演練單不算
     x = t.totals()
-    assert x["all"] == {"u": pytest.approx(100.0), "n": 4, "open": 1}
-    assert x["done"] == {"u": 480.0, "n": 1, "open": 1, "unknown": 2}
+    assert x["all"] == {"u": pytest.approx(100.0), "n": 4, "open": 1, "tp1": 0}
+    assert x["done"] == {"u": 480.0, "n": 1, "open": 1, "tp1": 0, "unknown": 2}
+
+    # 已到 TP1、還沒結束（v0.4.151）：先算 TP1 那一段；出場後換成整筆結果，不重複
+    from app.metrics import tp1_realized
+    add(9, "SKIPPED", sig_status="OPEN")
+    add(10, "OPEN", sig_status="OPEN", qty=50.0, entry=100.0, opened_at=1, orders={"booked": {"left": 25.0, "days": {"d1": 200.0, "d2": 40.0}}})
+    store.conn.execute("UPDATE signals SET tp1_hit=1, exit_plan='half_tp1_trail' WHERE id IN (9,10)")
+    part = tp1_realized(store.signal(9), t.s.costs)
+    assert 0.04 < part < 0.05                                           # 一半部位 × 10%，扣成本
+    x = t.totals()
+    assert x["all"] == {"u": pytest.approx(100.0 + part * 15000), "n": 4, "open": 1, "tp1": 2}
+    assert x["done"] == {"u": pytest.approx(720.0), "n": 1, "open": 1, "tp1": 1, "unknown": 2}
+    row = next(r for r in t.rows() if r["signal_id"] == 9)
+    assert t.skipped_result(row) == {"sim_status": "OPEN", "sim_tp1_u": pytest.approx(part * 10000), "sim_size_u": 10000}
+    store.conn.execute("UPDATE signals SET status='CLOSED', net_r=1.0, exit_reason='BE' WHERE id IN (9,10)")
+    store.conn.execute("UPDATE live_trades SET status='CLOSED', pnl_u=230, fee_u=5 WHERE signal_id=10")
+    x = t.totals()
+    assert x["all"] == {"u": pytest.approx(100.0 + 500 + 250), "n": 6, "open": 1, "tp1": 0}
+    assert x["done"] == {"u": pytest.approx(710.0), "n": 2, "open": 1, "tp1": 0, "unknown": 2}
