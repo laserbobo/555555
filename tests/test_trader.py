@@ -244,20 +244,28 @@ def test_default_max_positions_is_10(monkeypatch):
     assert t.rows()[0]["status"] == "SKIPPED" and "上限 10 筆" in t.rows()[0]["reason"]
 
 
-def test_insufficient_margin_no_position_no_retry():
+@pytest.mark.parametrize("free", ["812.4", None])
+def test_insufficient_margin_no_position_no_retry(free):
     class Poor(FakeEx):
         async def __call__(self, method, path, params=None, signed=True):
             if path == "/fapi/v1/order" and method == "POST":
                 self.calls.append((method, path, dict(params)))
                 raise BinanceError("HTTP 400 -2019: Margin is insufficient.", code=-2019, status=400)
+            if path == "/fapi/v3/account":
+                if free is None:
+                    raise BinanceError("連線失敗")
+                return {"availableBalance": free}
             return await super().__call__(method, path, params, signed)
     ex = Poor()
     t, _, msgs = mk(ex)
     run(t.execute(sig(), M()))
     run(t.execute(sig(), M()))                       # 同一個訊號不會再試
-    assert [r["status"] for r in t.rows()] == ["ERROR"] and "-2019" in t.rows()[0]["reason"]
+    assert [r["status"] for r in t.rows()] == ["SKIPPED"] and "保證金不足" in t.rows()[0]["reason"]
     assert sum(c[1] == "/fapi/v1/order" for c in ex.calls) == 1
     assert ex.pos == 0 and not ex.algos and len(msgs) == 1
+    assert msgs[0].startswith("💰 保證金不足，這筆沒開｜BTC 做多") and "需要約 2,000 U" in msgs[0]
+    assert ("可用 812 U" in msgs[0]) == (free is not None)
+    assert "-2019" not in msgs[0]
 
 
 def test_stop_failure_closes_position():

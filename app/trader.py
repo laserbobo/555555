@@ -48,6 +48,7 @@ log = logging.getLogger("trader")
 URLS = {"testnet": "https://demo-fapi.binance.com", "live": "https://fapi.binance.com"}
 PUBLIC = "https://fapi.binance.com"   # 資金費率、結算週期一律看正式盤（測試網的費率不真實）
 LIVE_CONFIRM = "I_UNDERSTAND"
+NO_MARGIN = (-2018, -2019)   # 可用保證金不足，幣安拒絕開單
 STOP_EXISTS = -4130       # 同方向已有一張「全部平倉」的止損／止盈單，不能再掛第二張
 RECON_ALERT_AFTER = 6     # 對帳連續失敗幾次才推播（10 秒一次，約 1 分鐘）
 
@@ -511,6 +512,14 @@ class Trader:
                    and (ps in (None, "BOTH") or x.get("positionSide") == ps))
 
     # ---------------------------------------------------------- 浮動損益（只給網頁顯示，不影響下單與對帳）
+    async def _available(self) -> float | None:
+        """可用保證金（U），只用在提醒文字；查不到回 None。"""
+        try:
+            return float((await self.http("GET", "/fapi/v3/account", {}))["availableBalance"])
+        except Exception as e:  # noqa: BLE001
+            log.warning("available balance: %s", e)
+            return None
+
     async def _positions(self) -> list[dict] | None:
         """帳戶全部部位，5 秒內共用（多個瀏覽器同時開也只問一次）；問不到回 None，30 秒後再試。"""
         async with self._pos_lock:
@@ -791,9 +800,22 @@ class Trader:
                 q1 = floor_step(qty * frac0, step)
                 if q1 < max(info.get("min_qty", 0), float(step)) or (qty - q1) < info.get("min_qty", 0):
                     raise SkipTrade("數量太小，TP1 分批出場無法符合最小下單量")
-            r = await self.http("POST", "/fapi/v1/order", {"symbol": symbol, "side": side, "type": "MARKET",
-                                                           "quantity": fmt_qty(qty, step), "newOrderRespType": "RESULT",
-                                                           **({} if ps == "BOTH" else {"positionSide": ps})})
+            try:
+                r = await self.http("POST", "/fapi/v1/order", {"symbol": symbol, "side": side, "type": "MARKET",
+                                                               "quantity": fmt_qty(qty, step), "newOrderRespType": "RESULT",
+                                                               **({} if ps == "BOTH" else {"positionSide": ps})})
+            except BinanceError as e:
+                if e.code not in NO_MARGIN:
+                    raise
+                # 使用者 2026-12-28：保證金不夠要用 Telegram 清楚提醒；不縮小倉位、不重試
+                free = await self._available()
+                need = f"需要約 {margin:,.0f} U" + (f"，可用 {free:,.0f} U" if free is not None else "")
+                self._update(rid, status="SKIPPED", reason=f"保證金不足，這筆沒開（{need}）", orders=orders)
+                self._say(f"💰 保證金不足，這筆沒開｜{sig['market']} {'做多' if d == 'LONG' else '做空'}\n"
+                          f"{need}\n"
+                          f"現價 {mark:g}｜止損 {round_tick(sig['stop'], tick)}｜TP1 {round_tick(sig['tp1'], tick)}\n"
+                          "不會自動補單；已開的單不受影響")
+                return rid
             filled = float(r.get("executedQty") or 0)
             avg = float(r.get("avgPrice") or 0) or mark
             orders["entry"] = {"kind": "std", "id": r.get("orderId")}
