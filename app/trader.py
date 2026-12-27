@@ -314,13 +314,46 @@ class Trader:
             return {"sim_status": "OPEN"}
         if sig.get("net_r") is None or sig.get("exit_reason") == "INVALID":
             return {"sim_status": "INVALID"}
-        from app.markets import CORE
-        core = sig["market"] in {m.key for m in CORE}
+        size = self._would_size(sig["market"], sig["entry"], sig["stop"])
         dist = abs(sig["entry"] - sig["stop"]) / sig["entry"]
-        size = (self.s.trade_margin_u if core else self.s.trade_radar_margin_u) * self.s.trade_leverage
-        if dist * 100 > self.s.trade_max_stop_pct:
-            size *= self.s.trade_far_stop_size
         return {"sim_status": "CLOSED", "sim_u": sig["net_r"] * dist * size, "sim_size_u": size}
+
+    def _would_size(self, market: str, entry: float, stop: float) -> float:
+        """依目前設定，這筆若有下單的名目倉位（U）。"""
+        from app.markets import CORE
+        core = market in {m.key for m in CORE}
+        size = (self.s.trade_margin_u if core else self.s.trade_radar_margin_u) * self.s.trade_leverage
+        if abs(entry - stop) / entry * 100 > self.s.trade_max_stop_pct:
+            size *= self.s.trade_far_stop_size
+        return size
+
+    def totals(self) -> dict:
+        """面板兩個總盈虧（使用者 2026-12-27），範圍＝目前環境的全部下單紀錄，只算已結束的單：
+        - all：做到＋跳過＋下單失敗的每一筆，都用同一訊號的模擬單結果；有成交的用實際倉位，其餘用當時若下單的倉位。
+        - done：真的成交的單，用幣安實際損益（扣手續費，不含資金費）。查不到成交紀錄的不加總，另計筆數。
+        只供顯示，每日虧損上限不看這裡。"""
+        al = {"u": 0.0, "n": 0, "open": 0}
+        done = {"u": 0.0, "n": 0, "open": 0, "unknown": 0}
+        for r in self.store._all(
+                "SELECT t.status, t.market, t.qty, t.entry AS fill, t.opened_at, t.pnl_u, t.fee_u,"
+                " s.status AS sig_status, s.entry, s.stop, s.net_r, s.exit_reason"
+                " FROM live_trades t LEFT JOIN signals s ON s.id=t.signal_id WHERE t.env=? AND t.signal_id > 0", (self.env,)):
+            if r["status"] == "OPEN":
+                done["open"] += 1
+            elif r["status"] == "CLOSED" and (r["pnl_u"] or r["fee_u"]):
+                done["u"] += r["pnl_u"] or 0.0
+                done["n"] += 1
+            elif r["status"] == "CLOSED" or (r["status"] == "ERROR" and r["opened_at"]):
+                done["unknown"] += 1     # 出場時查不到成交紀錄，或止損掛不上而立刻平倉（沒存損益）
+            if not r["entry"]:
+                continue
+            if r["sig_status"] != "CLOSED":
+                al["open"] += 1
+            elif r["net_r"] is not None and r["exit_reason"] != "INVALID":
+                size = (r["qty"] or 0) * (r["fill"] or 0) or self._would_size(r["market"], r["entry"], r["stop"])
+                al["u"] += r["net_r"] * abs(r["entry"] - r["stop"]) / r["entry"] * size
+                al["n"] += 1
+        return {"all": al, "done": done}
 
     async def _book_partial(self, row: dict) -> None:
         """部分平倉（TP1、手動減倉）的已實現淨損益記到成交當天，給面板用；同一個剩餘數量只記一次。

@@ -1166,6 +1166,12 @@ function renderTrade(d) {
   $("#trade-head").innerHTML = `${env}｜${st}<br>每筆保證金 ${intU(s.margin_u)} U × ${s.leverage} 倍（逐倉，名目 ${intU(s.notional_u)} U）｜` +
     `持倉 ${s.open}/${s.max_positions}｜今天已實現 <span class="${cls(s.today_pnl_u)}">${num(s.today_pnl_u)} U</span>（虧損上限 ${intU(s.daily_loss_u)} U，只算整筆結束的單）｜` +
     `${s.radar ? `雷達小幣只下 Vegas＋量能出場（每筆 ${intU(s.radar_margin_u)} U × ${s.leverage} 倍）｜` : "只下主幣｜"}止損 ≤ ${s.hard_stop_pct ?? 10}%（超過 ${s.max_stop_pct}% 倉位減半）｜資金費率反向上限${s.radar ? "：主幣" : ""} ${(s.funding_max * 100).toFixed(2)}%${s.radar ? `、小幣 ${((s.radar_funding_max ?? s.funding_max) * 100).toFixed(2)}%` : ""}（8h）${s.radar ? `｜每小時結算的幣：主幣不做、小幣費率不分方向上限 ±${((s.radar_1h_funding_max ?? 0.00015) * 100).toFixed(3)}%（每小時單次）` : "｜不做每小時結算的幣"}｜共振：主幣 ≥ ${s.min_mtf}/4${s.radar ? (s.radar_min_mtf > 0 ? `、小幣 ≥ ${s.radar_min_mtf}/4` : "、小幣不看幾個同向") : ""}${s.skip_adverse ? "；標示不利都不下" : ""}${s.core_weekend_pause ? "｜主幣週末不開單（週六 08:00～週一 05:00）" : ""}`;
+  // 兩個總盈虧（JIM 2026-12-27）：全部訊號的模擬結果 vs 真的成交的單
+  const tt = d.totals;
+  $("#trade-totals").innerHTML = !tt ? "" : [
+    card("全部模擬單總盈虧", tt.all.n ? signU(tt.all.u) : "—", `做到＋跳過，已結束 ${tt.all.n} 筆${tt.all.open ? `（進行中 ${tt.all.open} 筆未計）` : ""}<br>模擬結果，按實單倉位換算`, cls(tt.all.u)),
+    card("有做到的單總盈虧", tt.done.n ? signU(tt.done.u) : "—", `真的成交，已結束 ${tt.done.n} 筆${tt.done.open ? `（持倉中 ${tt.done.open} 筆未計）` : ""}<br>幣安實際損益，已扣手續費、不含資金費${tt.done.unknown ? `<br>另有 ${tt.done.unknown} 筆查不到損益，未計入` : ""}`, cls(tt.done.u)),
+  ].join("");
   $("#trade-ctl").hidden = !s.web_toggle;
   const tok = $("#trade-token"); if (!tok.value) tok.value = localStorage.getItem("tradeToken") || "";
   const rows = (d.rows || []).map((x) => {

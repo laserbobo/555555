@@ -894,3 +894,30 @@ def test_skipped_row_shows_paper_result_only():
     assert t.skipped_result(row) == {"sim_status": "INVALID"}
     assert t.summary()["today_pnl_u"] == 0 and t.today_pnl() == 0
     assert t.skipped_result({**row, "status": "OPEN"}) == {}
+
+
+# ---------------------------------------------------------- 兩個總盈虧（v0.4.150）
+def test_totals_all_vs_done():
+    t, store, _ = mk(FakeEx())
+
+    def add(i, status, sig_status="CLOSED", net_r=None, stop=95.0, env=None, reason="SL", **kw):
+        if i > 0:
+            store.conn.execute(
+                "INSERT INTO signals(id,uid,market,strategy,strategy_version,direction,tf,source,bar_ts,bar_close_ts,detected_at,"
+                "mode,entry,stop,tp1,exit_plan,max_hold_bars,reasons,params,costs,status,net_r,exit_reason)"
+                " VALUES(?,?,'BTC','macd_div','v','LONG','4h','binance',0,0,0,'live',100,?,110,'x',1,'[]','{}','{}',?,?,?)",
+                (i, f"u{i}", stop, sig_status, net_r, reason))
+        t._insert({"id": i, "market": "BTC", "direction": "LONG"}, "BTCUSDT", status, "", **{"env": env or t.env, **kw})
+
+    assert t.totals()["all"]["n"] == t.totals()["done"]["n"] == 0
+    add(1, "CLOSED", net_r=2.0, qty=50.0, entry=100.0, opened_at=1, pnl_u=480.0, fee_u=5.0)   # 模擬 2×5%×5,000＝+500
+    add(2, "SKIPPED", net_r=-1.0)                                       # −5%×10,000＝−500
+    add(3, "SKIPPED", net_r=-1.0, stop=92.0)                            # 止損 8% 減半：−8%×5,000＝−400
+    add(4, "OPEN", sig_status="OPEN", qty=1.0, entry=100.0, opened_at=1)
+    add(5, "ERROR", net_r=1.0, qty=100.0, entry=100.0, opened_at=1)     # 成交後立刻平倉，沒存損益：模擬 +500
+    add(6, "CLOSED", net_r=0.0, reason="INVALID", qty=1.0, entry=100.0, opened_at=1, pnl_u=0.0, fee_u=0.0)
+    add(7, "CLOSED", net_r=9.0, env="other", pnl_u=999.0, fee_u=1.0)    # 別的環境不算
+    add(-8, "CLOSED", pnl_u=999.0, fee_u=1.0)                           # 演練單不算
+    x = t.totals()
+    assert x["all"] == {"u": pytest.approx(100.0), "n": 4, "open": 1}
+    assert x["done"] == {"u": 480.0, "n": 1, "open": 1, "unknown": 2}
