@@ -227,6 +227,39 @@ def test_max_positions_and_daily_loss():
     assert "虧損" in t2.rows()[0]["reason"]
 
 
+def test_default_max_positions_is_10(monkeypatch):
+    monkeypatch.delenv("TRADE_MAX_POSITIONS", raising=False)
+    assert load_settings().trade_max_positions == S().trade_max_positions == 10
+    t, store, _ = mk(FakeEx())
+
+    def add_open(n):
+        with store.lock, store.conn:
+            store.conn.execute("INSERT INTO live_trades(signal_id,market,symbol,direction,env,status,created_at)"
+                               " VALUES(?,?,?,'LONG','testnet','OPEN',1)", (100 + n, f"C{n}", f"C{n}USDT"))
+    for n in range(9):
+        add_open(n)
+    run(t.execute(sig(), M()))                       # 第 10 筆照下
+    assert t.rows()[0]["status"] == "OPEN"
+    run(t.execute(sig(id=2, market="ETH"), M()))     # 第 11 筆跳過
+    assert t.rows()[0]["status"] == "SKIPPED" and "上限 10 筆" in t.rows()[0]["reason"]
+
+
+def test_insufficient_margin_no_position_no_retry():
+    class Poor(FakeEx):
+        async def __call__(self, method, path, params=None, signed=True):
+            if path == "/fapi/v1/order" and method == "POST":
+                self.calls.append((method, path, dict(params)))
+                raise BinanceError("HTTP 400 -2019: Margin is insufficient.", code=-2019, status=400)
+            return await super().__call__(method, path, params, signed)
+    ex = Poor()
+    t, _, msgs = mk(ex)
+    run(t.execute(sig(), M()))
+    run(t.execute(sig(), M()))                       # 同一個訊號不會再試
+    assert [r["status"] for r in t.rows()] == ["ERROR"] and "-2019" in t.rows()[0]["reason"]
+    assert sum(c[1] == "/fapi/v1/order" for c in ex.calls) == 1
+    assert ex.pos == 0 and not ex.algos and len(msgs) == 1
+
+
 def test_stop_failure_closes_position():
     ex = FakeEx(sl_fail=True)
     t, _, msgs = mk(ex)

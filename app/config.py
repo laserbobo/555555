@@ -88,7 +88,7 @@ class Settings:
     trade_admin_token: str = field(default="", repr=False)
     trade_margin_u: float = 2000.0      # 每筆保證金
     trade_leverage: float = 5.0         # 槓桿（名目 = 保證金 × 槓桿 = 10000 U）
-    trade_max_positions: int = 5
+    trade_max_positions: int = 10
     trade_daily_loss_u: float = 1800.0  # 台北時間當天已實現虧損達到就停開新單
     trade_funding_max: float = 0.0001   # 資金費率（8h）反向超過 0.01% 就不下單（使用者 2026-12-20 由 0.05% 改）
     # 使用者 2026-12-21：雷達小幣（有模擬單的）也自動下單，規則同主幣，但只下這些策略（Vegas＋量能出場）。
@@ -179,7 +179,7 @@ def load_settings() -> Settings:
         trade_admin_token=os.environ.get("TRADE_ADMIN_TOKEN", "").strip(),
         trade_margin_u=_env_float("TRADE_MARGIN_U", 2000.0),
         trade_leverage=_env_float("TRADE_LEVERAGE", 5.0),
-        trade_max_positions=_env_int("TRADE_MAX_POSITIONS", 5),
+        trade_max_positions=_env_int("TRADE_MAX_POSITIONS", 10),
         trade_daily_loss_u=_env_float("TRADE_DAILY_LOSS_U", 1800.0),
         trade_funding_max=_env_float("TRADE_FUNDING_MAX", 0.0001),
         trade_core_strategies=tuple(x.strip() for x in os.environ.get("TRADE_CORE_STRATEGIES", "macd_div").split(",")
