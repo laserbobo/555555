@@ -96,7 +96,7 @@ class Settings:
     # 使用者 2026-12-21：主幣只下 MACD 柱背離（其他策略照樣通知／模擬單，只是不真的下單）。
     trade_core_strategies: tuple = ("macd_div",)
     trade_radar: bool = True
-    trade_radar_strategies: tuple = ("vegas_vol",)
+    trade_radar_strategies: tuple = ("vegas_vol", "model_f")
     trade_radar_margin_u: float = 2000.0  # 雷達小幣每筆保證金（× trade_leverage 5 倍＝名目 10000 U，與主幣相同；使用者 2026-12-22）
     trade_max_tick_pct: float = 0.2     # 價格最小跳動超過現價 0.2% 視為精度太粗，跳過
     trade_min_mtf: int = 2              # 主幣多周期共振至少 2/4（使用者 2026-12-22 由 3/4 改）
@@ -185,7 +185,7 @@ def load_settings() -> Settings:
         trade_core_strategies=tuple(x.strip() for x in os.environ.get("TRADE_CORE_STRATEGIES", "macd_div").split(",")
                                     if x.strip()),
         trade_radar=_env_bool("TRADE_RADAR", True),
-        trade_radar_strategies=tuple(x.strip() for x in os.environ.get("TRADE_RADAR_STRATEGIES", "vegas_vol").split(",")
+        trade_radar_strategies=tuple(x.strip() for x in os.environ.get("TRADE_RADAR_STRATEGIES", "vegas_vol,model_f").split(",")
                                      if x.strip()),
         trade_radar_margin_u=_env_float("TRADE_RADAR_MARGIN_U", 2000.0),
         trade_max_tick_pct=_env_float("TRADE_MAX_TICK_PCT", 0.2),

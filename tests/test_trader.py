@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from app.config import Settings
+from app.config import Settings, load_settings
 from app.store import Store
 from app.trader import BinanceError, Trader, check_filters, floor_step, round_tick, weekend_pause
 
@@ -384,10 +384,43 @@ def test_stop_5_to_10pct_half_margin_over_10_skipped():
     assert t.rows()[0]["status"] == "OPEN" and ex.pos == 50 and "1,000 U" in msgs[-1]
 
 
-def test_radar_only_vegas_vol():
+def test_radar_other_strategies_not_traded():
+    for st in ("macd_div", "supertrend"):
+        ex = FakeEx()
+        t, _, _ = mk(ex)
+        assert run(t.execute(sig(market="PEPE", strategy=st), Radar())) is None and t.rows() == [] and ex.calls == []
+
+
+@pytest.mark.parametrize("plan,tp3,tp1_qty", [("half_tp1_be_tp3", 120.0, 70), ("full_at_tp1", None, 100)])
+def test_radar_model_f_trades(plan, tp3, tp1_qty):
+    # 使用者 2026-12-28：小幣 F 也下實單；有 TP2 的 TP1 出 70%，沒有的 TP1 全出
     ex = FakeEx()
-    t, _, _ = mk(ex)
-    assert run(t.execute(sig(market="PEPE", strategy="macd_div"), Radar())) is None and t.rows() == [] and ex.calls == []
+    t, _, msgs = mk(ex)
+    run(t.execute(sig(market="PEPE", strategy="model_f", exit_plan=plan, tp3=tp3), Radar()))
+    r = t.rows()[0]
+    assert r["status"] == "OPEN" and ex.pos == 100 and "2,000 U" in msgs[-1]
+    assert t.summary()["radar_strategy_names"] == ["Vegas＋量能出場", "F 單邊趨勢延續"]
+    assert r["tp1_qty"] == tp1_qty and ("tp3" in r["orders"]) == (tp3 is not None) and "sl" in r["orders"]
+
+
+def test_radar_model_f_uses_radar_limits():
+    bad_cvd = {"paper": True, "mtf": {"n": 0, "of": 4}, "cvd": {"word": "不利"}}
+    adverse = {"paper": True, "mtf": {"n": 4, "of": 4, "tag": "新空增倉"}, "cvd": {"word": "中性"}}
+    low_mtf = {"paper": True, "mtf": {"n": 0, "of": 4}, "cvd": {"word": "中性"}}
+    for kw, funding, status, pos in (({"params": low_mtf}, 0.0005, "OPEN", 100), ({}, 0.00051, "SKIPPED", 0),
+                                     ({"params": bad_cvd}, 0.0, "SKIPPED", 0), ({"params": adverse}, 0.0, "SKIPPED", 0),
+                                     ({"stop": 94.0}, 0.0, "OPEN", 50), ({"stop": 89.0}, 0.0, "SKIPPED", 0)):
+        ex = FakeEx()
+        t, _, _ = mk(ex, funding=funding)
+        run(t.execute(sig(market="PEPE", strategy="model_f", **kw), Radar()))
+        assert t.rows()[0]["status"] == status and ex.pos == pos, (kw, funding, t.rows()[0]["reason"])
+
+
+def test_radar_strategies_env(monkeypatch):
+    monkeypatch.delenv("TRADE_RADAR_STRATEGIES", raising=False)
+    assert load_settings().trade_radar_strategies == ("vegas_vol", "model_f")
+    monkeypatch.setenv("TRADE_RADAR_STRATEGIES", "vegas_vol")
+    assert load_settings().trade_radar_strategies == ("vegas_vol",)
 
 
 def test_radar_vegas_vol_trades_with_2000_margin():
