@@ -55,7 +55,9 @@ class FakeEx:
         if path == "/fapi/v1/openOrders":
             return list(self.manual_orders) + [{"orderId": k} for k in self.std]
         if path == "/fapi/v1/openAlgoOrders":
-            return {"total": len(self.algos), "orders": [{"algoId": k} for k in self.algos]}
+            return {"total": len(self.algos), "orders": [
+                {"algoId": k, "orderType": o.get("type"), "side": o.get("side"), "triggerPrice": o.get("triggerPrice"),
+                 "positionSide": o.get("positionSide", "BOTH")} for k, o in self.algos.items()]}
         if path == "/fapi/v1/marginType":
             raise BinanceError("No need to change margin type.", code=-4046, status=400)
         if path == "/fapi/v1/leverage":
@@ -1045,3 +1047,192 @@ def test_totals_all_vs_done():
     x = t.totals()
     assert x["all"] == {"u": pytest.approx(100.0 + 500 + 250), "n": 6, "open": 1, "tp1": 0}
     assert x["done"] == {"u": pytest.approx(710.0), "n": 2, "open": 1, "tp1": 0, "unknown": 2}
+
+
+# ---------------------------------------------------------- v0.4.157：進場途中斷線的補救（使用者 2026-12-29）
+class Flaky(FakeEx):
+    """可以指定哪些請求斷線；late=True 表示幣安其實有收到，只是回覆沒回來。"""
+    def __init__(self, lose=(), late=False, **kw):
+        super().__init__(**kw)
+        self.lose, self.late, self.entries, self.query_down = set(lose), late, {}, False
+
+    async def __call__(self, method, path, params=None, signed=True):
+        p = dict(params or {})
+        if method == "GET" and path == "/fapi/v1/order":
+            if self.query_down:
+                raise BinanceError("連線失敗：ConnectTimeout")
+            o = self.entries.get(p["origClientOrderId"])
+            if o is None:
+                raise BinanceError("Order does not exist.", code=-2013, status=400)
+            return o
+        kind = None
+        if method == "POST" and path == "/fapi/v1/order" and "stopPrice" not in p:
+            kind = "entry" if "newClientOrderId" in p else "close"
+        elif method == "POST" and path == "/fapi/v1/algoOrder":
+            kind = "sl" if p["type"] == "STOP_MARKET" else "tp"
+        if kind in self.lose and not self.late:
+            self.calls.append((method, path, p))
+            raise BinanceError("連線失敗：ReadTimeout")
+        if kind in ("sl", "tp") and self.late is False and self.past(p):
+            raise BinanceError("Order would immediately trigger.", code=-2021, status=400)
+        r = await super().__call__(method, path, params, signed)
+        if kind == "entry":
+            self.entries[p["newClientOrderId"]] = {**r, "status": "FILLED"}
+        if kind in self.lose:
+            raise BinanceError("連線失敗：ReadTimeout")
+        return r
+
+    def past(self, p):
+        up = (p["type"] == "STOP_MARKET") == (p["side"] == "BUY")   # 往上碰到才觸發
+        t = float(p["triggerPrice"])
+        return self.mark >= t if up else self.mark <= t
+
+    def types(self):
+        return sorted(o["type"] for o in self.algos.values())
+
+
+@pytest.fixture(autouse=True)
+def _no_wait(monkeypatch):
+    monkeypatch.setattr("app.trader.FILL_RETRY_S", 0)
+
+
+FULL = ["STOP_MARKET", "TAKE_PROFIT_MARKET", "TAKE_PROFIT_MARKET"]
+
+
+def start(ex, **kw):
+    clock = [1_766_000_000]
+    t, store, msgs = mk(ex)
+    t.now_fn = lambda: clock[0]
+    s = sig(**kw)
+    store.signal = lambda i: s
+    run(t.execute(s, M()))
+    return t, msgs, clock, s
+
+
+@pytest.mark.parametrize("dual", [False, True])
+@pytest.mark.parametrize("late", [False, True])
+def test_stop_and_close_both_lost_then_repaired(dual, late):
+    ex = Flaky(lose={"sl", "close"}, dual=dual)
+    ex.late = late
+    if late:      # 止損其實有掛上；平倉則真的沒送到
+        orig = ex.__class__.__call__
+        async def call(method, path, params=None, signed=True):
+            if path == "/fapi/v1/order" and method == "POST" and "newClientOrderId" not in params and "close" in ex.lose:
+                raise BinanceError("連線失敗：ReadTimeout")
+            return await orig(ex, method, path, params, signed)
+        t, msgs, _, _ = start(call)
+    else:
+        t, msgs, _, _ = start(ex)
+    assert ex.pos == 100 and t.rows()[0]["status"] == "OPEN" and "目前沒有止損" in msgs[-1]
+    ex.lose.clear()
+    run(t.reconcile())
+    row = t.rows()[0]
+    assert ex.types() == FULL and ex.pos == 100            # 不重複掛
+    assert row["status"] == "OPEN" and row["tp1_qty"] == 70 and "setup" not in row["orders"]
+    assert "止損已補掛" in msgs[-1]
+    n = len(msgs)
+    run(t.reconcile())
+    assert ex.types() == FULL and len(msgs) == n           # 之後回到正常對帳
+    tp1 = row["orders"]["tp1"]["id"]
+    ex.algos.pop(tp1); ex.pos = 30.0; ex.mark = 111.0
+    run(t.reconcile())
+    assert t.rows()[0]["be_moved"] == 1 and "移到保本" in t.rows()[0]["reason"]
+
+
+def test_repair_keeps_retrying_and_closes_when_price_past_stop():
+    ex = Flaky(lose={"sl", "close"})
+    t, msgs, _, _ = start(ex)
+    for _ in range(3):
+        run(t.reconcile())
+        assert t.rows()[0]["status"] == "OPEN" and ex.pos == 100
+    ex.lose.clear(); ex.mark = 90.0
+    run(t.reconcile())
+    assert ex.pos == 0 and not ex.algos and t.rows()[0]["status"] == "CLOSED" and "市價平倉" in t.rows()[0]["reason"]
+
+
+def test_repair_when_signal_already_closed_just_exits():
+    ex = Flaky(lose={"sl", "close"})
+    t, _, _, s = start(ex)
+    ex.lose.clear(); s["status"] = "CLOSED"; s["exit_reason"] = "RULE"
+    run(t.reconcile())
+    assert ex.pos == 0 and not ex.algos and t.rows()[0]["status"] == "CLOSED"
+
+
+def test_repair_price_past_tp1_takes_partial_then_breakeven():
+    ex = Flaky(lose={"sl", "close"})
+    t, _, _, _ = start(ex)
+    ex.lose.clear(); ex.mark = 112.0
+    run(t.reconcile())
+    assert ex.pos == 30
+    run(t.reconcile())
+    assert t.rows()[0]["be_moved"] == 1 and ex.types() == ["STOP_MARKET", "TAKE_PROFIT_MARKET"]
+
+
+def test_stop_reply_lost_but_closed_leaves_no_orphan():
+    ex = Flaky(lose={"sl"}, late=True)
+    t, _, _, _ = start(ex)
+    assert ex.pos == 0 and not ex.algos and t.rows()[0]["status"] == "ERROR" and not t._unconfirmed_rows()
+
+
+def test_tp_lost_keeps_stop_and_repaired():
+    ex = Flaky(lose={"tp"})
+    t, msgs, _, _ = start(ex)
+    assert ex.types() == ["STOP_MARKET"] and "止盈掛單失敗" in msgs[-1]
+    ex.lose.clear()
+    run(t.reconcile())
+    assert ex.types() == FULL and "setup" not in t.rows()[0]["orders"]
+
+
+def test_entry_reply_lost_confirmed_at_once():
+    ex = Flaky(lose={"entry"}, late=True)
+    t, msgs, _, _ = start(ex)
+    assert t.rows()[0]["status"] == "OPEN" and ex.pos == 100 and ex.types() == FULL and "實單進場" in msgs[-1]
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_entry_reply_lost_adopted_later(restart):
+    ex = Flaky(lose={"entry"}, late=True)
+    ex.query_down = True
+    t, msgs, clock, s = start(ex)
+    assert t.rows()[0]["status"] == "ERROR" and "待確認" in msgs[-1] and not ex.algos
+    if restart:   # 程式重啟：只靠資料庫裡的紀錄
+        store = t.store
+        t = Trader(S(), store, http=ex, public=t.public, notify=msgs.append, now_fn=lambda: clock[0])
+    run(t.execute(sig(id=2), M()))            # 還沒確認前，同一個幣不會再開
+    assert ex.pos == 100 and "已經有實單部位" in t.rows()[0]["reason"]
+    run(t.reconcile())                        # 還是查不到 → 等
+    assert ex.pos == 100 and not ex.algos
+    ex.query_down = False; clock[0] += 600
+    run(t.reconcile())
+    row = t.rows()[1]
+    assert row["status"] == "OPEN" and row["qty"] == 100 and row["entry"] == 100 and ex.types() == FULL
+    assert sum(1 for m, p, q in ex.calls if m == "POST" and "newClientOrderId" in q) == 1   # 沒有重複進場
+
+
+def test_entry_never_arrived_is_settled_after_wait():
+    ex = Flaky(lose={"entry"})
+    t, msgs, clock, _ = start(ex)
+    run(t.reconcile())
+    assert t._unconfirmed_rows()              # 剛送出，先不下定論
+    clock[0] += 61
+    run(t.reconcile())
+    assert not t._unconfirmed_rows() and t.rows()[0]["status"] == "ERROR" and "沒有成交" in msgs[-1]
+    assert ex.pos == 0 and not ex.algos
+
+
+def test_entry_rejected_is_not_treated_as_unconfirmed():
+    class Rej(FakeEx):
+        async def __call__(self, method, path, params=None, signed=True):
+            if method == "POST" and path == "/fapi/v1/order":
+                raise BinanceError("bad", code=-1111, status=400)
+            return await super().__call__(method, path, params, signed)
+    t, _, _, _ = start(Rej())
+    assert t.rows()[0]["status"] == "ERROR" and not t._unconfirmed_rows()
+
+
+def test_close_all_includes_unconfirmed_entry():
+    ex = Flaky(lose={"entry"}, late=True)
+    ex.query_down = True
+    t, _, _, _ = start(ex)
+    ex.query_down = False
+    assert run(t.close_all()) == 1 and ex.pos == 0

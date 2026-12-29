@@ -18,6 +18,8 @@
 對帳（reconcile，有持倉時每 2 秒看部位數量，一變動就立刻做；另外每 10 秒、每輪掃描後也各做一次）：
   - 交易所部位變少（TP1 成交）→ 撤舊止損、改掛保本止損（進場價），對應模擬單的 TP1 後保本。
   - 模擬單已出場（趨勢反轉 RULE、持有到期 TIMEOUT 或任何出場）而交易所還有部位 → 市價平倉。
+  - 進場後止損／止盈沒掛齊（orders.setup 還在）→ 補掛；掛不上或已越過止損 → 市價平倉（使用者 2026-12-29）。
+  - 進場單沒收到明確回覆 → 用自訂編號查有沒有成交，成交就接手並補掛止損（使用者 2026-12-29）。
   - 交易所部位歸零 → 撤掉剩下的條件單，用成交紀錄算已實現損益（含手續費）。
 機密：API key／secret 只從環境變數讀，不寫進程式、資料庫或 log。
 """
@@ -50,6 +52,7 @@ PUBLIC = "https://fapi.binance.com"   # 資金費率、結算週期一律看正�
 LIVE_CONFIRM = "I_UNDERSTAND"
 NO_MARGIN = (-2018, -2019)   # 可用保證金不足，幣安拒絕開單
 STOP_EXISTS = -4130       # 同方向已有一張「全部平倉」的止損／止盈單，不能再掛第二張
+ENTRY_LOST_AFTER_S = 60   # 進場單回覆逾時，過這麼久幣安仍查不到這張單 → 確定沒成交
 RECON_ALERT_AFTER = 6     # 對帳連續失敗幾次才推播（10 秒一次，約 1 分鐘）
 
 FILL_RETRY_S = 1.0   # 成交紀錄還沒齊時，隔幾秒再問
@@ -176,6 +179,11 @@ def fmt_num(x: float) -> str:
     return f"{x:,.8f}".rstrip("0").rstrip(".")
 
 
+def outcome_unknown(e: BinanceError) -> bool:
+    """這個錯誤代表「不知道幣安有沒有收下這張單」（斷線、逾時、伺服器錯誤），不能當成沒下成功。"""
+    return (e.status is None and e.code is None) or (e.status or 0) >= 500 or e.code in (-1000, -1006, -1007)
+
+
 # ------------------------------------------------------------------ REST client
 class BinanceFutures:
     """最小的簽名 REST 客戶端。key／secret 只放在物件裡，不輸出。"""
@@ -275,6 +283,12 @@ class Trader:
     def _open_rows(self) -> list[dict]:
         return [dict(r) | {"orders": json.loads(r["orders"] or "{}")}
                 for r in self.store._all("SELECT * FROM live_trades WHERE status='OPEN' ORDER BY id")]
+
+    def _unconfirmed_rows(self) -> list[dict]:
+        """進場單送出後沒收到明確回覆（斷線、逾時、程式剛好重啟）、還不知道有沒有成交的單。"""
+        rows = [dict(r) | {"orders": json.loads(r["orders"] or "{}")} for r in self.store._all(
+            "SELECT * FROM live_trades WHERE status='ERROR' AND orders LIKE '%\"setup\"%' ORDER BY id")]
+        return [r for r in rows if r["orders"].get("setup") and r["orders"].get("cid") and "entry" not in r["orders"]]
 
     def open_markets(self) -> list[str]:
         """目前有實單部位的市場（收盤時優先掃描用）。"""
@@ -736,7 +750,7 @@ class Trader:
                                      skip_adverse=self.s.trade_skip_adverse,
                                      funding_max=self.s.trade_radar_funding_max if kind == "radar" else self.s.trade_funding_max,
                                      hourly_max=self.s.trade_radar_1h_funding_max if kind == "radar" else None)
-        opens = self._open_rows()
+        opens = self._open_rows() + self._unconfirmed_rows()
         if skip is None and len(opens) >= self.s.trade_max_positions:
             skip = f"同時持倉已達上限 {self.s.trade_max_positions} 筆"
         if skip is None and any(r["symbol"] == symbol for r in opens):
@@ -806,13 +820,32 @@ class Trader:
                 q1 = floor_step(qty * frac0, step)
                 if q1 < max(info.get("min_qty", 0), float(step)) or (qty - q1) < info.get("min_qty", 0):
                     raise SkipTrade("數量太小，TP1 分批出場無法符合最小下單量")
+            # 送單前先存檔：回覆逾時或程式剛好重啟時，對帳才知道有這張單要確認（v0.4.157）。
+            # setup＝止損／止盈還沒全部掛好；全部掛好才拿掉
+            orders["cid"] = f"bot{rid}x{int(self.now_fn() * 1000)}"
+            orders["setup"] = {"frac": frac0, "tp3": bool(sig.get("exit_plan") == "half_tp1_be_tp3" and sig.get("tp3")),
+                               "sent": int(self.now_fn())}
+            self._update(rid, orders=orders)
             try:
                 r = await self.http("POST", "/fapi/v1/order", {"symbol": symbol, "side": side, "type": "MARKET",
                                                                "quantity": fmt_qty(qty, step), "newOrderRespType": "RESULT",
+                                                               "newClientOrderId": orders["cid"],
                                                                **({} if ps == "BOTH" else {"positionSide": ps})})
+                unknown = "幣安還在處理" if r.get("status") in ("NEW", "PARTIALLY_FILLED") else None
             except BinanceError as e:
-                if e.code not in NO_MARGIN:
+                if not outcome_unknown(e) and e.code not in NO_MARGIN:
+                    orders.pop("setup", None)   # 幣安明確拒絕，沒有這張單
                     raise
+                r, unknown = None, str(e) if outcome_unknown(e) else None
+            if unknown:
+                r = await self._confirm_entry(symbol, orders["cid"])
+                if r is None:
+                    self._update(rid, reason=f"進場單沒收到幣安明確回覆，確認中（{unknown}）")
+                    self._say(f"⚠️ 實單進場待確認｜{sig['market']} {'做多' if d == 'LONG' else '做空'}：沒收到幣安明確回覆，不確定有沒有成交。\n"
+                              "約每 10 秒查一次，查到成交就補掛止損；在那之前請到幣安 App 看有沒有持倉")
+                    return rid
+            if r is None:
+                orders.pop("setup", None)
                 # 使用者 2026-12-28：保證金不夠要用 Telegram 清楚提醒；不縮小倉位、不重試
                 free = await self._available()
                 need = f"需要約 {margin:,.0f} U" + (f"，可用 {free:,.0f} U" if free is not None else "")
@@ -826,6 +859,7 @@ class Trader:
             avg = float(r.get("avgPrice") or 0) or mark
             orders["entry"] = {"kind": "std", "id": r.get("orderId")}
             if filled <= 0:
+                orders.pop("setup", None)
                 raise BinanceError("市價單沒有成交")
             self._update(rid, status="OPEN", reason="已進場", qty=filled, entry=avg, opened_at=int(self.now_fn()),
                          orders=orders)
@@ -834,6 +868,9 @@ class Trader:
             except BinanceError as e:
                 # 止損掛不上 → 立刻平倉，不留裸單
                 await self._market_close(symbol, filled if d == "LONG" else -filled, step, ps)
+                if outcome_unknown(e):   # 回覆逾時但其實有掛上 → 部位已平，撤掉它
+                    await self._drop_orphan_stop(symbol, exit_side, round_tick(sig["stop"], tick), ps)
+                orders.pop("setup", None)
                 self._update(rid, status="ERROR", reason=f"止損掛單失敗，已市價平倉：{e}", closed_at=int(self.now_fn()),
                              orders=orders)
                 self._say(f"⚠️ 實單錯誤｜{sig['market']}：止損掛單失敗，已市價平倉（{e}）\n"
@@ -849,6 +886,7 @@ class Trader:
                                                  fmt_qty(tp1_qty, step), ps)
             if sig.get("exit_plan") == "half_tp1_be_tp3" and sig.get("tp3"):
                 orders["tp3"] = await self._cond(symbol, exit_side, "TAKE_PROFIT_MARKET", round_tick(sig["tp3"], tick), None, ps)
+            orders.pop("setup", None)
             self._update(rid, reason="已進場，止損／止盈已掛" + (f"（止損 {sl_far:.1f}% 超過 {self.s.trade_max_stop_pct:g}%，保證金減半）" if half else ""),
                          tp1_qty=tp1_qty, orders=orders)
             self._say(f"✅ 實單進場（{'測試網' if self.env == 'testnet' else '正式盤'}）｜{sig['market']} "
@@ -865,10 +903,15 @@ class Trader:
         except Exception as e:  # noqa: BLE001
             row = self.store._one("SELECT status FROM live_trades WHERE id=?", (rid,))
             if row and row["status"] == "OPEN":
-                # 已進場但後面的步驟失敗：保留部位（止損已掛），標示錯誤讓使用者看
-                self._update(rid, reason=f"已進場，但後續掛單失敗：{e}", orders=orders)
-            else:
-                self._update(rid, status="ERROR", reason=f"下單失敗：{e}", orders=orders)
+                # 已進場但後面的步驟失敗：保留部位，orders.setup 還在 → 對帳每 10 秒補掛缺的單
+                miss = "止盈掛單失敗" if orders.get("sl") else "止損掛單失敗，目前沒有止損"
+                self._update(rid, reason=f"已進場，但{miss}，會自動重試：{e}", orders=orders)
+                self._say(f"⚠️ 實單錯誤｜{sig['market']}：已進場，但{miss}（{e}）。\n"
+                          "約每 10 秒自動重試一次，補上後會再通知")
+                log.warning("trade %s setup incomplete: %s", sig["id"], e)
+                return rid
+            # orders.setup 還在＝進場單已送出但出了意料外的錯 → 對帳會去確認有沒有成交
+            self._update(rid, status="ERROR", reason=f"下單失敗：{e}", orders=orders)
             self._say(f"⚠️ 實單錯誤｜{sig['market']}：{e}")
             log.warning("trade %s failed: %s", sig["id"], e)
             return rid
@@ -886,12 +929,144 @@ class Trader:
         if (sl - mark) * sgn >= 0 or any((tp - mark) * sgn <= 0 for tp in tps) or sl in tps:
             raise SkipTrade("止損／止盈價對齊價格精度後落在現價錯的一邊，無法掛單")
 
+    # ---------------------------------------------------------- 進場不完整時的補救（使用者 2026-12-29）
+    async def _query_entry(self, symbol: str, cid: str) -> dict | None:
+        """用自訂編號查進場單。回傳最終結果；{} ＝幣安沒有這張單；None ＝還沒有最終結果。"""
+        try:
+            o = await self.http("GET", "/fapi/v1/order", {"symbol": symbol, "origClientOrderId": cid})
+        except BinanceError as e:
+            if e.code == -2013:
+                return {}
+            raise
+        return o if o.get("status") in ("FILLED", "CANCELED", "EXPIRED", "EXPIRED_IN_MATCH", "REJECTED") else None
+
+    async def _confirm_entry(self, symbol: str, cid: str) -> dict | None:
+        """進場單回覆逾時 → 馬上查兩次；查不到明確結果回 None，交給對帳繼續查。"""
+        for i in range(2):
+            if i:
+                await asyncio.sleep(FILL_RETRY_S)
+            try:
+                o = await self._query_entry(symbol, cid)
+            except BinanceError as e:
+                log.warning("confirm entry %s: %s", cid, e)
+                continue
+            if o:
+                return o
+        return None
+
+    async def _resolve_entry(self, row: dict) -> bool:
+        """對帳時確認進場單有沒有成交：有 → 轉成持倉（回 True，接著補掛止損）；確定沒有 → 結案。"""
+        orders = row["orders"]
+        o = await self._query_entry(row["symbol"], orders["cid"])
+        if o is None or (o == {} and self.now_fn() - orders["setup"].get("sent", 0) < ENTRY_LOST_AFTER_S):
+            return False
+        filled = float(o.get("executedQty") or 0)
+        if filled <= 0:
+            orders.pop("setup", None)
+            self._update(row["id"], reason="進場單沒收到幣安回覆；已確認沒有成交", orders=orders)
+            self._say(f"ℹ️ 實單進場已確認｜{row['market']}：沒有成交，不會補單")
+            return False
+        orders["entry"] = {"kind": "std", "id": o.get("orderId")}
+        self._update(row["id"], status="OPEN", reason="已確認成交，正在補掛止損", qty=filled,
+                     entry=float(o.get("avgPrice") or 0) or float(o.get("cumQuote") or 0) / filled or None, opened_at=orders["setup"].get("sent") or int(self.now_fn()),
+                     orders=orders)
+        return True
+
+    async def _find_cond(self, symbol: str, side: str, typ: str, trigger: str, ps: str) -> dict | None:
+        """幣安上是否已有一張相同的條件單（回覆逾時但其實有掛上）→ 沿用，避免重複掛。"""
+        def same(o: dict, price: str) -> bool:
+            return (o.get("orderType") or o.get("type")) == typ and o.get("side") == side \
+                and (o.get("positionSide") or "BOTH") == ps and float(o.get(price) or 0) == float(trigger)
+        try:
+            a = await self.http("GET", "/fapi/v1/openAlgoOrders", {"symbol": symbol})
+            for o in (a.get("orders", []) if isinstance(a, dict) else a or []):
+                if same(o, "triggerPrice"):
+                    return {"kind": "algo", "id": o.get("algoId")}
+        except BinanceError as e:
+            if e.status != 404:
+                raise
+        for o in await self.http("GET", "/fapi/v1/openOrders", {"symbol": symbol}) or []:
+            if same(o, "stopPrice"):
+                return {"kind": "std", "id": o.get("orderId")}
+        return None
+
+    async def _drop_orphan_stop(self, symbol: str, side: str, trigger: str, ps: str) -> None:
+        try:
+            await self._cancel(symbol, await self._find_cond(symbol, side, "STOP_MARKET", trigger, ps))
+        except BinanceError as e:
+            log.warning("orphan stop %s: %s", symbol, e)
+
+    async def _finish_setup(self, row: dict, sig: dict, info: dict, amt: float, ps: str) -> None:
+        """進場後沒掛齊的止損／止盈在這裡補掛（先止損、後止盈）；失敗就丟出例外，下一輪再試。"""
+        symbol, orders, setup, tick = row["symbol"], row["orders"], row["orders"]["setup"], info["tick"]
+        side = "SELL" if amt > 0 else "BUY"
+
+        async def put(key: str, typ: str, price: float, qty: str | None) -> None:
+            t = round_tick(price, tick)
+            orders[key] = await self._find_cond(symbol, side, typ, t, ps) or await self._cond(symbol, side, typ, t, qty, ps)
+            self._update(row["id"], orders=orders)
+
+        async def close(note: str) -> None:
+            await self._cancel_own(symbol, orders)
+            await self._market_close(symbol, amt, info["step"], ps, cap=row["qty"])
+            await self._drop_orphan_stop(symbol, side, round_tick(row["stop"], tick), ps)
+            orders.pop("setup", None)
+            self._update(row["id"], orders=orders)
+            await self._finish(row, sig, info, note=note)
+
+        fixed_sl = False
+        if not orders.get("sl"):
+            sl = round_tick(row["stop"], tick)
+            orders["sl"] = await self._find_cond(symbol, side, "STOP_MARKET", sl, ps)   # 查詢失敗 → 下一輪再試，不平倉
+            try:
+                orders["sl"] = orders["sl"] or await self._cond(symbol, side, "STOP_MARKET", sl, None, ps)
+                self._update(row["id"], orders=orders)
+                fixed_sl = True
+            except BinanceError as e:
+                if e.code != STOP_EXISTS:   # -4130：幣安上已有另一張全部平倉止損 → 部位有保護，往下補止盈
+                    await close(f"補掛止損失敗或價格已越過止損，市價平倉（{e}）")
+                    return
+        if fixed_sl:
+            self._update(row["id"], reason="止損已補掛")
+            self._say(f"🛡 實單止損已補掛｜{row['market']} {'做多' if amt > 0 else '做空'} {fmt_num(abs(amt))}："
+                      f"止損 {round_tick(row['stop'], tick)}")
+        qty, frac = row["qty"] or 0, setup.get("frac", 1)
+        part = floor_step(qty * frac, info["step"]) if frac < 1 else qty
+        whole = part >= qty
+        reduced = abs(amt) < qty - float(info["step"]) / 2
+        if not orders.get("tp1") and part > 0 and not reduced:   # 已變少＝TP1 其實成交了，下一輪移保本
+            try:
+                await put("tp1", "TAKE_PROFIT_MARKET", row["tp1"], None if whole else fmt_qty(part, info["step"]))
+            except BinanceError as e:
+                if e.code != -2021:
+                    raise
+                if whole:
+                    await close("補掛止盈時價格已到 TP1，市價平倉")
+                    return
+                # 價格已到 TP1 → 直接市價出 TP1 的比例，下一輪對帳會把止損移到保本
+                await self._market_close(symbol, part if amt > 0 else -part, info["step"], ps)
+        if setup.get("tp3") and row["tp3"] and not orders.get("tp3"):
+            try:
+                await put("tp3", "TAKE_PROFIT_MARKET", row["tp3"], None)
+            except BinanceError as e:
+                if e.code != -2021:
+                    raise
+                await close("補掛止盈時價格已到 TP3，市價平倉")
+                return
+        orders.pop("setup", None)
+        self._update(row["id"], orders=orders, tp1_qty=part, reason="已進場，止損／止盈已補掛")
+
     # ---------------------------------------------------------- reconcile
     async def reconcile(self) -> None:
         """對帳（開關關掉也照做，已有的部位要繼續照規則管理）。沒有持倉就不會呼叫幣安。"""
         if self.http is None or not self.s.has_trade_keys:
             return
         async with self._lock:
+            for row in self._unconfirmed_rows():
+                try:
+                    await self._resolve_entry(row)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("resolve entry %s: %s", row["id"], e)
             for row in self._open_rows():
                 try:
                     await self._reconcile_one(row)
@@ -943,9 +1118,17 @@ class Trader:
         sig = self.store.signal(row["signal_id"]) or {}
         if amt == 0:
             await self._cancel_own(symbol, orders)
+            if orders.pop("setup", None):
+                if not orders.get("sl"):
+                    await self._drop_orphan_stop(symbol, "SELL" if row["direction"] == "LONG" else "BUY",
+                                                 round_tick(row["stop"], info["tick"]), ps)
+                self._update(row["id"], orders=orders)
             await self._finish(row, sig, info)
             return
         await self._sync_entry(row, amt, info, ps)
+        if orders.get("setup") and sig.get("status") != "CLOSED":
+            await self._finish_setup(row, sig, info, amt, ps)
+            return
         live = await self._live_ids(symbol)
 
         def alive(o: dict | None) -> bool:
@@ -984,7 +1167,7 @@ class Trader:
                 self._say(f"🎯 實單 TP1 成交｜{row['market']}：剩餘 {fmt_num(abs(amt))}，止損移到保本 {round_tick(row['entry'], info['tick'])}\n"
                           + await self._part_pnl(row, abs(amt)))
                 return
-        if not be_wait and live is not None and orders.get("sl") and not alive(orders["sl"]):
+        if not be_wait and live is not None and not alive(orders.get("sl")) and not orders.get("setup"):
             if await self._position_amt(symbol, ps) != amt:
                 return   # 止損正在成交（部位剛變動），不是被撤掉；下一輪再對帳
             # 止損單不見了（使用者在 App 撤掉）但部位還在 → 為了安全重新掛回（保本後掛保本價，否則原止損價）
@@ -1098,6 +1281,11 @@ class Trader:
         """手動全部平倉（網頁按鈕或指令）。"""
         n = 0
         async with self._lock:
+            for row in self._unconfirmed_rows():   # 還沒確認的進場單也要查，成交了就一起平
+                try:
+                    await self._resolve_entry(row)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("resolve entry %s: %s", row["id"], e)
             for row in self._open_rows():
                 await self._close_row(row, "手動全部平倉")
                 n += 1
