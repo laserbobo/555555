@@ -11,8 +11,8 @@
   6. 風控：總開關（.env 允許＋網頁／指令開關都要開）、同時持倉上限、今天（台北時間）已實現虧損上限、同幣已有部位不再開。
 沒通過 → 不下單，但模擬單照開；跳過原因記在 live_trades，網頁顯示。
 
-下單流程（全倉，TRADE_MARGIN_MODE；單向持倉模式）：
-  設全倉（使用者 2026-12-29；已開的逐倉單維持原樣）＋槓桿 → 市價進場（名目 = 保證金 × 槓桿，預設 2000 U × 5 = 10000 U）
+下單流程（逐倉，TRADE_MARGIN_MODE；單向持倉模式）：
+  設逐倉（v0.4.155 期間用全倉開的單維持原樣）＋槓桿 → 市價進場（名目 = 保證金 × 槓桿，預設 2000 U × 5 = 10000 U）
   → 止損 STOP_MARKET（整個部位）→ TP1 TAKE_PROFIT_MARKET（只出 TP1 比例）→ 有 TP3 的方案再掛 TP3（整個部位）。
   止損／止盈價格與模擬單完全相同（只對齊到 tickSize）；進場價是實際成交價，所以 R 會和模擬單略有差距。
 對帳（reconcile，有持倉時每 2 秒看部位數量，一變動就立刻做；另外每 10 秒、每輪掃描後也各做一次）：
@@ -400,7 +400,7 @@ class Trader:
 
     @property
     def margin_mode_text(self) -> str:
-        return "逐倉" if self.s.trade_margin_mode == "isolated" else "全倉"
+        return "全倉" if self.s.trade_margin_mode == "cross" else "逐倉"
 
     def summary(self) -> dict:
         b = self.blocked_reason()
@@ -770,7 +770,7 @@ class Trader:
                 return rid
             try:
                 await self.http("POST", "/fapi/v1/marginType", {
-                    "symbol": symbol, "marginType": "ISOLATED" if self.s.trade_margin_mode == "isolated" else "CROSSED"})
+                    "symbol": symbol, "marginType": "CROSSED" if self.s.trade_margin_mode == "cross" else "ISOLATED"})
             except BinanceError as e:
                 if e.code != -4046:   # -4046 = 已經是這個模式
                     raise

@@ -270,7 +270,7 @@ def test_insufficient_margin_no_position_no_retry(free):
 
 @pytest.mark.parametrize("mode,api,text", [("cross", "CROSSED", "全倉"), ("isolated", "ISOLATED", "逐倉")])
 def test_margin_mode(mode, api, text):
-    assert S().trade_margin_mode == "cross"
+    assert S().trade_margin_mode == "isolated"
     ex = FakeEx()
     t, _, msgs = mk(ex, S(trade_margin_mode=mode))
     run(t.execute(sig(), M()))
