@@ -268,6 +268,38 @@ def test_insufficient_margin_no_position_no_retry(free):
     assert "-2019" not in msgs[0]
 
 
+@pytest.mark.parametrize("mode,api,text", [("cross", "CROSSED", "全倉"), ("isolated", "ISOLATED", "逐倉")])
+def test_margin_mode(mode, api, text):
+    assert S().trade_margin_mode == "cross"
+    ex = FakeEx()
+    t, _, msgs = mk(ex, S(trade_margin_mode=mode))
+    run(t.execute(sig(), M()))
+    paths = [c[1] for c in ex.calls]
+    assert [p for _, path, p in ex.calls if path == "/fapi/v1/marginType"] == [{"symbol": "BTCUSDT", "marginType": api}]
+    assert paths.index("/fapi/v1/marginType") < paths.index("/fapi/v1/order")
+    assert t.rows()[0]["status"] == "OPEN" and f"倍（{text}）" in msgs[-1] and t.summary()["margin_mode"] == text
+
+
+def test_margin_mode_not_touched_when_position_exists():
+    ex = FakeEx()
+    ex.ext = 1.0              # 該幣已有部位（例如還開著的逐倉單）→ 不去切換模式
+    t, _, _ = mk(ex)
+    run(t.execute(sig(), M()))
+    assert t.rows()[0]["status"] == "SKIPPED" and not any(c[1] == "/fapi/v1/marginType" for c in ex.calls)
+
+
+def test_margin_mode_failure_does_not_open():
+    class Refuse(FakeEx):
+        async def __call__(self, method, path, params=None, signed=True):
+            if path == "/fapi/v1/marginType":
+                raise BinanceError("refused", code=-4048, status=400)
+            return await super().__call__(method, path, params, signed)
+    ex = Refuse()
+    t, _, _ = mk(ex)
+    run(t.execute(sig(), M()))
+    assert t.rows()[0]["status"] == "ERROR" and ex.pos == 0
+
+
 def test_stop_failure_closes_position():
     ex = FakeEx(sl_fail=True)
     t, _, msgs = mk(ex)

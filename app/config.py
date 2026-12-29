@@ -88,6 +88,7 @@ class Settings:
     trade_admin_token: str = field(default="", repr=False)
     trade_margin_u: float = 2000.0      # 每筆保證金
     trade_leverage: float = 5.0         # 槓桿（名目 = 保證金 × 槓桿 = 10000 U）
+    trade_margin_mode: str = "cross"   # cross 全倉（使用者 2026-12-29 由逐倉改）／isolated 逐倉；只影響新開的單
     trade_max_positions: int = 10
     trade_daily_loss_u: float = 1800.0  # 台北時間當天已實現虧損達到就停開新單
     trade_funding_max: float = 0.0001   # 資金費率（8h）反向超過 0.01% 就不下單（使用者 2026-12-20 由 0.05% 改）
@@ -179,6 +180,7 @@ def load_settings() -> Settings:
         trade_admin_token=os.environ.get("TRADE_ADMIN_TOKEN", "").strip(),
         trade_margin_u=_env_float("TRADE_MARGIN_U", 2000.0),
         trade_leverage=_env_float("TRADE_LEVERAGE", 5.0),
+        trade_margin_mode="isolated" if os.environ.get("TRADE_MARGIN_MODE", "").strip().lower() == "isolated" else "cross",
         trade_max_positions=_env_int("TRADE_MAX_POSITIONS", 10),
         trade_daily_loss_u=_env_float("TRADE_DAILY_LOSS_U", 1800.0),
         trade_funding_max=_env_float("TRADE_FUNDING_MAX", 0.0001),

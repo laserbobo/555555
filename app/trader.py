@@ -11,8 +11,8 @@
   6. 風控：總開關（.env 允許＋網頁／指令開關都要開）、同時持倉上限、今天（台北時間）已實現虧損上限、同幣已有部位不再開。
 沒通過 → 不下單，但模擬單照開；跳過原因記在 live_trades，網頁顯示。
 
-下單流程（逐倉、單向持倉模式）：
-  設逐倉＋槓桿 → 市價進場（名目 = 保證金 × 槓桿，預設 2000 U × 5 = 10000 U）
+下單流程（全倉，TRADE_MARGIN_MODE；單向持倉模式）：
+  設全倉（使用者 2026-12-29；已開的逐倉單維持原樣）＋槓桿 → 市價進場（名目 = 保證金 × 槓桿，預設 2000 U × 5 = 10000 U）
   → 止損 STOP_MARKET（整個部位）→ TP1 TAKE_PROFIT_MARKET（只出 TP1 比例）→ 有 TP3 的方案再掛 TP3（整個部位）。
   止損／止盈價格與模擬單完全相同（只對齊到 tickSize）；進場價是實際成交價，所以 R 會和模擬單略有差距。
 對帳（reconcile，有持倉時每 2 秒看部位數量，一變動就立刻做；另外每 10 秒、每輪掃描後也各做一次）：
@@ -398,11 +398,16 @@ class Trader:
         orders["booked"] = {"left": amt, "days": days}
         self._update(row["id"], orders=orders)
 
+    @property
+    def margin_mode_text(self) -> str:
+        return "逐倉" if self.s.trade_margin_mode == "isolated" else "全倉"
+
     def summary(self) -> dict:
         b = self.blocked_reason()
         return {"env": self.env, "enabled": self.s.trade_enabled, "switch": self.store.get_meta("trade_switch") == "on",
                 "active": b is None, "blocked": b, "keys": self.s.has_trade_keys,
                 "margin_u": self.s.trade_margin_u, "leverage": self.s.trade_leverage,
+                "margin_mode": self.margin_mode_text,
                 "notional_u": self.s.trade_margin_u * self.s.trade_leverage,
                 "max_positions": self.s.trade_max_positions, "daily_loss_u": self.s.trade_daily_loss_u,
                 "funding_max": self.s.trade_funding_max,
@@ -764,9 +769,10 @@ class Trader:
                 self._say(f"⏭ 實單跳過｜{sig['market']} {'做多' if d == 'LONG' else '做空'}：{ext}")
                 return rid
             try:
-                await self.http("POST", "/fapi/v1/marginType", {"symbol": symbol, "marginType": "ISOLATED"})
+                await self.http("POST", "/fapi/v1/marginType", {
+                    "symbol": symbol, "marginType": "ISOLATED" if self.s.trade_margin_mode == "isolated" else "CROSSED"})
             except BinanceError as e:
-                if e.code != -4046:   # -4046 = 已經是逐倉
+                if e.code != -4046:   # -4046 = 已經是這個模式
                     raise
             try:
                 await self.http("POST", "/fapi/v1/leverage", {"symbol": symbol, "leverage": int(self.s.trade_leverage)})
@@ -849,7 +855,7 @@ class Trader:
                       f"{'做多' if d == 'LONG' else '做空'} {fmt_num(filled)} @ {avg:g}\n"
                       f"止損 {round_tick(sig['stop'], tick)}｜TP1 {round_tick(sig['tp1'], tick)}（出 {frac:.0%}）"
                       + (f"｜TP3 {round_tick(sig['tp3'], tick)}" if "tp3" in orders else "")
-                      + f"\n保證金 {margin:,.0f} U × {self.s.trade_leverage:g} 倍（逐倉）"
+                      + f"\n保證金 {margin:,.0f} U × {self.s.trade_leverage:g} 倍（{self.margin_mode_text}）"
                       + (f"｜止損 {sl_far:.1f}% 超過 {self.s.trade_max_stop_pct:g}%，倉位減半" if half else ""))
             return rid
         except SkipTrade as e:
@@ -1267,7 +1273,7 @@ def _cli() -> None:
                       + ("；標示不利都不下" if s.trade_skip_adverse else "")
                       + "｜資金流中性或有利"
                       + ("｜主幣週末不開單（週六 08:00～週一 05:00）" if s.trade_core_weekend_pause else ""))
-                print(f"風控：主幣每筆 {s.trade_margin_u:,.0f} U × {s.trade_leverage:g} 倍"
+                print(f"風控：{t.margin_mode_text}｜主幣每筆 {s.trade_margin_u:,.0f} U × {s.trade_leverage:g} 倍"
                       + (f"｜小幣每筆 {s.trade_radar_margin_u:,.0f} U × {s.trade_leverage:g} 倍" if s.trade_radar else "")
                       + f"｜最多 {s.trade_max_positions} 筆"
                       f"｜當日虧損上限 {s.trade_daily_loss_u:,.0f} U")
