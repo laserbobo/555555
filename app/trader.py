@@ -280,6 +280,14 @@ class Trader:
             out.append(d)
         return out
 
+    def page_rows(self, limit: int = 30) -> list[dict]:
+        """面板的紀錄（目前環境）。使用者 2026-12-31「網頁只留主幣」：雷達小幣的舊紀錄不列；
+        但真錢部位一定列出：持倉中的、以及進場回覆不明還在確認的，不論幾筆以前。"""
+        from app.markets import SHOW_ALTS, alt_record
+        live = {r["id"] for r in self._open_rows() + self._unconfirmed_rows()}
+        rows = [r for r in self.rows(-1, env=self.env) if SHOW_ALTS or r["id"] in live or not alt_record(r["market"])]
+        return [r for i, r in enumerate(rows) if i < limit or r["id"] in live]
+
     def _open_rows(self) -> list[dict]:
         return [dict(r) | {"orders": json.loads(r["orders"] or "{}")}
                 for r in self.store._all("SELECT * FROM live_trades WHERE status='OPEN' ORDER BY id")]
@@ -351,9 +359,11 @@ class Trader:
         算已結束的單，加上進行中但已到 TP1 的那一段（tp1＝筆數；其餘部位等出場才計入，出場後改用整筆結果，不重複算）：
         - all：做到＋跳過＋下單失敗的每一筆，都用同一訊號的模擬單結果；有成交的用實際倉位，其餘用當時若下單的倉位。
         - done：真的成交的單，用幣安實際損益（扣手續費，不含資金費）。查不到成交紀錄的不加總，另計筆數。
-        只供顯示，每日虧損上限不看這裡。"""
-        al = {"u": 0.0, "n": 0, "open": 0, "tp1": 0}
-        done = {"u": 0.0, "n": 0, "open": 0, "tp1": 0, "unknown": 0}
+        只供顯示，每日虧損上限不看這裡。
+        alt_n／alt_u：上面已結束的數字裡，屬於雷達小幣（紀錄不列在頁面上，但總計照算）的筆數與金額。"""
+        from app.markets import alt_record
+        al = {"u": 0.0, "n": 0, "open": 0, "tp1": 0, "alt_n": 0, "alt_u": 0.0}
+        done = {"u": 0.0, "n": 0, "open": 0, "tp1": 0, "unknown": 0, "alt_n": 0, "alt_u": 0.0}
         for r in self.store._all(
                 "SELECT t.status, t.market, t.qty, t.entry AS fill, t.opened_at, t.pnl_u, t.fee_u, t.orders,"
                 " s.status AS sig_status, s.entry, s.stop, s.net_r, s.exit_reason,"
@@ -369,6 +379,9 @@ class Trader:
             elif r["status"] == "CLOSED" and (r["pnl_u"] or r["fee_u"]):
                 done["u"] += r["pnl_u"] or 0.0
                 done["n"] += 1
+                if alt_record(r["market"]):
+                    done["alt_n"] += 1
+                    done["alt_u"] += r["pnl_u"] or 0.0
             elif r["status"] == "CLOSED" or (r["status"] == "ERROR" and r["opened_at"]):
                 done["unknown"] += 1     # 出場時查不到成交紀錄，或止損掛不上而立刻平倉（沒存損益）
             if not r["entry"]:
@@ -382,8 +395,12 @@ class Trader:
                     al["u"] += part * size
                     al["tp1"] += 1
             elif r["net_r"] is not None and r["exit_reason"] != "INVALID":
-                al["u"] += r["net_r"] * abs(r["entry"] - r["stop"]) / r["entry"] * size
+                pnl = r["net_r"] * abs(r["entry"] - r["stop"]) / r["entry"] * size
+                al["u"] += pnl
                 al["n"] += 1
+                if alt_record(r["market"]):
+                    al["alt_n"] += 1
+                    al["alt_u"] += pnl
         return {"all": al, "done": done}
 
     async def _book_partial(self, row: dict) -> None:
@@ -431,7 +448,7 @@ class Trader:
                 "skip_adverse": self.s.trade_skip_adverse,
                 "max_stop_pct": self.s.trade_max_stop_pct, "far_stop_size": self.s.trade_far_stop_size,
                 "hard_stop_pct": self.s.trade_hard_stop_pct,
-                "radar": self.s.trade_radar,
+                "radar": self.s.trade_radar and bool(self.s.trade_radar_strategies),
                 "core_strategies": list(self.s.trade_core_strategies),
                 "radar_strategies": list(self.s.trade_radar_strategies),
                 "radar_strategy_names": [STRATEGY_NAMES.get(x, x) for x in self.s.trade_radar_strategies],
@@ -722,7 +739,7 @@ class Trader:
                 return None
         elif kind == "radar":
             # 使用者 2026-12-21：雷達小幣也下，但只下指定策略（TRADE_RADAR_STRATEGIES）：Vegas＋量能出場；
-            # 2026-12-28 加入 F 單邊趨勢延續，下單條件與倉位沿用小幣規則；2026-12-31 停掉 Vegas＋量能，只剩 F
+            # 2026-12-28 加入 F 單邊趨勢延續，下單條件與倉位沿用小幣規則；2026-12-31 小幣策略全部停用（名單為空）
             if not self.s.trade_radar or sig.get("strategy") not in self.s.trade_radar_strategies:
                 return None   # 不下、也不記一列
         else:
@@ -1444,25 +1461,26 @@ def _cli() -> None:
                 f = await t._funding("BTCUSDT")
                 print(f"BTC 資金費率（8h）：{f['rate_8h'] * 100:+.4f}%")
                 from app.markets import CORE, SIGNAL_OFF
+                alts = s.trade_radar and bool(s.trade_radar_strategies)
                 coins = " ".join(m.key for m in CORE if m.kind == "core" and m.key not in SIGNAL_OFF)
                 core_st = "、".join(STRATEGY_NAMES.get(x, x) for x in s.trade_core_strategies)
                 print(f"下單幣種：主幣 {coins}（只下 {core_st}）" + (f"＋雷達小幣（只下 {'、'.join(STRATEGY_NAMES.get(x, x) for x in s.trade_radar_strategies)}；"
                                                   "下單前檢查幣安合約有上市、最小下單量與價格精度，不合就跳過並記錄）"
-                                                  if s.trade_radar else "（雷達小幣不下）"))
+                                                  if alts else "（雷達小幣不下）"))
                 print(f"下單條件：主幣只下 {core_st}"
-                      + (f"｜小幣只下 {'、'.join(STRATEGY_NAMES.get(x, x) for x in s.trade_radar_strategies)}" if s.trade_radar else "")
+                      + (f"｜小幣只下 {'、'.join(STRATEGY_NAMES.get(x, x) for x in s.trade_radar_strategies)}" if alts else "")
                       + f"｜止損 ≤ {s.trade_hard_stop_pct:g}%（超過 {s.trade_max_stop_pct:g}% 倉位減半）｜資金費率反向不超過 {s.trade_funding_max * 100:.2f}%"
-                      + (f"（小幣 {s.trade_radar_funding_max * 100:.2f}%）" if s.trade_radar else "")
+                      + (f"（小幣 {s.trade_radar_funding_max * 100:.2f}%）" if alts else "")
                       + "（8h）"
                       + (f"｜每小時結算的幣：主幣不做、小幣費率不分方向不超過 ±{s.trade_radar_1h_funding_max * 100:.3f}%（每小時單次）"
-                         if s.trade_radar else "｜不做每小時結算的幣")
+                         if alts else "｜不做每小時結算的幣")
                       + f"｜共振：主幣 ≥ {s.trade_min_mtf}/4"
-                      + ((f"、小幣 ≥ {s.trade_radar_min_mtf}/4" if s.trade_radar_min_mtf > 0 else "、小幣不看幾個同向") if s.trade_radar else "")
+                      + ((f"、小幣 ≥ {s.trade_radar_min_mtf}/4" if s.trade_radar_min_mtf > 0 else "、小幣不看幾個同向") if alts else "")
                       + ("；標示不利都不下" if s.trade_skip_adverse else "")
                       + "｜資金流中性或有利"
                       + ("｜主幣週末不開單（週六 08:00～週一 05:00）" if s.trade_core_weekend_pause else ""))
                 print(f"風控：{t.margin_mode_text}｜主幣每筆 {s.trade_margin_u:,.0f} U × {s.trade_leverage:g} 倍"
-                      + (f"｜小幣每筆 {s.trade_radar_margin_u:,.0f} U × {s.trade_leverage:g} 倍" if s.trade_radar else "")
+                      + (f"｜小幣每筆 {s.trade_radar_margin_u:,.0f} U × {s.trade_leverage:g} 倍" if alts else "")
                       + f"｜最多 {s.trade_max_positions} 筆"
                       f"｜當日虧損上限 {s.trade_daily_loss_u:,.0f} U")
                 print("開關狀態：" + (t.blocked_reason() or "可以下單"))

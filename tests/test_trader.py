@@ -102,8 +102,9 @@ class FakeEx:
         raise AssertionError(f"unexpected {method} {path}")
 
 
-def S(**kw):
-    base = Settings(data_dir="/tmp", trade_enabled=True, binance_api_key="k", binance_api_secret="s")
+def S(**kw):   # 小幣策略 v0.4.162 起全停；這裡放回 model_f，讓小幣下單規則仍有測試（恢復時可用）
+    base = Settings(data_dir="/tmp", trade_enabled=True, binance_api_key="k", binance_api_secret="s",
+                    trade_radar_strategies=("model_f",))
     return replace(base, **kw)
 
 
@@ -493,11 +494,32 @@ def test_radar_model_f_uses_radar_limits():
 
 def test_radar_strategies_env(monkeypatch):
     monkeypatch.delenv("TRADE_RADAR_STRATEGIES", raising=False)
-    assert load_settings().trade_radar_strategies == ("model_f",)
-    monkeypatch.setenv("TRADE_RADAR_STRATEGIES", "vegas_vol,model_f")   # 主機 .env 還寫著舊值：已停用的略過
-    assert load_settings().trade_radar_strategies == ("model_f",)
-    monkeypatch.setenv("TRADE_RADAR_STRATEGIES", "supertrend")
-    assert load_settings().trade_radar_strategies == ("supertrend",)
+    assert load_settings().trade_radar_strategies == ()
+    monkeypatch.setenv("TRADE_RADAR_STRATEGIES", "vegas_vol,model_f,supertrend,macd_div")   # 主機 .env 還寫著舊值：全部略過
+    assert load_settings().trade_radar_strategies == ()
+    t, _, _ = mk(FakeEx(), settings=S(trade_radar_strategies=()))
+    assert run(t.execute(sig(market="PEPE", strategy="model_f"), Radar())) is None and t.rows() == []
+    assert t.summary()["radar"] is False
+
+
+def test_page_hides_alt_rows_but_never_open_positions():
+    """JIM 2026-12-31「網頁只留主幣」：小幣舊單不列，持倉中的實單一定列（即使排在很後面）；總計照算並標明小幣部分。"""
+    t, store, _ = mk(FakeEx())
+    def add(i, market, status, orders="{}", pnl=None):
+        store.conn.execute("INSERT INTO live_trades(signal_id,market,symbol,direction,env,status,reason,created_at,orders,pnl_u,fee_u)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?)", (i, market, market + "USDT", "LONG", t.env, status, "", i, orders, pnl, 1.0))
+    add(1, "PEPE", "OPEN")
+    add(2, "WIF", "CLOSED", pnl=-30.0)
+    add(3, "WIF", "SKIPPED")
+    add(4, "BONK", "ERROR", '{"setup": {"a": 1}, "cid": "x"}')
+    add(5, "BONK", "ERROR")
+    add(6, "ETH", "CLOSED", pnl=50.0)
+    for i in range(7, 47):
+        add(i, "ETH", "SKIPPED")
+    rows = t.page_rows(30)
+    assert len(rows) == 32 and [r["signal_id"] for r in rows if r["market"] != "ETH"] == [4, 1]
+    d = t.totals()["done"]
+    assert (d["n"], d["u"], d["alt_n"], d["alt_u"]) == (2, 20.0, 1, -30.0)
 
 
 def test_radar_vegas_vol_not_traded():
@@ -1036,8 +1058,8 @@ def test_totals_all_vs_done():
     add(7, "CLOSED", net_r=9.0, env="other", pnl_u=999.0, fee_u=1.0)    # 別的環境不算
     add(-8, "CLOSED", pnl_u=999.0, fee_u=1.0)                           # 演練單不算
     x = t.totals()
-    assert x["all"] == {"u": pytest.approx(100.0), "n": 4, "open": 1, "tp1": 0}
-    assert x["done"] == {"u": 480.0, "n": 1, "open": 1, "tp1": 0, "unknown": 2}
+    assert {k: v for k, v in x["all"].items() if not k.startswith("alt")} == {"u": pytest.approx(100.0), "n": 4, "open": 1, "tp1": 0}
+    assert {k: v for k, v in x["done"].items() if not k.startswith("alt")} == {"u": 480.0, "n": 1, "open": 1, "tp1": 0, "unknown": 2}
 
     # 已到 TP1、還沒結束（v0.4.151）：先算 TP1 那一段；出場後換成整筆結果，不重複
     from app.metrics import tp1_realized
@@ -1047,15 +1069,15 @@ def test_totals_all_vs_done():
     part = tp1_realized(store.signal(9), t.s.costs)
     assert 0.04 < part < 0.05                                           # 一半部位 × 10%，扣成本
     x = t.totals()
-    assert x["all"] == {"u": pytest.approx(100.0 + part * 15000), "n": 4, "open": 1, "tp1": 2}
-    assert x["done"] == {"u": pytest.approx(720.0), "n": 1, "open": 1, "tp1": 1, "unknown": 2}
+    assert {k: v for k, v in x["all"].items() if not k.startswith("alt")} == {"u": pytest.approx(100.0 + part * 15000), "n": 4, "open": 1, "tp1": 2}
+    assert {k: v for k, v in x["done"].items() if not k.startswith("alt")} == {"u": pytest.approx(720.0), "n": 1, "open": 1, "tp1": 1, "unknown": 2}
     row = next(r for r in t.rows() if r["signal_id"] == 9)
     assert t.skipped_result(row) == {"sim_status": "OPEN", "sim_tp1_u": pytest.approx(part * 10000), "sim_size_u": 10000}
     store.conn.execute("UPDATE signals SET status='CLOSED', net_r=1.0, exit_reason='BE' WHERE id IN (9,10)")
     store.conn.execute("UPDATE live_trades SET status='CLOSED', pnl_u=230, fee_u=5 WHERE signal_id=10")
     x = t.totals()
-    assert x["all"] == {"u": pytest.approx(100.0 + 500 + 250), "n": 6, "open": 1, "tp1": 0}
-    assert x["done"] == {"u": pytest.approx(710.0), "n": 2, "open": 1, "tp1": 0, "unknown": 2}
+    assert {k: v for k, v in x["all"].items() if not k.startswith("alt")} == {"u": pytest.approx(100.0 + 500 + 250), "n": 6, "open": 1, "tp1": 0}
+    assert {k: v for k, v in x["done"].items() if not k.startswith("alt")} == {"u": pytest.approx(710.0), "n": 2, "open": 1, "tp1": 0, "unknown": 2}
 
 
 # ---------------------------------------------------------- v0.4.157：進場途中斷線的補救（使用者 2026-12-29）

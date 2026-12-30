@@ -58,7 +58,7 @@ function resultTag(s) {
 }
 
 function renderTabs() {
-  const tabs = [{ key: "", name: "全部" }].concat(state.overview.markets.filter((m) => m.kind !== "chart" && (m.kind !== "radar" || m.key === state.market)).map((m) => ({ key: m.key, name: m.name })), [{ key: "RADAR", name: "小幣雷達" }]);
+  const tabs = [{ key: "", name: "全部" }].concat(state.overview.markets.filter((m) => m.kind !== "chart" && (m.kind !== "radar" || m.key === state.market)).map((m) => ({ key: m.key, name: m.name })), state.overview.show_alts ? [{ key: "RADAR", name: "小幣雷達" }] : []);
   $("#market-tabs").innerHTML = tabs.map((t) =>
     `<button data-m="${t.key}" class="${t.key === state.market ? "on" : ""}">${esc(t.name)}</button>`).join("");
   $("#market-tabs").querySelectorAll("button").forEach((b) => b.onclick = () => { state.market = b.dataset.m; refresh(); });
@@ -117,7 +117,7 @@ function renderSummary(data) {
   const ov = state.overview;
   const pr = ov.paper_rule || {};
   $("#perf-title").textContent = "即時模擬單績效（上線後自動開的模擬單，非真實下單）";
-  $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：${(ov.paper_strategies || []).length ? "策略為使用者採用的 " + ov.paper_strategies.map((k) => ov.strategies[k] || k).join("、") + "（主幣與雷達小幣都不做 Vegas＋量能出場、雷達小幣不做 MACD 柱背離；主幣 Vegas 與小幣 MACD 已結束的舊單不顯示也不計入，小幣 Vegas 舊單保留）、" : ""}${pr.any_grade ? "不限四道門等級" : "等級 " + (pr.grades || []).join("、")}、止損 ≤ 10%${pr.radar ? "（雷達小幣的模擬單另計，見下方）" : "、不是雷達自動加入的幣"}。不符合的標「不開模擬單」（目前 ${data.watch_count || 0} 筆），不算進損益。下面卡片的勝率、損益、曲線只算主幣「已結束」的單；進行中與雷達小幣的單不算在內。回測結果在下方「回測與驗證」。`;
+  $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：${(ov.paper_strategies || []).length ? "策略為使用者採用的 " + ov.paper_strategies.map((k) => ov.strategies[k] || k).join("、") + "（主幣不做 Vegas＋量能出場，已結束的舊單不顯示也不計入）、" : ""}${pr.any_grade ? "不限四道門等級" : "等級 " + (pr.grades || []).join("、")}、止損 ≤ 10%${pr.radar ? "（雷達小幣的模擬單另計，見下方）" : "、只算主幣"}。不符合的標「不開模擬單」（目前 ${data.watch_count || 0} 筆），不算進損益。下面卡片的勝率、損益、曲線只算主幣「已結束」的單；進行中的單不算在內。回測結果在下方「回測與驗證」。`;
   renderTrial(data.trial || {}, data.radar_paper);
   const show = data.available && (s.closed > 0 || s.open > 0);
   $("#perf-body").hidden = !show;
@@ -745,7 +745,7 @@ function renderStudies(st) {  // R011：I-033 放量不漲、I-034 爆倉密集�
 
 function renderCooldownCompare(rows) {  // 2026-12-11 朋友 WEI 建議：止損過的單一段時間內不要重複進場（只回測）
   const t = $("#coolcmp");
-  $("#cool-hint").textContent = "只做回測對照，不影響上線規則。口徑與主回測相同：全部市場合計（雷達小幣不在回測內）、每筆倉位 " + posU() + " U、已扣成本、止損 > 10% 的不做、同標的同策略一次一筆。「止損」＝整筆打到原始止損；TP1 後移保本被掃不算。「同策略同標的」＝同一個策略在這個幣止損後 N 小時內，這個策略在這個幣的新訊號不做；「同標的任何策略」＝這個幣任何策略止損後 N 小時內，四個策略在這個幣都不做。被擋掉＝因冷卻期沒做的訊號數。最大回撤＝依出場時間累計損益從高點回落最多的金額。";
+  $("#cool-hint").textContent = "只做回測對照，不影響上線規則。口徑與主回測相同：全部市場合計、每筆倉位 " + posU() + " U、已扣成本、止損 > 10% 的不做、同標的同策略一次一筆。「止損」＝整筆打到原始止損；TP1 後移保本被掃不算。「同策略同標的」＝同一個策略在這個幣止損後 N 小時內，這個策略在這個幣的新訊號不做；「同標的任何策略」＝這個幣任何策略止損後 N 小時內，四個策略在這個幣都不做。被擋掉＝因冷卻期沒做的訊號數。最大回撤＝依出場時間累計損益從高點回落最多的金額。";
   if (!rows || !rows.length) { t.innerHTML = '<tbody><tr><td class="mut">這次回測沒有冷卻期對照（v0.4.57 起才有），請再按一次「執行回測」。</td></tr></tbody>'; return; }
   t.innerHTML = "<thead><tr><th>方案</th><th>筆數</th><th>勝率</th><th>平均每筆</th><th>合計</th><th>最大回撤</th><th>被擋掉</th><th>止損筆數</th></tr></thead><tbody>" +
     rows.map((r) => `<tr><td colspan="8" class="sm"><b>${esc(r.strategy_name)}</b> <span class="mut">${r.tf.toUpperCase()}</span></td></tr>` +
@@ -823,7 +823,7 @@ function renderScorecard(d) {
   const sec = $("#scorecard").closest("section");
   sec.hidden = !SHOW_R013_SCORE;
   if (!SHOW_R013_SCORE) return;
-  $("#score-hint").textContent = "上線後的模擬單（不含雷達小幣與試驗組）；命中＝扣成本後賺錢的比例。";
+  $("#score-hint").textContent = "上線後的模擬單（不含試驗組）；命中＝扣成本後賺錢的比例。";
   const g = (x) => x && x.n ? `${pct(x.hit_rate)} <span class="sm mut">${x.n} 筆・平均 <span class="${cls(x.avg)}">${uR(x.avg)}</span></span>` : '<span class="mut">0 筆</span>';
   $("#scorecard").innerHTML = "<thead><tr><th>策略</th><th>近 30 天命中</th><th>上線後全期命中</th></tr></thead><tbody>" +
     d.rows.map((x) => `<tr${x.strategy === "all" ? ' style="font-weight:600"' : ""}><td>${esc(x.strategy_name)}</td><td>${g(x.d30)}</td><td>${g(x.all)}</td></tr>`).join("") + "</tbody>";
@@ -999,7 +999,7 @@ async function pollFeed() {
 function renderFeed() {
   const seen = +(localStorage.getItem(FEED_SEEN) || 0);
   const shown = feedItems.filter(feedVisible), hidden = feedItems.length - shown.length;
-  $("#feed-list").innerHTML = (hidden ? `<p class="sm" style="padding:6px 12px">已依通知設定隱藏 ${hidden} 則（資金異動請看小幣雷達）</p>` : "") + (shown.length ? shown.map((x) => {
+  $("#feed-list").innerHTML = (hidden ? `<p class="sm" style="padding:6px 12px">已依通知設定隱藏 ${hidden} 則</p>` : "") + (shown.length ? shown.map((x) => {
     const dir = x.direction === "LONG" ? "pos" : "neg";
     const tags = x.type === "signal"
       ? `${evidenceTag(x.verdict, x.strategy)}<span class="tag">${esc((x.tf || "").toUpperCase())}</span>${x.late ? '<span class="tag late">遲到</span>' : ""}${gradeTag(x.grade, x)}${confTag(x)}${paperTag(x)}`
@@ -1095,7 +1095,7 @@ function renderStatic() {
     <h3>資金異動</h3>
     <ul>
       <li>資料來自幣安合約公開數據：持倉量（OI）、資金費率、散戶與大戶多空比、主動買賣比。</li>
-      <li>加密貨幣 OI 3 小時變動 ≥ 5% 或 24 小時 ≥ 15%（小幣 10%／30%；黃金、原油只看圖表，不做異動事件）記為事件；依價格與 OI 方向分為新多單進場、新空單進場、空單回補、多單平倉。資金費率 3 天累計超過 ±0.15% 標示擁擠；「3 天」按時間取資料，各幣結算週期（1／4／8 小時）不同，單次費率換算成 8 小時口徑再比較與評分。多空比附 24 小時前的值，標「加多／減多／持平」（變化 ≥ 5%）。</li>
+      <li>加密貨幣 OI 3 小時變動 ≥ 5% 或 24 小時 ≥ 15%（黃金、原油只看圖表，不做異動事件）記為事件；依價格與 OI 方向分為新多單進場、新空單進場、空單回補、多單平倉。資金費率 3 天累計超過 ±0.15% 標示擁擠；「3 天」按時間取資料，各幣結算週期（1／4／8 小時）不同，單次費率換算成 8 小時口徑再比較與評分。多空比附 24 小時前的值，標「加多／減多／持平」（變化 ≥ 5%）。</li>
       <li>24 小時已大幅移動的事件標「已大幅移動」，避免追高殺低；每個事件都追蹤之後 4／24 小時價格，檢驗它到底有沒有用。</li>
     </ul>
     <h3>統計口徑</h3>
@@ -1165,14 +1165,16 @@ function renderTrade(d) {
   const env = s.env === "live" ? "<b class=\"neg\">正式盤</b>" : "測試網";
   const st = s.active ? "<b class=\"pos\">運作中</b>" : "<b class=\"neg\">停止</b>（" + esc(s.blocked || "") + "）";
   $("#trade-head").innerHTML = `${env}｜${st}<br>每筆保證金 ${intU(s.margin_u)} U × ${s.leverage} 倍（${esc(s.margin_mode || "逐倉")}，名目 ${intU(s.notional_u)} U）｜` +
-    `持倉 ${s.open}/${s.max_positions}｜今天已實現 <span class="${cls(s.today_pnl_u)}">${num(s.today_pnl_u)} U</span>（虧損上限 ${intU(s.daily_loss_u)} U，只算整筆結束的單）｜` +
+    `持倉 ${s.open}/${s.max_positions}｜今天已實現 <span class="${cls(s.today_pnl_u)}">${num(s.today_pnl_u)} U</span>（虧損上限 ${intU(s.daily_loss_u)} U，只算整筆結束的單${d.totals && d.totals.done.alt_n ? "；含小幣" : ""}）｜` +
     `${s.radar ? `雷達小幣只下 ${(s.radar_strategy_names || []).map(esc).join("、")}（每筆 ${intU(s.radar_margin_u)} U × ${s.leverage} 倍）｜` : "只下主幣｜"}止損 ≤ ${s.hard_stop_pct ?? 10}%（超過 ${s.max_stop_pct}% 倉位減半）｜資金費率反向上限${s.radar ? "：主幣" : ""} ${(s.funding_max * 100).toFixed(2)}%${s.radar ? `、小幣 ${((s.radar_funding_max ?? s.funding_max) * 100).toFixed(2)}%` : ""}（8h）${s.radar ? `｜每小時結算的幣：主幣不做、小幣費率不分方向上限 ±${((s.radar_1h_funding_max ?? 0.00015) * 100).toFixed(3)}%（每小時單次）` : "｜不做每小時結算的幣"}｜共振：主幣 ≥ ${s.min_mtf}/4${s.radar ? (s.radar_min_mtf > 0 ? `、小幣 ≥ ${s.radar_min_mtf}/4` : "、小幣不看幾個同向") : ""}${s.skip_adverse ? "；標示不利都不下" : ""}${s.core_weekend_pause ? "｜主幣週末不開單（週六 08:00～週一 05:00）" : ""}`;
   // 兩個總盈虧（JIM 2026-12-27）：全部訊號的模擬結果 vs 真的成交的單
   const tt = d.totals;
   const cnt = (o, w) => `已結束 ${o.n} 筆${o.tp1 ? `、已到 TP1 ${o.tp1} 筆（先算 TP1 部分）` : ""}${o.open ? `（${w} ${o.open} 筆未計）` : ""}`;
+  // 小幣舊單不列在下表（JIM 2026-12-31「網頁只留主幣」），但總計照算，寫明含多少
+  const altTxt = (o) => o.alt_n && !state.overview?.show_alts ? `<br>含已隱藏的小幣 ${o.alt_n} 筆，合計 ${signU(o.alt_u)}` : "";
   $("#trade-totals").innerHTML = !tt ? "" : [
-    card("全部模擬單總盈虧", tt.all.n + tt.all.tp1 ? signU(tt.all.u) : "—", `做到＋跳過，${cnt(tt.all, "進行中")}<br>模擬結果，按實單倉位換算`, cls(tt.all.u)),
-    card("有做到的單總盈虧", tt.done.n + tt.done.tp1 ? signU(tt.done.u) : "—", `真的成交，${cnt(tt.done, "持倉中")}<br>幣安實際損益，已扣手續費、不含資金費${tt.done.unknown ? `<br>另有 ${tt.done.unknown} 筆查不到損益，未計入` : ""}`, cls(tt.done.u)),
+    card("全部模擬單總盈虧", tt.all.n + tt.all.tp1 ? signU(tt.all.u) : "—", `做到＋跳過，${cnt(tt.all, "進行中")}<br>模擬結果，按實單倉位換算${altTxt(tt.all)}`, cls(tt.all.u)),
+    card("有做到的單總盈虧", tt.done.n + tt.done.tp1 ? signU(tt.done.u) : "—", `真的成交，${cnt(tt.done, "持倉中")}<br>幣安實際損益，已扣手續費、不含資金費${tt.done.unknown ? `<br>另有 ${tt.done.unknown} 筆查不到損益，未計入` : ""}${altTxt(tt.done)}`, cls(tt.done.u)),
   ].join("");
   $("#trade-ctl").hidden = !s.web_toggle;
   const tok = $("#trade-token"); if (!tok.value) tok.value = localStorage.getItem("tradeToken") || "";

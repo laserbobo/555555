@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.config import Settings
-from app.markets import MARKETS
+from app.markets import MARKETS, SHOW_ALTS
 from app.store import Store
 
 FLOW_MAX_AGE = 3 * 3600        # 持倉量快照（1h 一筆）超過 3 小時沒更新
@@ -70,7 +70,7 @@ def checks(store: Store, settings: Settings, now: int, tf_sec: int) -> dict[str,
         if liq and now - liq.get("at", 0) > LIQ_MAX_AGE:
             add(f"l:{m.key}", f"{name} 爆倉密集帶", "warn", f"{_age(now - liq.get('at', 0))}前算的")
 
-    if settings.radar_enabled and ("binance" in settings.sources or settings.demo_mode):
+    if SHOW_ALTS and settings.radar_enabled and ("binance" in settings.sources or settings.demo_mode):
         ra = int(store.get_meta("radar_at") or 0)
         rl = settings.radar_interval_sec * 3
         if not ra:

@@ -194,7 +194,31 @@ def test_radar_has_no_macd_signals_but_tracks_open_ones(tmp_path):
     assert [s["id"] for s in store.signals(market="RDR", strategy="macd_div")] == [old_id]
     done = store.signal(old_id)
     assert (done["status"], done["exit_reason"], done["net_r"]) == (old["status"], old["exit_reason"], old["net_r"])
-    assert {s["strategy"] for s in store.signals(market="RDR")} - {"macd_div"} == others   # 主幣、雷達都不做 Vegas
+    assert others and {s["strategy"] for s in store.signals(market="RDR", include_hidden=True)} == {"macd_div"}   # 2026-12-31 雷達策略全停
+
+
+def test_radar_open_f_and_supertrend_tracked_but_pending_confirm_dropped(tmp_path):
+    """JIM 2026-12-31「都停掉吧」：停用前開的 F、超級趨勢追蹤到出場；還在等 1H 確認的不再發出。"""
+    from dataclasses import replace
+    from app.markets import MARKET_BY_KEY
+    eng, store = make(tmp_path, {"demo": DemoSource(lambda: NOW)}, ("demo",))
+    core = MARKET_BY_KEY["ETH"]
+    asyncio.run(eng.scan_market(core))
+    closed = [s for s in store.signals(market="ETH", include_hidden=True) if s["status"] != "OPEN" and s["strategy"] in ("supertrend", "model_f")]
+    assert closed
+    old = closed[0]
+    row = {k: v for k, v in old.items() if k != "id"}
+    row.update(uid="RDR:old", market="RDR", mode="live", status="OPEN", exit_ts=None, exit_reason=None)
+    old_id = store.insert_signal(row)
+    row.update(uid="RDR:pend", strategy="supertrend", bar_close_ts=NOW - 2 * 3600,
+               params={**(old["params"] or {}), "wb_gate": 90, "wb_pending": True, "wb_pass": False, "paper_if_pass": True, "paper": False})
+    pend_id = store.insert_signal(row)
+    asyncio.run(eng.scan_market(replace(core, key="RDR", kind="radar")))
+    done = store.signal(old_id)
+    assert (done["status"], done["exit_reason"], done["net_r"]) == (old["status"], old["exit_reason"], old["net_r"])
+    p = store.signal(pend_id)["params"]
+    assert not p["wb_pending"] and not p["wb_pass"] and not p["paper"]
+    assert {s["id"] for s in store.signals(market="RDR", include_hidden=True)} == {old_id, pend_id}
 
 
 def test_core_and_radar_have_no_vegas_vol_and_open_ones_are_tracked(tmp_path):
@@ -213,11 +237,12 @@ def test_core_and_radar_have_no_vegas_vol_and_open_ones_are_tracked(tmp_path):
         assert [s["id"] for s in store.signals(market=m.key, strategy="vegas_vol", include_hidden=True)] == [old_id]
         done = store.signal(old_id)
         assert (done["status"], done["exit_reason"], done["net_r"]) == (old["status"], old["exit_reason"], old["net_r"])
-        assert store.signals(market=m.key, strategy="supertrend") or store.signals(market=m.key, strategy="model_f")
+    assert store.signals(market="ETH", strategy="supertrend") or store.signals(market="ETH", strategy="model_f")
 
 
 def test_disabled_strategy_records_hidden_from_page_and_stats(tmp_path):
     """JIM 2026-12-26：主幣 Vegas＋量能、雷達 MACD 的舊紀錄不顯示、不計入；進行中的保留；資料庫不刪。"""
+    from app.markets import set_radar_markets
     import time
     from fastapi.testclient import TestClient
     from app.api import create_app
@@ -238,13 +263,25 @@ def test_disabled_strategy_records_hidden_from_page_and_stats(tmp_path):
     hidden = {add("BTC", "vegas_vol"), add("BTC", "vegas_vol", mode="backtest"), add("ZEC", "vegas_vol"),
               add("PEPE", "macd_div", radar=True)}
     op = add("ETH", "vegas_vol", "OPEN")
-    shown = {op, add("BTC", "macd_div"), add("PEPE", "vegas_vol", radar=True), add("PEPE", "macd_div", "OPEN", radar=True)}
+    shown = {op, add("BTC", "macd_div")}
+    # JIM 2026-12-31「網頁只留主幣」：雷達小幣不論策略、進行中或已結束，都不顯示、不計入
+    alts = {add("PEPE", "vegas_vol", radar=True), add("PEPE", "macd_div", "OPEN", radar=True), add("WIF", "model_f", "OPEN", radar=True)}
+    store.insert_flow("radar:PEPE", {"kind": "oi", "direction": "LONG", "label": "x", "chased": False, "reasons": [], "price": 1.0}, {}, now, 0)
+    set_radar_markets(["PEPE"])
     with TestClient(app) as c:
         d = c.get("/api/summary").json()
         assert {x["id"] for x in d["recent"]} == shown
         assert d["summary"]["closed"] == 1 and d["by_strategy"]["vegas_vol"]["closed"] == 0
-        assert d["radar_paper"]["summary"]["closed"] == 1
+        assert d["radar_paper"] is None and d["summary"]["open"] == 1
+        ov = c.get("/api/overview").json()
+        assert not ov["show_alts"] and "PEPE" not in {m["key"] for m in ov["markets"]} and {"BTC", "ETH", "XAU", "CL"} <= {m["key"] for m in ov["markets"]}
+        assert "小幣雷達" not in c.get("/api/health").text
+        assert not [f for f in c.get("/api/flows").json()["flows"] if f["market"].startswith("radar:")]
+        assert not [x for x in c.get("/api/feed").json()["items"] if x["type"] == "flow"]
+        op_ = c.get("/api/open").json()
+        assert not alts & ({x["id"] for x in op_["positions"]} | {int(k) for k in op_["floats"]})
         assert {x["id"] for x in c.get("/api/feed").json()["items"] if x["type"] == "signal"} == shown
         assert op in {x["id"] for x in c.get("/api/open").json()["positions"]}
         assert [r["strategy"] for r in c.get("/api/scorecard").json()["rows"]] == ["macd_div", "all"]
-    assert hidden <= {x["id"] for x in store.signals(include_hidden=True)}
+    set_radar_markets([])
+    assert hidden | alts <= {x["id"] for x in store.signals(include_hidden=True)}

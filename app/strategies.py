@@ -445,7 +445,8 @@ PAPER_STRATEGIES = {"vegas_vol", "supertrend", "model_f", "macd_div"}
 # 使用者 2026-12-22：雷達小幣（kind=radar）不做這些策略——不產生新訊號，所以也沒有模擬單、通知、自動下單；
 # 已經開的單照常追蹤到出場。主幣與自選幣不受影響。
 # 使用者 2026-12-31（TPE）：雷達小幣也停 Vegas＋量能（套實單限制的回測與已結束的模擬單都虧）。
-RADAR_OFF_STRATEGIES = {"macd_div", "vegas_vol"}
+# 同日稍晚「都停掉吧」：F、超級趨勢也停，雷達小幣不再有任何策略。
+RADAR_OFF_STRATEGIES = {"macd_div", "vegas_vol", "model_f", "supertrend"}
 # 雷達小幣停用策略中，已結束的舊紀錄也要隱藏的；Vegas＋量能的舊紀錄與損益保留顯示（使用者沒有要求隱藏）
 RADAR_HIDDEN_STRATEGIES = {"macd_div"}
 # 使用者 2026-12-26：主幣（kind=core）不再用這些策略，做法同上；自選幣照做。

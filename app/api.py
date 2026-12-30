@@ -26,7 +26,7 @@ from app.flows import fetch_flow, fetch_liq
 from app.resonance import fetch_mtf
 from app.cvd import fetch_cvd
 from app import radar
-from app.markets import MARKET_BY_KEY, MARKETS, CHART_ONLY, NO_SIGNAL, RETIRED_BY_KEY, SIGNAL_OFF, set_watchlist
+from app.markets import MARKET_BY_KEY, MARKETS, NO_SIGNAL, RETIRED_BY_KEY, SHOW_ALTS, SIGNAL_OFF, off_page, set_watchlist
 from app.metrics import as_ret, float_pnl, summarise, tp1_realized
 from app.sources.binance import BinanceSource
 from app.sources.bybit import BybitSource
@@ -288,7 +288,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                 "stop", "tp1", "tp3", "be_moved", "created_at", "opened_at", "closed_at", "exit_reason", "pnl_u", "fee_u")
         fl = await t.floats(await _binance_all())
         return {"summary": t.summary(), "totals": t.totals(), "rows": [{**{k: r[k] for k in keep}, **fl.get(r["id"], {}), **t.skipped_result(r)}
-                                               for r in t.rows(30, env=t.env)]}
+                                               for r in t.page_rows(30)]}
 
     @app.post("/api/trade/switch")
     def trade_switch(on: bool, x_admin_token: str | None = Header(default=None)) -> dict:
@@ -336,7 +336,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             "channels": _channels(settings),
             "account": {"position_u": settings.position_u},
             "paper_rule": {"grades": [] if settings.paper_any_grade else list(settings.paper_grades), "any_grade": settings.paper_any_grade, "require_validated": settings.paper_require_validated,
-                           "radar": settings.paper_radar, "trial": list(settings.paper_trial)},
+                           "radar": settings.paper_radar and SHOW_ALTS, "trial": list(settings.paper_trial)},
             "paper_since": int(store.get_meta("paper_since") or 0),
             "disclaimer": DISCLAIMER,
             "strategies": ACTIVE_NAMES,
@@ -347,8 +347,10 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             "paper_strategies": sorted(PAPER_STRATEGIES),
             "validation": _validation(store),
             "ticks": market_ticks(store),
+            "show_alts": SHOW_ALTS,
             "markets": [{"key": m.key, "name": m.name, "group": m.group, "note": m.note, "kind": m.kind,
-                         "signal_off": m.key in SIGNAL_OFF, "status": status.get(m.key)} for m in MARKETS],
+                         "signal_off": m.key in SIGNAL_OFF, "status": status.get(m.key)} for m in MARKETS
+                        if SHOW_ALTS or m.kind != "radar"],
         }
 
     @app.get("/api/summary")
@@ -381,9 +383,9 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         # 使用者 2026-12-11：遲到訊號不開單、不算績效，也不顯示在最近訊號（資料庫照留）
         # 使用者 2026-12-13：黃金、原油改為只看圖表：舊紀錄保留但不顯示、不算進績效
         sigs = [as_ret(x) for x in store.signals(market=market, strategy=strategy, mode="live")
-                if x["market"] not in CHART_ONLY]
+                if not off_page(x["market"], x.get("params"))]
         late_n = len([x for x in store.signals(market=market, strategy=strategy, mode="late")
-                      if x["market"] not in CHART_ONLY])
+                      if not off_page(x["market"], x.get("params"))])
         opened = [x for x in sigs if x["detected_at"] >= since and (x.get("params") or {}).get("paper")]
         paper = [x for x in opened if not (x.get("params") or {}).get("trial") and not (x.get("params") or {}).get("radar_paper")]
         radar_sigs = [x for x in opened if (x.get("params") or {}).get("radar_paper")]
@@ -428,7 +430,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         recent = sorted(sigs, key=lambda x: (x["bar_ts"], x["id"]), reverse=True)[:30]
         return {"mode": mode, "market": market, "available": bool(paper), "summary": summarise(paper),
                 "by_strategy": per, "late_count": late_n, "watch_count": len(watch), "trial": trial,
-                "radar_paper": {"summary": rsum, "by_strategy": rper},
+                "radar_paper": {"summary": rsum, "by_strategy": rper} if SHOW_ALTS else None,
                 "recent": [dict(_brief(x), archived=x["detected_at"] < since) for x in recent]}
 
     @app.get("/api/flows")
@@ -436,7 +438,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         if market == "RADAR":
             rows = [f for f in store.flows(limit=200) if f["market"].startswith(radar.PREFIX)][:40]
         else:
-            rows = [f for f in store.flows(market=market, limit=60) if f["market"] not in CHART_ONLY][:40]
+            rows = [f for f in store.flows(market=market, limit=200) if not off_page(f["market"])][:40]
         return {"flows": rows}
 
     px_cache: dict[str, tuple[float, float]] = {}  # market -> (取得時間, 價格)
@@ -519,7 +521,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         與結算規則一致；TP1 已分批出場的單＝已實現部分（有 TP2 70%、無 TP2 50%）＋其餘浮動）。
         floats：所有進行中的即時訊號（含不開模擬單的）的浮動值，給「最近訊號」表用。"""
         sigs = [sg for sg in store.signals(status="OPEN") if sg["mode"] == "live"   # 遲到訊號不顯示（2026-12-11）
-                and sg["market"] not in CHART_ONLY]   # 只看圖表的標的不顯示（2026-12-13）
+                and not off_page(sg["market"], sg.get("params"))]   # 只看圖表的標的（2026-12-13）、雷達小幣（2026-12-31）不顯示
         prices = await _live_prices({sg["market"] for sg in sigs})
         now = time.time()
         since = int(store.get_meta("paper_since") or 0)
@@ -545,8 +547,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         val = _validation(store)
         items = []
         for sg in store.signals(mode="live"):   # 遲到訊號不通知、不顯示（使用者 2026-12-11）
-            if sg["market"] in CHART_ONLY:
-                continue   # 只看圖表的標的（2026-12-13）
+            if off_page(sg["market"], sg.get("params")):
+                continue   # 只看圖表的標的（2026-12-13）、雷達小幣（2026-12-31）
             m = MARKET_BY_KEY.get(sg["market"]) or RETIRED_BY_KEY.get(sg["market"])
             v = val.get(sg["strategy"], "尚未驗證")
             low = v != "通過" or (m is not None and m.kind == "radar")
@@ -571,8 +573,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                           "location": (sg.get("params") or {}).get("location"),
                           "entry": sg["entry"], "stop": sg["stop"], "tp1": sg["tp1"],
                           "status": sg["status"], "net_r": as_ret(sg)["net_r"]})
-        for f in store.flows(limit=limit):
-            if f["market"] in CHART_ONLY:
+        for f in store.flows(limit=max(limit, 200)):
+            if off_page(f["market"]):
                 continue
             items.append({"type": "flow", "id": f["id"], "ts": f["ts"], "market": f["market"],
                           "market_name": (f["market"][len(radar.PREFIX):] + "（雷達）") if f["market"].startswith(radar.PREFIX)
@@ -603,7 +605,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         from app import r013
         since = int(store.get_meta("paper_since") or 0)
         sigs = [as_ret(x) for x in store.signals(mode="live") if x["detected_at"] >= since
-                and x["market"] not in CHART_ONLY]
+                and not off_page(x["market"], x.get("params"))]
         paper = [x for x in sigs if (x.get("params") or {}).get("paper") and not (x.get("params") or {}).get("trial")
                  and not (x.get("params") or {}).get("radar_paper")]
         names = {k: STRATEGY_NAMES.get(k, k) for k in STRATEGIES}
