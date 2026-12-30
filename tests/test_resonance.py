@@ -51,11 +51,11 @@ def test_engine_attaches_mtf_only_to_fresh_live(tmp_path):
 
     eng = Engine(s, store, {"demo": DemoSource(lambda: now)}, mtf_fetcher=fake, now_fn=lambda: now)
     asyncio.run(eng.scan_all())
-    sig = store.signals(market="BTC")[0]
+    sig = store.signals(market="ETH")[0]
     with store.conn:
         store.conn.execute("UPDATE signals SET mode='live', bar_close_ts=? WHERE id=?", (now - 600, sig["id"]))
-    asyncio.run(eng._attach_mtf(MARKET_BY_KEY["BTC"], now))
-    asyncio.run(eng._attach_mtf(MARKET_BY_KEY["BTC"], now))   # 已附上就不再抓
+    asyncio.run(eng._attach_mtf(MARKET_BY_KEY["ETH"], now))
+    asyncio.run(eng._attach_mtf(MARKET_BY_KEY["ETH"], now))   # 已附上就不再抓
     assert len(calls) == 1
     assert store.signal(sig["id"])["params"]["mtf"]["n"] == 3
 

@@ -1443,8 +1443,8 @@ def _cli() -> None:
                 print("手動／其他部位（機器人不會碰、也不會在這些幣下單）：" + ("、".join(ext) if ext else "沒有"))
                 f = await t._funding("BTCUSDT")
                 print(f"BTC 資金費率（8h）：{f['rate_8h'] * 100:+.4f}%")
-                from app.markets import CORE
-                coins = " ".join(m.key for m in CORE if m.kind == "core")
+                from app.markets import CORE, SIGNAL_OFF
+                coins = " ".join(m.key for m in CORE if m.kind == "core" and m.key not in SIGNAL_OFF)
                 core_st = "、".join(STRATEGY_NAMES.get(x, x) for x in s.trade_core_strategies)
                 print(f"下單幣種：主幣 {coins}（只下 {core_st}）" + (f"＋雷達小幣（只下 {'、'.join(STRATEGY_NAMES.get(x, x) for x in s.trade_radar_strategies)}；"
                                                   "下單前檢查幣安合約有上市、最小下單量與價格精度，不合就跳過並記錄）"

@@ -26,7 +26,7 @@ from app.flows import fetch_flow, fetch_liq
 from app.resonance import fetch_mtf
 from app.cvd import fetch_cvd
 from app import radar
-from app.markets import MARKET_BY_KEY, MARKETS, CHART_ONLY, NO_SIGNAL, RETIRED_BY_KEY, set_watchlist
+from app.markets import MARKET_BY_KEY, MARKETS, CHART_ONLY, NO_SIGNAL, RETIRED_BY_KEY, SIGNAL_OFF, set_watchlist
 from app.metrics import as_ret, float_pnl, summarise, tp1_realized
 from app.sources.binance import BinanceSource
 from app.sources.bybit import BybitSource
@@ -348,7 +348,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             "validation": _validation(store),
             "ticks": market_ticks(store),
             "markets": [{"key": m.key, "name": m.name, "group": m.group, "note": m.note, "kind": m.kind,
-                         "status": status.get(m.key)} for m in MARKETS],
+                         "signal_off": m.key in SIGNAL_OFF, "status": status.get(m.key)} for m in MARKETS],
         }
 
     @app.get("/api/summary")

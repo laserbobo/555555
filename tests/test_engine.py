@@ -143,16 +143,46 @@ def test_hype_has_no_signals_and_cannot_come_back_via_radar_or_watchlist(tmp_pat
     assert done["status"] == "CLOSED" and done["exit_reason"] == old["exit_reason"]
 
 
+def test_btc_board_only_no_new_signals(tmp_path, monkeypatch):
+    """JIM 2026-12-31：BTC 看板留著，但不發訊號、不開模擬單；已開的單追蹤到出場，舊紀錄保留；其他幣照常。"""
+    from app import engine as em, markets as mk
+    from app.markets import MARKET_BY_KEY
+    assert mk.SIGNAL_OFF == {"BTC"} and MARKET_BY_KEY["BTC"].kind == "core"
+    eng, store = make(tmp_path, {"demo": DemoSource(lambda: NOW)}, ("demo",))
+    # 停發前的紀錄
+    monkeypatch.setattr(em, "SIGNAL_OFF", frozenset())
+    asyncio.run(eng.scan_market(MARKET_BY_KEY["BTC"]))
+    old = next(s for s in store.signals(market="BTC") if s["status"] == "CLOSED")
+    row = {k: v for k, v in old.items() if k != "id"}
+    row.update(uid="BTC:open", mode="live", status="OPEN", exit_ts=None, exit_reason=None)
+    oid = store.insert_signal(row)
+    row.update(uid="BTC:pend", params={"wb_gate": 90, "wb_pending": True, "paper_if_pass": True})
+    pid = store.insert_signal(row)
+    before = {s["id"] for s in store.signals(market="BTC", include_hidden=True)}
+    # 刪掉一筆已結束的：沒停發的話，重掃會把它補回來
+    gone = next(s["id"] for s in store.signals(market="BTC") if s["mode"] == "backtest")
+    store.conn.execute("DELETE FROM signals WHERE id=?", (gone,))
+    monkeypatch.setattr(em, "SIGNAL_OFF", mk.SIGNAL_OFF)
+    asyncio.run(eng.scan_all())
+    assert {s["id"] for s in store.signals(market="BTC", include_hidden=True)} == before - {gone}
+    assert store.signal(oid)["status"] == "CLOSED" and store.signal(oid)["exit_reason"] == old["exit_reason"]
+    p = store.signal(pid)["params"]
+    assert p["wb_pending"] is False and p["wb_pass"] is False and not p.get("paper")
+    st = store.market_status()["BTC"]
+    assert st["ticker"]["price"] and st["panel"]["doors"][3]["text"] == "只看盤，不發訊號"
+    assert store.signals(market="ETH")
+
+
 def test_radar_has_no_macd_signals_but_tracks_open_ones(tmp_path):
     """JIM 2026-12-22：雷達小幣不做 MACD 柱背離；主幣照做；已經開的雷達 MACD 單追蹤到出場。"""
     from dataclasses import replace
     from app.markets import MARKET_BY_KEY
     eng, store = make(tmp_path, {"demo": DemoSource(lambda: NOW)}, ("demo",))
-    core = MARKET_BY_KEY["BTC"]
+    core = MARKET_BY_KEY["ETH"]
     asyncio.run(eng.scan_market(core))
-    macd = store.signals(market="BTC", strategy="macd_div")
+    macd = store.signals(market="ETH", strategy="macd_div")
     assert macd, "主幣的 MACD 柱背離不受影響"
-    others = {s["strategy"] for s in store.signals(market="BTC")} - {"macd_div"}
+    others = {s["strategy"] for s in store.signals(market="ETH")} - {"macd_div"}
 
     radar = replace(core, key="RDR", kind="radar")
     # 停用前就開的單：用主幣已出場的那筆改成雷達幣的進行中單
@@ -172,7 +202,7 @@ def test_core_has_no_vegas_vol_but_radar_does_and_open_ones_are_tracked(tmp_path
     from dataclasses import replace
     from app.markets import MARKET_BY_KEY
     eng, store = make(tmp_path, {"demo": DemoSource(lambda: NOW)}, ("demo",))
-    core = MARKET_BY_KEY["BTC"]
+    core = MARKET_BY_KEY["ETH"]
     asyncio.run(eng.scan_market(replace(core, key="RDR", kind="radar")))
     asyncio.run(eng.scan_market(replace(core, key="WCH", kind="watch")))
     vegas = store.signals(market="RDR", strategy="vegas_vol")
@@ -180,13 +210,13 @@ def test_core_has_no_vegas_vol_but_radar_does_and_open_ones_are_tracked(tmp_path
 
     old = next(s for s in vegas if s["status"] != "OPEN")
     row = {k: v for k, v in old.items() if k != "id"}
-    row.update(uid="BTC:old", market="BTC", mode="live", status="OPEN", exit_ts=None, exit_reason=None)
+    row.update(uid="ETH:old", market="ETH", mode="live", status="OPEN", exit_ts=None, exit_reason=None)
     old_id = store.insert_signal(row)
     asyncio.run(eng.scan_market(core))
-    assert [s["id"] for s in store.signals(market="BTC", strategy="vegas_vol")] == [old_id]
+    assert [s["id"] for s in store.signals(market="ETH", strategy="vegas_vol")] == [old_id]
     done = store.signal(old_id)
     assert (done["status"], done["exit_reason"], done["net_r"]) == (old["status"], old["exit_reason"], old["net_r"])
-    assert store.signals(market="BTC", strategy="macd_div")
+    assert store.signals(market="ETH", strategy="macd_div")
 
 
 def test_disabled_strategy_records_hidden_from_page_and_stats(tmp_path):

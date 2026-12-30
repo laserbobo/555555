@@ -51,12 +51,12 @@ def test_engine_attaches_cvd(tmp_path):
 
     eng = Engine(s, store, {"demo": DemoSource(lambda: now)}, cvd_fetcher=fake, now_fn=lambda: now)
     asyncio.run(eng.scan_all())
-    sig = store.signals(market="BTC")[0]
+    sig = store.signals(market="ETH")[0]
     before = {k: v for k, v in sig["params"].items()}
     with store.conn:
         store.conn.execute("UPDATE signals SET mode='live', bar_close_ts=? WHERE id=?", (now - 600, sig["id"]))
-    asyncio.run(eng._attach_mtf(MARKET_BY_KEY["BTC"], now))
-    asyncio.run(eng._attach_mtf(MARKET_BY_KEY["BTC"], now))
+    asyncio.run(eng._attach_mtf(MARKET_BY_KEY["ETH"], now))
+    asyncio.run(eng._attach_mtf(MARKET_BY_KEY["ETH"], now))
     assert len(calls) == 1
     after = store.signal(sig["id"])["params"]
     assert after["cvd"]["word"] == "有利"

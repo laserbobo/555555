@@ -623,7 +623,7 @@ function stateCard(m) {
     const q = pn.quality || {};
     const zone = (z) => z ? `${num(z.low)}～${num(z.high)}` : "—";
     return `<div class="st">
-      <div class="h"><b>${esc(m.name)}${chartBtn(m.key)}</b><span class="badge ${statusClass(pn.status)}">${esc(headline(pn))}</span></div>
+      <div class="h"><b>${esc(m.name)}${chartBtn(m.key)}</b>${m.signal_off ? '<span class="tag to">只看盤・不發訊號</span>' : ""}<span class="badge ${statusClass(pn.status)}">${esc(headline(pn))}</span></div>
       <ul class="doors">${(pn.doors || []).map((d) => `<li class="${d.ok ? "ok" : "no"}"><i>${d.ok ? "✓" : "✗"}</i><b>${esc(d.name)}</b> ${esc(d.text)}</li>`).join("")}</ul>
       <div class="q">日線 ${esc(q.daily_bias || "—")}${q.against_daily ? '<span class="neg">（逆日線）</span>' : ""}・ADX ${q.adx ?? "—"}${q.adx >= 25 ? "（有趨勢）" : "（弱）"}・震盪指數 ${q.chop ?? "—"}${q.chop > 61.8 ? "（盤整）" : ""}・MACD ${esc(q.macd_hist || "—")}</div>
       <div class="q">最近支撐 ${zone(pn.support)}${pn.support ? `（距 ${pn.support.dist_atr} ATR）` : ""}・最近壓力 ${zone(pn.resistance)}${pn.resistance ? `（距 ${pn.resistance.dist_atr} ATR）` : ""}・ATR ${num(pn.atr)}</div>

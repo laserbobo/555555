@@ -10,7 +10,7 @@ from typing import Any, Awaitable, Callable
 from app.config import Settings
 from app.grading import grade
 from app.indicators import Candle
-from app.markets import MARKETS, MARKET_BY_KEY, RETIRED, RETIRED_BY_KEY, Market, set_radar_markets
+from app.markets import MARKETS, MARKET_BY_KEY, RETIRED, RETIRED_BY_KEY, SIGNAL_OFF, Market, set_radar_markets
 from app.sources.base import TF_SECONDS, Source, SourceError
 from app.flows import COOLDOWN_SEC, detect_events
 from app.studies import volflat
@@ -168,7 +168,13 @@ class Engine:
         recent = [s for s in self.store.signals(market=market.key)
                   if s["source"] == source and s["bar_ts"] >= (bars[-1].ts - self.tf_sec if bars else 0)]
         try:
-            status["panel"] = market_state(bars, recent, self.tf_sec)
+            status["panel"] = market_state(bars, [] if market.key in SIGNAL_OFF else recent, self.tf_sec)
+            if market.key in SIGNAL_OFF:
+                pn = status["panel"]
+                pn["headline"] = (pn.get("headline") or pn["status"]).replace("，等進場訊號", "")
+                for d in pn["doors"]:
+                    if d["name"].startswith("門 4"):
+                        d["text"] = "只看盤，不發訊號"
         except Exception as e:  # noqa: BLE001
             log.exception("state %s", market.key)
             status["panel"] = {"status": "錯誤", "doors": [], "quality": {}, "error": repr(e)}
@@ -252,8 +258,8 @@ class Engine:
             default = live_since if existing else now - LATE_GRACE_SEC
             since = max(live_since, int(self.store.meta_default(since_key, str(default))))
             deleted = self.store.deleted_uids()
-            # 已移出主幣、主幣或雷達小幣停用的策略：不產生新訊號，只把進行中的單追蹤到出場
-            no_new = market.kind == "retired" or strat in off_strategies(market.kind)
+            # 已移出主幣、只留看板（SIGNAL_OFF）、主幣或雷達小幣停用的策略：不產生新訊號，只把進行中的單追蹤到出場
+            no_new = market.kind == "retired" or market.key in SIGNAL_OFF or strat in off_strategies(market.kind)
             for sig in (() if no_new else detect(bars)):
                 if sig.bar_index < MIN_BARS - 1:
                     continue
@@ -336,6 +342,11 @@ class Engine:
         pend = [x for x in self.store.signals(market=market.key, include_hidden=True)
                 if (x.get("params") or {}).get("wb_pending") and now >= x["bar_close_ts"] + 3600 + 30]
         if not pend:
+            return
+        if market.key in SIGNAL_OFF:   # 停發訊號前就在等 1H 確認的，也不再發出
+            for x in pend:
+                self.store.set_params(x["id"], {**x["params"], "wb_pending": False, "wb_pass": False,
+                                                "paper_reason": "觀察：這個幣已停發訊號"})
             return
         s1, c1, _ = await self._fetch(market, "1h", 400)
         if not s1:
