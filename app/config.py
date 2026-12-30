@@ -86,11 +86,11 @@ class Settings:
     binance_api_key: str = field(default="", repr=False)
     binance_api_secret: str = field(default="", repr=False)
     trade_admin_token: str = field(default="", repr=False)
-    trade_margin_u: float = 2000.0      # 每筆保證金
-    trade_leverage: float = 5.0         # 槓桿（名目 = 保證金 × 槓桿 = 10000 U）
+    trade_margin_u: float = 3000.0      # 主幣每筆保證金（使用者 2026-12-31 由 2000 改：名目 15000 U）
+    trade_leverage: float = 5.0         # 槓桿（主幣名目 = 保證金 × 槓桿 = 15000 U）
     trade_margin_mode: str = "isolated"   # isolated 逐倉（使用者 2026-12-29 試改全倉後改回）／cross 全倉；只影響新開的單
     trade_max_positions: int = 10
-    trade_daily_loss_u: float = 1800.0  # 台北時間當天已實現虧損達到就停開新單
+    trade_daily_loss_u: float = 2100.0  # 台北時間當天已實現虧損達到就停開新單（使用者 2026-12-31 由 1800 改）
     trade_funding_max: float = 0.0001   # 資金費率（8h）反向超過 0.01% 就不下單（使用者 2026-12-20 由 0.05% 改）
     # 使用者 2026-12-21：雷達小幣（有模擬單的）也自動下單，規則同主幣，但只下這些策略（Vegas＋量能出場）。
     # 舊的 TRADE_CORE_ONLY 已不再使用；自選幣（WATCHLIST）仍不下。
@@ -98,7 +98,7 @@ class Settings:
     trade_core_strategies: tuple = ("macd_div",)
     trade_radar: bool = True
     trade_radar_strategies: tuple = ()   # 使用者 2026-12-31：雷達小幣全部停用
-    trade_radar_margin_u: float = 2000.0  # 雷達小幣每筆保證金（× trade_leverage 5 倍＝名目 10000 U，與主幣相同；使用者 2026-12-22）
+    trade_radar_margin_u: float = 2000.0  # 雷達小幣每筆保證金（× trade_leverage 5 倍＝名目 10000 U；使用者 2026-12-22）
     trade_max_tick_pct: float = 0.2     # 價格最小跳動超過現價 0.2% 視為精度太粗，跳過
     trade_min_mtf: int = 2              # 主幣多周期共振至少 2/4（使用者 2026-12-22 由 3/4 改）
     trade_radar_funding_max: float = 0.0005  # 雷達小幣的資金費率上限（8h）0.05%；主幣用 trade_funding_max（使用者 2026-12-22）
@@ -185,11 +185,11 @@ def load_settings() -> Settings:
         binance_api_key=os.environ.get("BINANCE_API_KEY", "").strip(),
         binance_api_secret=os.environ.get("BINANCE_API_SECRET", "").strip(),
         trade_admin_token=os.environ.get("TRADE_ADMIN_TOKEN", "").strip(),
-        trade_margin_u=_env_float("TRADE_MARGIN_U", 2000.0),
+        trade_margin_u=_env_float("TRADE_MARGIN_U", 3000.0),
         trade_leverage=_env_float("TRADE_LEVERAGE", 5.0),
         trade_margin_mode="cross" if os.environ.get("TRADE_MARGIN_MODE", "").strip().lower() == "cross" else "isolated",
         trade_max_positions=_env_int("TRADE_MAX_POSITIONS", 10),
-        trade_daily_loss_u=_env_float("TRADE_DAILY_LOSS_U", 1800.0),
+        trade_daily_loss_u=_env_float("TRADE_DAILY_LOSS_U", 2100.0),
         trade_funding_max=_env_float("TRADE_FUNDING_MAX", 0.0001),
         trade_core_strategies=tuple(x.strip() for x in os.environ.get("TRADE_CORE_STRATEGIES", "macd_div").split(",")
                                     if x.strip()),

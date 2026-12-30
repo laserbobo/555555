@@ -103,8 +103,9 @@ class FakeEx:
 
 
 def S(**kw):   # 小幣策略 v0.4.162 起全停；這裡放回 model_f，讓小幣下單規則仍有測試（恢復時可用）
+    # 機制測試固定用 2000 × 5（價格 100 → 100 顆，好算）；實際預設金額見 test_core_default_size_and_daily_limit
     base = Settings(data_dir="/tmp", trade_enabled=True, binance_api_key="k", binance_api_secret="s",
-                    trade_radar_strategies=("model_f",))
+                    trade_radar_strategies=("model_f",), trade_margin_u=2000.0)
     return replace(base, **kw)
 
 
@@ -458,6 +459,33 @@ def test_stop_5_to_10pct_half_margin_over_10_skipped():
     t, _, msgs = mk(ex)
     run(t.execute(sig(market="PEPE", strategy="model_f", stop=94.0), Radar()))
     assert t.rows()[0]["status"] == "OPEN" and ex.pos == 50 and "1,000 U" in msgs[-1]
+
+
+def test_core_default_size_and_daily_limit(monkeypatch):
+    # 使用者 2026-12-31：主幣每筆 15000 U（3000 × 5），止損 > 5% 減半 7500 U；當日虧損上限 2100 U；小幣金額不變
+    for k in ("TRADE_MARGIN_U", "TRADE_RADAR_MARGIN_U", "TRADE_DAILY_LOSS_U", "TRADE_LEVERAGE"):
+        monkeypatch.delenv(k, raising=False)
+    d = load_settings()
+    assert (d.trade_margin_u, d.trade_leverage, d.trade_radar_margin_u, d.trade_daily_loss_u) == (3000, 5, 2000, 2100)
+    s = S(trade_margin_u=d.trade_margin_u)
+    for stop, pos, margin in ((95.0, 150, "3,000 U"), (94.0, 75, "1,500 U"), (89.0, 0, None)):
+        ex = FakeEx(mark=100.0)
+        t, _, msgs = mk(ex, s)
+        run(t.execute(sig(stop=stop), M()))
+        assert ex.pos == pos and (margin is None or margin in msgs[-1])
+    for pnl, blocked in ((-2099.0, False), (-2100.0, True)):
+        t, _, _ = mk(FakeEx(), s)
+        t.today_pnl = lambda pnl=pnl: pnl
+        run(t.execute(sig(), M()))
+        assert ("虧損達上限 2,100 U" in t.rows()[0]["reason"]) == blocked
+
+
+def test_would_size_keeps_old_core_records():
+    from app.trader import CORE_3000_SINCE as T0
+    t, _, _ = mk(FakeEx(), S(trade_margin_u=3000.0))
+    assert t._would_size("ETH", 100, 95, T0 - 1) == 10000 and t._would_size("ETH", 100, 92, T0 - 1) == 5000
+    assert t._would_size("ETH", 100, 95, T0) == 15000 and t._would_size("ETH", 100, 92, T0) == 7500
+    assert t._would_size("PEPE", 100, 95, T0) == 10000
 
 
 def test_radar_other_strategies_not_traded():

@@ -12,7 +12,7 @@
 沒通過 → 不下單，但模擬單照開；跳過原因記在 live_trades，網頁顯示。
 
 下單流程（逐倉，TRADE_MARGIN_MODE；單向持倉模式）：
-  設逐倉（v0.4.155 期間用全倉開的單維持原樣）＋槓桿 → 市價進場（名目 = 保證金 × 槓桿，預設 2000 U × 5 = 10000 U）
+  設逐倉（v0.4.155 期間用全倉開的單維持原樣）＋槓桿 → 市價進場（名目 = 保證金 × 槓桿，主幣預設 3000 U × 5 = 15000 U）
   → 止損 STOP_MARKET（整個部位）→ TP1 TAKE_PROFIT_MARKET（只出 TP1 比例）→ 有 TP3 的方案再掛 TP3（整個部位）。
   止損／止盈價格與模擬單完全相同（只對齊到 tickSize）；進場價是實際成交價，所以 R 會和模擬單略有差距。
 對帳（reconcile，有持倉時每 2 秒看部位數量，一變動就立刻做；另外每 10 秒、每輪掃描後也各做一次）：
@@ -50,6 +50,7 @@ log = logging.getLogger("trader")
 URLS = {"testnet": "https://demo-fapi.binance.com", "live": "https://fapi.binance.com"}
 PUBLIC = "https://fapi.binance.com"   # 資金費率、結算週期一律看正式盤（測試網的費率不真實）
 LIVE_CONFIRM = "I_UNDERSTAND"
+CORE_3000_SINCE = 1798664400   # 2026-12-31 05:00（台北）起主幣每筆保證金 2000 → 3000 U（v0.4.163）
 NO_MARGIN = (-2018, -2019)   # 可用保證金不足，幣安拒絕開單
 STOP_EXISTS = -4130       # 同方向已有一張「全部平倉」的止損／止盈單，不能再掛第二張
 ENTRY_LOST_AFTER_S = 60   # 進場單回覆逾時，過這麼久幣安仍查不到這張單 → 確定沒成交
@@ -337,19 +338,22 @@ class Trader:
             part = tp1_realized(sig, self.s.costs)
             if part is None:
                 return {"sim_status": "OPEN"}
-            size = self._would_size(sig["market"], sig["entry"], sig["stop"])
+            size = self._would_size(sig["market"], sig["entry"], sig["stop"], row.get("created_at"))
             return {"sim_status": "OPEN", "sim_tp1_u": part * size, "sim_size_u": size}
         if sig.get("net_r") is None or sig.get("exit_reason") == "INVALID":
             return {"sim_status": "INVALID"}
-        size = self._would_size(sig["market"], sig["entry"], sig["stop"])
+        size = self._would_size(sig["market"], sig["entry"], sig["stop"], row.get("created_at"))
         dist = abs(sig["entry"] - sig["stop"]) / sig["entry"]
         return {"sim_status": "CLOSED", "sim_u": sig["net_r"] * dist * size, "sim_size_u": size}
 
-    def _would_size(self, market: str, entry: float, stop: float) -> float:
-        """依目前設定，這筆若有下單的名目倉位（U）。"""
+    def _would_size(self, market: str, entry: float, stop: float, created_at: int | None = None) -> float:
+        """這筆若有下單的名目倉位（U）。依目前設定；主幣改 15000 U 之前的舊紀錄仍用當時的保證金，歷史總盈虧才不會跟著變。"""
         from app.markets import CORE, NO_SIGNAL
         core = market in {m.key for m in CORE} | NO_SIGNAL   # HYPE 的舊紀錄是主幣時期的
-        size = (self.s.trade_margin_u if core else self.s.trade_radar_margin_u) * self.s.trade_leverage
+        margin = self.s.trade_margin_u if core else self.s.trade_radar_margin_u
+        if core and created_at is not None and created_at < CORE_3000_SINCE:
+            margin = min(margin, 2000.0)
+        size = margin * self.s.trade_leverage
         if abs(entry - stop) / entry * 100 > self.s.trade_max_stop_pct:
             size *= self.s.trade_far_stop_size
         return size
@@ -365,7 +369,7 @@ class Trader:
         al = {"u": 0.0, "n": 0, "open": 0, "tp1": 0, "alt_n": 0, "alt_u": 0.0}
         done = {"u": 0.0, "n": 0, "open": 0, "tp1": 0, "unknown": 0, "alt_n": 0, "alt_u": 0.0}
         for r in self.store._all(
-                "SELECT t.status, t.market, t.qty, t.entry AS fill, t.opened_at, t.pnl_u, t.fee_u, t.orders,"
+                "SELECT t.status, t.market, t.created_at, t.qty, t.entry AS fill, t.opened_at, t.pnl_u, t.fee_u, t.orders,"
                 " s.status AS sig_status, s.entry, s.stop, s.net_r, s.exit_reason,"
                 " s.direction, s.tp1, s.tp1_hit, s.exit_plan"
                 " FROM live_trades t LEFT JOIN signals s ON s.id=t.signal_id WHERE t.env=? AND t.signal_id > 0", (self.env,)):
@@ -386,7 +390,7 @@ class Trader:
                 done["unknown"] += 1     # 出場時查不到成交紀錄，或止損掛不上而立刻平倉（沒存損益）
             if not r["entry"]:
                 continue
-            size = (r["qty"] or 0) * (r["fill"] or 0) or self._would_size(r["market"], r["entry"], r["stop"])
+            size = (r["qty"] or 0) * (r["fill"] or 0) or self._would_size(r["market"], r["entry"], r["stop"], r["created_at"])
             if r["sig_status"] != "CLOSED":
                 part = tp1_realized(dict(r), self.s.costs)
                 if part is None:
