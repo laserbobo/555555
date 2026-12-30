@@ -11,7 +11,7 @@ XAU／CL 以前的訊號紀錄留在資料庫，但不顯示在主要區塊（�
 2026-12-20 使用者：ZEC 移出主幣（不掃描、不出新訊號、不通知、不開模擬單、不回測、不自動下單）。
 舊紀錄保留並照主幣顯示；移除前還沒出場的模擬單繼續追蹤到出場（見 RETIRED）。
 2026-12-31 使用者：HYPE 也移出主幣（做法同 ZEC），而且雷達小幣與自選都不再加入（見 NO_SIGNAL）。
-2026-12-31 使用者：BTC 看板留著，但不發訊號、不開模擬單（見 SIGNAL_OFF）。
+2026-12-31 使用者：BTC 看板留著，但不發訊號、不開模擬單（見 SIGNAL_OFF）；同日 SOL、XRP 也比照辦理。
 """
 from __future__ import annotations
 
@@ -75,10 +75,10 @@ RETIRED_BY_KEY: dict[str, Market] = {m.key: m for m in RETIRED}
 # ZEC 不在這裡：它移出主幣時沒有這個要求，雷達仍可能選到它。
 NO_SIGNAL: frozenset[str] = frozenset({"HYPE"})
 
-# 看板照留、但不產生新訊號的主幣（使用者 2026-12-31「btc 看板幫我留著 但他就不發訊號也不下模擬單」）：
+# 看板照留、但不產生新訊號的主幣（使用者 2026-12-31「btc 看板幫我留著 但他就不發訊號也不下模擬單」、「SOL跟XRP 都移除 但主板還留著」）：
 # 報價、圖表、分析卡照常更新，舊紀錄與績效照留；已開的單追蹤到出場。沒有新訊號，所以通知、模擬單、自動下單都不會有。
 # kind 仍是 core，其他幣的評分照樣用 BTC 的 K 線；雷達與自選也因此加不進來。要恢復時從這裡拿掉即可。
-SIGNAL_OFF: frozenset[str] = frozenset({"BTC"})
+SIGNAL_OFF: frozenset[str] = frozenset({"BTC", "SOL", "XRP"})
 
 # 只看圖表的標的：資料庫舊紀錄保留，網頁主要區塊（持倉、最近訊號、通知、績效、資金異動）不顯示
 CHART_ONLY: frozenset[str] = frozenset(m.key for m in CORE if m.kind == "chart")

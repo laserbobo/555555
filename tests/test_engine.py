@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 from app.config import Settings
 from app.engine import Engine
 from app.sources.base import SourceError
@@ -86,7 +88,7 @@ def test_chart_only_markets_get_quote_but_no_signals(tmp_path):
     asyncio.run(eng.scan_all())
     sigs = store.signals()
     assert not [s for s in sigs if s["market"] in CHART_ONLY]
-    assert {"XRP", "NEAR", "AAVE", "AVAX", "LTC", "LINK"} <= {s["market"] for s in sigs}
+    assert {"ETH", "NEAR", "AAVE", "AVAX", "LTC", "LINK"} == {s["market"] for s in sigs}
     st = store.market_status()
     assert st["XAU"]["ticker"]["price"] and "panel" not in st["XAU"]
     assert [m.key for m in backtest_markets(Settings(backtest_markets=()))
@@ -143,32 +145,33 @@ def test_hype_has_no_signals_and_cannot_come_back_via_radar_or_watchlist(tmp_pat
     assert done["status"] == "CLOSED" and done["exit_reason"] == old["exit_reason"]
 
 
-def test_btc_board_only_no_new_signals(tmp_path, monkeypatch):
-    """JIM 2026-12-31：BTC 看板留著，但不發訊號、不開模擬單；已開的單追蹤到出場，舊紀錄保留；其他幣照常。"""
+@pytest.mark.parametrize("coin", ["BTC", "SOL", "XRP"])
+def test_board_only_coins_no_new_signals(tmp_path, coin, monkeypatch):
+    """JIM 2026-12-31：BTC、SOL、XRP 看板留著，但不發訊號、不開模擬單；已開的單追蹤到出場，舊紀錄保留；其他幣照常。"""
     from app import engine as em, markets as mk
     from app.markets import MARKET_BY_KEY
-    assert mk.SIGNAL_OFF == {"BTC"} and MARKET_BY_KEY["BTC"].kind == "core"
+    assert mk.SIGNAL_OFF == {"BTC", "SOL", "XRP"} and MARKET_BY_KEY[coin].kind == "core"
     eng, store = make(tmp_path, {"demo": DemoSource(lambda: NOW)}, ("demo",))
     # 停發前的紀錄
     monkeypatch.setattr(em, "SIGNAL_OFF", frozenset())
-    asyncio.run(eng.scan_market(MARKET_BY_KEY["BTC"]))
-    old = next(s for s in store.signals(market="BTC") if s["status"] == "CLOSED")
+    asyncio.run(eng.scan_market(MARKET_BY_KEY[coin]))
+    old = next(s for s in store.signals(market=coin) if s["status"] == "CLOSED")
     row = {k: v for k, v in old.items() if k != "id"}
-    row.update(uid="BTC:open", mode="live", status="OPEN", exit_ts=None, exit_reason=None)
+    row.update(uid=f"{coin}:open", mode="live", status="OPEN", exit_ts=None, exit_reason=None)
     oid = store.insert_signal(row)
-    row.update(uid="BTC:pend", params={"wb_gate": 90, "wb_pending": True, "paper_if_pass": True})
+    row.update(uid=f"{coin}:pend", params={"wb_gate": 90, "wb_pending": True, "paper_if_pass": True})
     pid = store.insert_signal(row)
-    before = {s["id"] for s in store.signals(market="BTC", include_hidden=True)}
+    before = {s["id"] for s in store.signals(market=coin, include_hidden=True)}
     # 刪掉一筆已結束的：沒停發的話，重掃會把它補回來
-    gone = next(s["id"] for s in store.signals(market="BTC") if s["mode"] == "backtest")
+    gone = next(s["id"] for s in store.signals(market=coin) if s["mode"] == "backtest")
     store.conn.execute("DELETE FROM signals WHERE id=?", (gone,))
     monkeypatch.setattr(em, "SIGNAL_OFF", mk.SIGNAL_OFF)
     asyncio.run(eng.scan_all())
-    assert {s["id"] for s in store.signals(market="BTC", include_hidden=True)} == before - {gone}
+    assert {s["id"] for s in store.signals(market=coin, include_hidden=True)} == before - {gone}
     assert store.signal(oid)["status"] == "CLOSED" and store.signal(oid)["exit_reason"] == old["exit_reason"]
     p = store.signal(pid)["params"]
     assert p["wb_pending"] is False and p["wb_pass"] is False and not p.get("paper")
-    st = store.market_status()["BTC"]
+    st = store.market_status()[coin]
     assert st["ticker"]["price"] and st["panel"]["doors"][3]["text"] == "只看盤，不發訊號"
     assert store.signals(market="ETH")
 
