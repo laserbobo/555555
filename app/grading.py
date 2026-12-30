@@ -14,6 +14,9 @@ from app.indicators import Candle
 # TP1 出場比例（使用者 2026-12-10：「有 TP2 的單，TP1 一律固定出 70%」，剩下 30% 保本後等 TP2）。
 # 只影響有 TP2 的方案 half_tp1_be_tp3；沒有 TP2 的 half_tp1_trail（Vegas、超級趨勢）仍出一半。
 TP1_FRAC_WITH_TP2 = 0.7
+# 沒有 TP2、但 TP1 出 70% 的方案（使用者 2026-12-31「改70吧」）：只給新的雷達小幣 Vegas 單；其餘規則同 half_tp1_trail。
+# 用獨立的方案名稱，已開的 half_tp1_trail 舊單照開倉時的 50% 走完。
+RADAR_EXIT_PLAN = "tp1_70_trail"
 TP1_FRAC_LEGACY = 0.5   # 舊規則（50%），回測對照用
 
 
@@ -23,7 +26,7 @@ def tp1_fraction(exit_plan: str | None, tp1_frac: float | None = None) -> float:
         return 1.0
     if tp1_frac is not None:
         return tp1_frac
-    if exit_plan == "half_tp1_be_tp3":
+    if exit_plan in ("half_tp1_be_tp3", RADAR_EXIT_PLAN):
         return TP1_FRAC_WITH_TP2
     return 0.5
 

@@ -26,7 +26,7 @@ from app.flows import fetch_flow, fetch_liq
 from app.resonance import fetch_mtf
 from app.cvd import fetch_cvd
 from app import radar
-from app.markets import MARKET_BY_KEY, MARKETS, NO_SIGNAL, RETIRED_BY_KEY, SHOW_ALTS, SIGNAL_OFF, off_page, set_watchlist
+from app.markets import MARKET_BY_KEY, MARKETS, NO_SIGNAL, RETIRED_BY_KEY, SHOW_ALTS, SHOW_RADAR_TAB, SIGNAL_OFF, off_page, set_watchlist
 from app.metrics import as_ret, float_pnl, summarise, tp1_realized
 from app.sources.binance import BinanceSource
 from app.sources.bybit import BybitSource
@@ -170,7 +170,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
         engine = Engine(settings, store, sources, notifier=notifier,
                         flow_fetcher=flow_fetcher, flow_notifier=notifier.flow, liq_fetcher=liq_fetcher,
                         mtf_fetcher=mtf_fetcher, cvd_fetcher=cvd_fetcher,
-                        executor=None if settings.demo_mode else trader)
+                        executor=None if settings.demo_mode else trader,
+                        radar_gate=None if settings.demo_mode else trader.radar_gate)
         state["engine"] = engine
         engine.restore_radar_markets()
 
@@ -348,6 +349,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             "validation": _validation(store),
             "ticks": market_ticks(store),
             "show_alts": SHOW_ALTS,
+            "show_radar_tab": SHOW_RADAR_TAB,
             "markets": [{"key": m.key, "name": m.name, "group": m.group, "note": m.note, "kind": m.kind,
                          "signal_off": m.key in SIGNAL_OFF, "status": status.get(m.key)} for m in MARKETS
                         if SHOW_ALTS or m.kind != "radar"],
@@ -801,7 +803,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                         c1 = store.load_candles(src, market, "1h", 1200)
                 except Exception as e:  # noqa: BLE001
                     log.warning("chart 1h %s: %s", market, e)
-        sigs = [] if m.kind == "chart" else [x for x in store.signals(market=market) if x["mode"] != "late"]   # 即時與歷史回測訊號都標（回測的用空心標記）；遲到的不顯示（2026-12-11）
+        sigs = [] if m.kind == "chart" else [x for x in store.signals(market=market) if x["mode"] != "late"
+                                             and not off_page(market, x.get("params"))]   # 即時與歷史回測訊號都標（回測的用空心標記）；遲到的不顯示（2026-12-11）
         payload = chart_payload(tf, c4, c1, sigs, bars, now, STRATEGY_NAMES)
         if m.kind == "chart":  # 只看圖的標的（黃金、原油）不跑策略，不畫策略均線
             payload["vegas"] = None

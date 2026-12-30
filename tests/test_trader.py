@@ -102,10 +102,10 @@ class FakeEx:
         raise AssertionError(f"unexpected {method} {path}")
 
 
-def S(**kw):   # 小幣策略 v0.4.162 起全停；這裡放回 model_f，讓小幣下單規則仍有測試（恢復時可用）
+def S(**kw):
     # 機制測試固定用 2000 × 5（價格 100 → 100 顆，好算）；實際預設金額見 test_core_default_size_and_daily_limit
     base = Settings(data_dir="/tmp", trade_enabled=True, binance_api_key="k", binance_api_secret="s",
-                    trade_radar_strategies=("model_f",), trade_margin_u=2000.0)
+                    trade_margin_u=2000.0, trade_radar_margin_u=2000.0)
     return replace(base, **kw)
 
 
@@ -128,6 +128,12 @@ def sig(**kw):
          "params": {"paper": True, "mtf": {"n": 3, "of": 4}, "cvd": {"word": "有利", "text": "x"}}}
     d.update(kw)
     return d
+
+
+def rsig(**kw):
+    """小幣：Vegas＋量能、做空、共振 4/4（v0.4.165 的規則）。"""
+    return sig(**{"market": "PEPE", "strategy": "vegas_vol", "direction": "SHORT", "stop": 105.0, "tp1": 90.0, "tp3": 80.0,
+                  "params": {"paper": True, "mtf": {"n": 4, "of": 4, "tag": "新空增倉"}, "cvd": {"word": "有利", "text": "x"}}, **kw})
 
 
 class M:
@@ -457,16 +463,17 @@ def test_stop_5_to_10pct_half_margin_over_10_skipped():
     assert t.rows()[0]["status"] == "SKIPPED" and "現價" in t.rows()[0]["reason"] and ex.pos == 0
     ex = FakeEx()                                                   # 小幣也減半
     t, _, msgs = mk(ex)
-    run(t.execute(sig(market="PEPE", strategy="model_f", stop=94.0), Radar()))
-    assert t.rows()[0]["status"] == "OPEN" and ex.pos == 50 and "1,000 U" in msgs[-1]
+    run(t.execute(rsig(stop=106.0), Radar()))
+    assert t.rows()[0]["status"] == "OPEN" and ex.pos == -50 and "1,000 U" in msgs[-1]
 
 
 def test_core_default_size_and_daily_limit(monkeypatch):
-    # 使用者 2026-12-31：主幣每筆 15000 U（3000 × 5），止損 > 5% 減半 7500 U；當日虧損上限 2100 U；小幣金額不變
-    for k in ("TRADE_MARGIN_U", "TRADE_RADAR_MARGIN_U", "TRADE_DAILY_LOSS_U", "TRADE_LEVERAGE"):
+    # 使用者 2026-12-31：主幣每筆 15000 U（3000 × 5），止損 > 5% 減半 7500 U；當日虧損上限 2100 U；小幣同額（v0.4.165）
+    monkeypatch.setenv("TRADE_RADAR_MARGIN_U", "1500")   # 主機可能還有的舊值，不再讀
+    for k in ("TRADE_MARGIN_U", "TRADE_ALT_MARGIN_U", "TRADE_DAILY_LOSS_U", "TRADE_LEVERAGE"):
         monkeypatch.delenv(k, raising=False)
     d = load_settings()
-    assert (d.trade_margin_u, d.trade_leverage, d.trade_radar_margin_u, d.trade_daily_loss_u) == (3000, 5, 2000, 2100)
+    assert (d.trade_margin_u, d.trade_leverage, d.trade_radar_margin_u, d.trade_daily_loss_u) == (3000, 5, 3000, 2100)
     s = S(trade_margin_u=d.trade_margin_u)
     for stop, pos, margin in ((95.0, 150, "3,000 U"), (94.0, 75, "1,500 U"), (89.0, 0, None)):
         ex = FakeEx(mark=100.0)
@@ -485,49 +492,8 @@ def test_would_size_keeps_old_core_records():
     t, _, _ = mk(FakeEx(), S(trade_margin_u=3000.0))
     assert t._would_size("ETH", 100, 95, T0 - 1) == 10000 and t._would_size("ETH", 100, 92, T0 - 1) == 5000
     assert t._would_size("ETH", 100, 95, T0) == 15000 and t._would_size("ETH", 100, 92, T0) == 7500
-    assert t._would_size("PEPE", 100, 95, T0) == 10000
-
-
-def test_radar_other_strategies_not_traded():
-    for st in ("macd_div", "supertrend"):
-        ex = FakeEx()
-        t, _, _ = mk(ex)
-        assert run(t.execute(sig(market="PEPE", strategy=st), Radar())) is None and t.rows() == [] and ex.calls == []
-
-
-@pytest.mark.parametrize("plan,tp3,tp1_qty", [("half_tp1_be_tp3", 120.0, 70), ("full_at_tp1", None, 100)])
-def test_radar_model_f_trades(plan, tp3, tp1_qty):
-    # 使用者 2026-12-28：小幣 F 也下實單；有 TP2 的 TP1 出 70%，沒有的 TP1 全出
-    ex = FakeEx()
-    t, _, msgs = mk(ex)
-    run(t.execute(sig(market="PEPE", strategy="model_f", exit_plan=plan, tp3=tp3), Radar()))
-    r = t.rows()[0]
-    assert r["status"] == "OPEN" and ex.pos == 100 and "2,000 U" in msgs[-1]
-    assert t.summary()["radar_strategy_names"] == ["F 單邊趨勢延續"]
-    assert r["tp1_qty"] == tp1_qty and ("tp3" in r["orders"]) == (tp3 is not None) and "sl" in r["orders"]
-
-
-def test_radar_model_f_uses_radar_limits():
-    bad_cvd = {"paper": True, "mtf": {"n": 0, "of": 4}, "cvd": {"word": "不利"}}
-    adverse = {"paper": True, "mtf": {"n": 4, "of": 4, "tag": "新空增倉"}, "cvd": {"word": "中性"}}
-    low_mtf = {"paper": True, "mtf": {"n": 0, "of": 4}, "cvd": {"word": "中性"}}
-    for kw, funding, status, pos in (({"params": low_mtf}, 0.0005, "OPEN", 100), ({}, 0.00051, "SKIPPED", 0),
-                                     ({"params": bad_cvd}, 0.0, "SKIPPED", 0), ({"params": adverse}, 0.0, "SKIPPED", 0),
-                                     ({"stop": 94.0}, 0.0, "OPEN", 50), ({"stop": 89.0}, 0.0, "SKIPPED", 0)):
-        ex = FakeEx()
-        t, _, _ = mk(ex, funding=funding)
-        run(t.execute(sig(market="PEPE", strategy="model_f", **kw), Radar()))
-        assert t.rows()[0]["status"] == status and ex.pos == pos, (kw, funding, t.rows()[0]["reason"])
-
-
-def test_radar_strategies_env(monkeypatch):
-    monkeypatch.delenv("TRADE_RADAR_STRATEGIES", raising=False)
-    assert load_settings().trade_radar_strategies == ()
-    monkeypatch.setenv("TRADE_RADAR_STRATEGIES", "vegas_vol,model_f,supertrend,macd_div")   # 主機 .env 還寫著舊值：全部略過
-    assert load_settings().trade_radar_strategies == ()
-    t, _, _ = mk(FakeEx(), settings=S(trade_radar_strategies=()))
-    assert run(t.execute(sig(market="PEPE", strategy="model_f"), Radar())) is None and t.rows() == []
-    assert t.summary()["radar"] is False
+    t, _, _ = mk(FakeEx(), S(trade_radar_margin_u=3000.0))
+    assert t._would_size("PEPE", 100, 95, T0 - 1) == 10000 and t._would_size("PEPE", 100, 95, T0) == 15000
 
 
 def test_page_hides_alt_rows_but_never_open_positions():
@@ -550,56 +516,6 @@ def test_page_hides_alt_rows_but_never_open_positions():
     assert (d["n"], d["u"], d["alt_n"], d["alt_u"]) == (2, 20.0, 1, -30.0)
 
 
-def test_radar_vegas_vol_not_traded():
-    """JIM 2026-12-31：雷達小幣停用 Vegas＋量能，不下、也不記一列。"""
-    ex = FakeEx()
-    t, _, _ = mk(ex)
-    assert run(t.execute(sig(market="PEPE", strategy="vegas_vol"), Radar())) is None and t.rows() == [] and ex.pos == 0
-
-
-def test_radar_trades_with_2000_margin():
-    ex = FakeEx()
-    t, _, msgs = mk(ex)
-    rid = run(t.execute(sig(market="PEPE", strategy="model_f"), Radar()))
-    r = t.rows()[0]
-    assert rid and r["status"] == "OPEN" and r["symbol"] == "PEPEUSDT"
-    assert ex.pos == 100   # 2000 U × 5 倍 / 100
-    assert "2,000 U" in msgs[-1]
-
-
-def test_radar_ignores_mtf_but_core_does_not():
-    # 使用者 2026-12-21：小幣不看多周期共振；主幣要 ≥ 2/4
-    low = {"paper": True, "mtf": {"n": 1, "of": 4}, "cvd": {"word": "中性"}}
-    ex = FakeEx()
-    t, _, _ = mk(ex)
-    run(t.execute(sig(market="PEPE", strategy="model_f", params=low), Radar()))
-    assert t.rows()[0]["status"] == "OPEN"
-    ex2 = FakeEx()
-    t2, _, _ = mk(ex2)
-    run(t2.execute(sig(id=2, strategy="macd_div", params=low), M()))
-    r = t2.rows()[0]
-    assert r["status"] == "SKIPPED" and "共振" in r["reason"]
-
-
-@pytest.mark.parametrize("direction,tag,ok", [
-    ("LONG", "新空增倉", False), ("SHORT", "新多增倉", False),
-    ("LONG", "新多增倉", True), ("SHORT", "新空增倉", True),
-    ("LONG", "多頭平倉", True), ("SHORT", "空頭平倉", True), ("LONG", None, True)])
-def test_radar_skips_adverse_mtf(direction, tag, ok):
-    # 使用者 2026-12-22：小幣不看幾個同向，但共振標示「不利」就不下單
-    mtf = {"n": 0, "of": 4, **({"tag": tag} if tag else {})}
-    p = {"paper": True, "mtf": mtf, "cvd": {"word": "中性"}}
-    px = {} if direction == "LONG" else {"stop": 105.0, "tp1": 90.0, "tp3": 80.0}
-    ex = FakeEx()
-    t, _, _ = mk(ex)
-    run(t.execute(sig(market="PEPE", strategy="model_f", direction=direction, params=p, **px), Radar()))
-    r = t.rows()[0]
-    if ok:
-        assert r["status"] == "OPEN"
-    else:
-        assert r["status"] == "SKIPPED" and "共振不利" in r["reason"] and ex.pos == 0
-
-
 @pytest.mark.parametrize("n,tag,ok", [
     (2, "新多增倉", True), (2, "多頭平倉", True), (2, None, True),
     (1, "新多增倉", False), (2, "新空增倉", False), (3, "新空增倉", False)])
@@ -615,46 +531,10 @@ def test_core_mtf_2_and_not_adverse(n, tag, ok):
         assert "共振" in r["reason"] and ex.pos == 0
 
 
-@pytest.mark.parametrize("rate,radar_ok,core_ok", [
-    (0.0001, True, True), (0.0003, True, False), (0.0005, True, False), (0.00051, False, False)])
-@pytest.mark.parametrize("direction", ["LONG", "SHORT"])
-def test_radar_funding_cap_005_core_001(direction, rate, radar_ok, core_ok):
-    px = {} if direction == "LONG" else {"stop": 105.0, "tp1": 95.0, "tp3": 85.0}
-    for market, strategy, m, ok, cap in (("PEPE", "model_f", Radar(), radar_ok, "0.05%"),
-                                         ("BTC", "macd_div", M(), core_ok, "0.01%")):
-        t, _, _ = mk(FakeEx(), funding=rate if direction == "LONG" else -rate)
-        run(t.execute(sig(market=market, strategy=strategy, direction=direction, **px), m))
-        r = t.rows()[0]
-        if ok:
-            assert r["status"] == "OPEN", r["reason"]
-        else:
-            assert r["status"] == "SKIPPED" and f"上限 {cap}" in r["reason"]
-
-
-@pytest.mark.parametrize("hourly,ok", [
-    (0.00001, True), (0.00015, True), (0.00016, False), (-0.00015, True), (-0.00016, False), (-0.02, False)])
-@pytest.mark.parametrize("direction", ["LONG", "SHORT"])
-def test_radar_hourly_settlement_cap_0015(direction, hourly, ok):
-    # 使用者 2026-12-22：每小時結算的小幣可下，每小時單次費率不分方向 ≤ 0.015%（負值＝順向，同樣受限）；主幣仍跳過
-    px = {} if direction == "LONG" else {"stop": 105.0, "tp1": 95.0, "tp3": 85.0}
-    rate = hourly if direction == "LONG" else -hourly
-    for market, strategy, m in (("PEPE", "model_f", Radar()), ("BTC", "macd_div", M())):
-        t, _, _ = mk(FakeEx(), funding=rate)
-        t._ivs, t._ivs_at = {"BTCUSDT": 1, **{x: 1 for x in Radar.symbols.values()}}, t.now_fn()
-        run(t.execute(sig(market=market, strategy=strategy, direction=direction, **px), m))
-        r = t.rows()[0]
-        if market == "BTC":
-            assert r["status"] == "SKIPPED" and "每 1 小時結算" in r["reason"]
-        elif ok:
-            assert r["status"] == "OPEN", r["reason"]
-        else:
-            assert r["status"] == "SKIPPED" and "上限 ±0.015%" in r["reason"]
-
-
 def test_radar_off():
     ex = FakeEx()
     t, _, _ = mk(ex, settings=S(trade_radar=False))
-    assert run(t.execute(sig(market="PEPE", strategy="model_f"), Radar())) is None and t.rows() == []
+    assert run(t.execute(rsig(), Radar())) is None and t.rows() == []
 
 
 def test_radar_not_listed_or_not_trading_skipped():
@@ -664,7 +544,7 @@ def test_radar_not_listed_or_not_trading_skipped():
 
         class R(Radar):
             symbols = {"binance": sym}
-        run(t.execute(sig(market=sym[:-4], strategy="model_f"), R()))
+        run(t.execute(rsig(market=sym[:-4]), R()))
         r = t.rows()[0]
         assert r["status"] == "SKIPPED" and sym in r["reason"] and ex.pos == 0
 
@@ -673,12 +553,12 @@ def test_radar_qty_over_max_or_coarse_tick_skipped():
     ex = FakeEx()
     ex.max_qty = "10"
     t, _, _ = mk(ex)
-    run(t.execute(sig(market="PEPE", strategy="model_f"), Radar()))
+    run(t.execute(rsig(), Radar()))
     assert t.rows()[0]["status"] == "SKIPPED" and "上限" in t.rows()[0]["reason"] and ex.pos == 0
     ex = FakeEx()
     ex.tick = "1"
     t, _, _ = mk(ex)
-    run(t.execute(sig(market="PEPE", strategy="model_f"), Radar()))
+    run(t.execute(rsig(), Radar()))
     assert t.rows()[0]["status"] == "SKIPPED" and "精度" in t.rows()[0]["reason"] and ex.pos == 0
 
 
@@ -687,7 +567,7 @@ def test_watchlist_not_traded():
         kind = "watch"
     ex = FakeEx()
     t, _, _ = mk(ex)
-    assert run(t.execute(sig(market="PEPE", strategy="model_f"), W())) is None and ex.calls == []
+    assert run(t.execute(rsig(), W())) is None and ex.calls == []
 
 
 def test_manual_partial_close_does_not_move_be():
@@ -777,7 +657,7 @@ def test_radar_trades_on_weekend():
     sun = datetime(2026, 12, 20, 15, 0, tzinfo=TAIPEI).timestamp()
     ex = FakeEx()
     t, _, _ = mk(ex, now=sun)
-    assert run(t.execute(sig(market="PEPE", strategy="model_f"), Radar())) and t.rows()[0]["status"] == "OPEN"
+    assert run(t.execute(rsig(), Radar())) and t.rows()[0]["status"] == "OPEN"
 
 
 # ---------------------------------------------------------- 實單即時浮動損益（v0.4.134）
@@ -1295,3 +1175,115 @@ def test_close_all_includes_unconfirmed_entry():
     t, _, _, _ = start(ex)
     ex.query_down = False
     assert run(t.close_all()) == 1 and ex.pos == 0
+
+
+# ---------------------------------------------------------------- 雷達小幣 v0.4.165：只做空、4/4、限制全留
+OLD_ENV = {"TRADE_RADAR_STRATEGIES": "vegas_vol,model_f,supertrend,macd_div", "TRADE_RADAR_MIN_MTF": "0", "TRADE_RADAR_MARGIN_U": "2000"}
+
+
+def _old_env_settings(monkeypatch):
+    for k, v in OLD_ENV.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("TRADE_ALT_MARGIN_U", raising=False)
+    return replace(load_settings(), trade_enabled=True, trade_env="testnet", binance_api_key="k", binance_api_secret="s")
+
+
+def test_radar_rule_not_overridden_by_old_env(monkeypatch):
+    s = _old_env_settings(monkeypatch)
+    assert (s.trade_radar_strategies, s.trade_radar_min_mtf, s.trade_radar_margin_u) == (("vegas_vol",), 4, 3000.0)
+    monkeypatch.setenv("TRADE_RADAR_STRATEGIES", "")   # .env 是空白也照新規則
+    assert load_settings().trade_radar_strategies == ("vegas_vol",)
+    for stop, pos in ((105.0, -150), (106.0, -75), (111.0, 0)):   # 15000 U；止損 > 5% 減半；> 10% 不下
+        ex = FakeEx()
+        t, _, _ = mk(ex, s)
+        run(t.execute(rsig(stop=stop), Radar()))
+        assert ex.pos == pos
+    assert t.summary()["radar_min_mtf"] == 4 and t.summary()["radar_short_only"]
+
+
+@pytest.mark.parametrize("st", ["vegas_vol", "macd_div", "supertrend", "model_f"])
+@pytest.mark.parametrize("d", ["LONG", "SHORT"])
+def test_radar_only_vegas_short(monkeypatch, st, d):
+    """即使設定被改壞（策略名單全開、門檻 0），做多與其他策略也不下、不記一列。"""
+    s = replace(_old_env_settings(monkeypatch), trade_radar_strategies=("vegas_vol", "macd_div", "supertrend", "model_f"), trade_radar_min_mtf=0)
+    ex = FakeEx()
+    t, _, _ = mk(ex, s)
+    px = {} if d == "SHORT" else {"stop": 95.0, "tp1": 110.0, "tp3": 120.0}
+    run(t.execute(rsig(strategy=st, direction=d, **px), Radar()))
+    if (st, d) == ("vegas_vol", "SHORT"):
+        assert ex.pos == -150
+    else:
+        assert ex.pos == 0 and ex.calls == [] and t.rows() == []
+
+
+@pytest.mark.parametrize("p,funding,interval,ok", [
+    ({}, 0.0, 8, True), ({}, -0.0005, 8, True), ({}, -0.00051, 8, False), ({}, 0.01, 8, True),
+    ({}, 0.00015, 1, True), ({}, -0.00015, 1, True), ({}, 0.00016, 1, False), ({}, -0.00016, 1, False),
+    ({"mtf": {"n": 3, "of": 4}}, 0.0, 8, False), ({"mtf": {"n": 0, "of": 4}}, 0.0, 8, False), ({"mtf": None}, 0.0, 8, False),
+    ({"mtf": {"n": 4, "of": 4, "tag": "新多增倉"}}, 0.0, 8, False),
+    ({"cvd": {"word": "不利"}}, 0.0, 8, False), ({"cvd": {"word": "中性"}}, 0.0, 8, True), ({"cvd": None}, 0.0, 8, False)])
+def test_radar_gate_same_as_live_order(p, funding, interval, ok):
+    """訊號檢查（radar_gate）和實單用同一組條件，結果一致。"""
+    ex = FakeEx()
+    t, _, _ = mk(ex, S(trade_radar_min_mtf=0), funding=funding)
+    t._ivs, t._ivs_at = {"PEPEUSDT": interval}, t.now_fn()
+    x = rsig()
+    x["params"] = {**x["params"], **p}
+    why, retry = run(t.radar_gate(x, "PEPEUSDT"))
+    assert (why is None) == ok and retry == (p.get("mtf", 1) is None or p.get("cvd", 1) is None)
+    run(t.execute(x, Radar()))
+    assert ex.pos == (-100 if ok else 0) and t.rows()[0]["status"] == ("OPEN" if ok else "SKIPPED")
+
+
+def test_radar_gate_tick_direction_and_query_failure():
+    ex = FakeEx()
+    ex.tick = "1"
+    t, _, _ = mk(ex)
+    assert "精度" in run(t.radar_gate(rsig(), "PEPEUSDT"))[0]
+    assert run(t.radar_gate(rsig(direction="LONG"), "PEPEUSDT")) == ("雷達小幣只做空", False)
+    t, _, _ = mk(FakeEx())
+
+    async def boom(symbol):
+        raise RuntimeError("x")
+    t._funding = boom
+    assert run(t.radar_gate(rsig(), "PEPEUSDT"))[1] is True
+
+
+def test_page_rows_show_only_new_rule_alts():
+    t, store, _ = mk(FakeEx())
+    ids = []
+    for i, prm in enumerate(({"radar_paper": True}, {"radar_paper": True, "radar_pass": True})):
+        sid = store.insert_signal({"uid": f"u{i}", "market": "WIF", "strategy": "vegas_vol", "strategy_version": "v", "direction": "SHORT",
+                                   "tf": "4h", "source": "binance", "bar_ts": i, "bar_close_ts": i, "detected_at": i, "mode": "live",
+                                   "entry": 100.0, "stop": 105.0, "tp1": 90.0, "tp2": None, "tp3": None, "exit_plan": "half_tp1_trail",
+                                   "max_hold_bars": 180, "reasons": [], "params": prm, "costs": {}})
+        store.conn.execute("INSERT INTO live_trades(signal_id,market,symbol,direction,env,status,reason,created_at,orders,pnl_u,fee_u)"
+                           " VALUES(?,?,?,?,?,?,?,?,?,?,?)", (sid, "WIF", "WIFUSDT", "SHORT", t.env, "CLOSED", "", i, "{}", 10.0, 1.0))
+        ids.append(sid)
+    assert [r["signal_id"] for r in t.page_rows()] == [ids[1]]
+    d = t.totals()["done"]
+    assert (d["n"], d["u"], d["alt_n"], d["alt_u"]) == (2, 20.0, 1, 10.0)
+
+
+@pytest.mark.parametrize("plan,q1", [("tp1_70_trail", 70), ("half_tp1_trail", 50)])
+def test_radar_tp1_70_new_plan_old_stays_50(plan, q1):
+    """JIM 2026-12-31「改70吧」：新小幣單 TP1 出 70%、其餘保本；舊方案的單仍 50%。模擬單、實單、通知文字一致。"""
+    from app.alerts import _tp1_share, exit_rule
+    from app.grading import grade
+    from app.indicators import Candle
+    ex = FakeEx()
+    t, store, _ = mk(ex)
+    x = rsig(exit_plan=plan, tp3=None, max_hold_bars=180, tf="4h")
+    store.signal = lambda i: x
+    run(t.execute(x, Radar()))
+    r = t.rows()[0]
+    assert ex.pos == -100 and r["tp1_qty"] == q1 and "tp3" not in r["orders"]
+    ex.pos += q1                          # TP1 成交
+    ex.algos.pop(r["orders"]["tp1"]["id"])
+    run(t.reconcile())
+    assert t.rows()[0]["be_moved"] == 1
+    assert [p["triggerPrice"] for p in ex.algos.values() if p["type"] == "STOP_MARKET"] == ["100.00"]
+    bars = [Candle(0, 100, 101, 89, 91, 1), Candle(14400, 91, 101, 90, 100, 1)]   # 到 TP1（2R）後回到進場價
+    o = grade("SHORT", 100.0, 105.0, 90.0, None, None, plan, 180, bars, 14400, S().costs)
+    assert o.exit_reason == "BE" and o.gross_r == pytest.approx(2 * q1 / 100)
+    assert _tp1_share(x) == f"・出 {q1}%" and ("70%" in exit_rule(x)) == (q1 == 70)

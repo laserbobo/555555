@@ -16,7 +16,7 @@ class Signal:
     tp1: float
     tp2: float | None
     tp3: float | None
-    exit_plan: str            # full_at_tp1 / half_tp1_be_tp3 / half_tp1_trail
+    exit_plan: str            # full_at_tp1 / half_tp1_be_tp3 / half_tp1_trail / tp1_70_trail（雷達小幣）
     max_hold_bars: int
     reasons: list[str] = field(default_factory=list)
     params: dict = field(default_factory=dict)

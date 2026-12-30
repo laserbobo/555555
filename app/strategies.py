@@ -446,11 +446,23 @@ PAPER_STRATEGIES = {"vegas_vol", "supertrend", "model_f", "macd_div"}
 # 已經開的單照常追蹤到出場。主幣與自選幣不受影響。
 # 使用者 2026-12-31（TPE）：雷達小幣也停 Vegas＋量能（套實單限制的回測與已結束的模擬單都虧）。
 # 同日稍晚「都停掉吧」：F、超級趨勢也停，雷達小幣不再有任何策略。
-RADAR_OFF_STRATEGIES = {"macd_div", "vegas_vol", "model_f", "supertrend"}
+# v0.4.165（使用者 2026-12-31「只做空、4/4、限制都留 小幣這樣回歸上線好了」）：只恢復 Vegas＋量能，而且只做空、
+# 多周期共振 4/4，並通過小幣實單的全部限制；訊號、模擬單、通知、實單同一組條件（見 radar_rule_reason、Trader.radar_gate）。
+RADAR_OFF_STRATEGIES = {"macd_div", "model_f", "supertrend"}
+RADAR_STRATEGY, RADAR_DIRECTION, RADAR_MIN_MTF = "vegas_vol", "SHORT", 4
 # 雷達小幣停用策略中，已結束的舊紀錄也要隱藏的；Vegas＋量能的舊紀錄與損益保留顯示（使用者沒有要求隱藏）
 RADAR_HIDDEN_STRATEGIES = {"macd_div"}
 # 使用者 2026-12-26：主幣（kind=core）不再用這些策略，做法同上；自選幣照做。
 CORE_OFF_STRATEGIES = {"vegas_vol"}
+
+
+def radar_rule_reason(sig: dict) -> str | None:
+    """雷達小幣的基本規則（寫死，不讀 .env，舊設定蓋不掉）：只做 Vegas＋量能、只做空。符合回 None。"""
+    if sig.get("strategy") != RADAR_STRATEGY:
+        return "雷達小幣只做 Vegas＋量能出場"
+    if sig.get("direction") != RADAR_DIRECTION:
+        return "雷達小幣只做空"
+    return None
 
 
 def off_strategies(kind: str) -> set:

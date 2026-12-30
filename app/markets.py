@@ -84,8 +84,11 @@ SIGNAL_OFF: frozenset[str] = frozenset({"BTC", "SOL", "XRP"})
 CHART_ONLY: frozenset[str] = frozenset(m.key for m in CORE if m.kind == "chart")
 
 # 使用者 2026-12-31「把小幣雷達也先移除頁面」「網頁只留主幣的」：雷達小幣的分頁、持倉、訊號、統計、通知、舊紀錄都不顯示。
-# 資料庫照留、雷達照掃、已開的單照追蹤；例外是還沒平倉的實單（真錢），仍列在「自動下單」。要恢復時改回 True。
-SHOW_ALTS = False
+# 資料庫照留、雷達照掃、已開的單照追蹤；例外是還沒平倉的實單（真錢），仍列在「自動下單」。
+# v0.4.165（2026-12-31「小幣這樣回歸上線好了」）：True＝顯示新規則（params.radar_pass）的小幣單與統計；
+# 更早的小幣紀錄仍隱藏。雷達掃描分頁另外由 SHOW_RADAR_TAB 控制，維持不顯示。
+SHOW_ALTS = True
+SHOW_RADAR_TAB = False
 
 # MARKETS／MARKET_BY_KEY 會被 set_watchlist() 就地擴充（其他模組 import 的是同一個物件）
 MARKETS: list[Market] = list(CORE)
@@ -114,8 +117,9 @@ def alt_record(market: str, radar_paper: bool = False) -> bool:
 
 
 def off_page(market: str, params: dict | None = None) -> bool:
-    """網頁不顯示：只看圖表的標的（黃金、原油）的舊紀錄，以及雷達小幣（SHOW_ALTS=False 時）。"""
-    return market in CHART_ONLY or (not SHOW_ALTS and alt_record(market, bool((params or {}).get("radar_paper"))))
+    """網頁不顯示：只看圖表的標的（黃金、原油）的舊紀錄，以及不是新規則（radar_pass）的雷達小幣紀錄。"""
+    p = params or {}
+    return market in CHART_ONLY or (alt_record(market, bool(p.get("radar_paper"))) and not (SHOW_ALTS and p.get("radar_pass")))
 
 
 def set_watchlist(coins: list[str], limit: int) -> list[str]:

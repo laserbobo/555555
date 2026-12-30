@@ -154,6 +154,8 @@ class Store:
             return rows
         if self.hidden_record is not None:
             rows = [x for x in rows if not self.hidden_record(x)]
+        # 雷達小幣（v0.4.165）：還在檢查或沒通過小幣條件的不算訊號，不顯示
+        rows = [x for x in rows if not ((x.get("params") or {}).get("radar_gate") and not (x.get("params") or {}).get("radar_pass"))]
         # 評分門檻策略：等待確認中或沒過門檻的訊號不算訊號，不顯示
         return [x for x in rows if not ((x.get("params") or {}).get("wb_gate") and not (x.get("params") or {}).get("wb_pass"))]
 

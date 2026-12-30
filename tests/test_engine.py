@@ -197,7 +197,9 @@ def test_radar_has_no_macd_signals_but_tracks_open_ones(tmp_path):
     assert [s["id"] for s in store.signals(market="RDR", strategy="macd_div")] == [old_id]
     done = store.signal(old_id)
     assert (done["status"], done["exit_reason"], done["net_r"]) == (old["status"], old["exit_reason"], old["net_r"])
-    assert others and {s["strategy"] for s in store.signals(market="RDR", include_hidden=True)} == {"macd_div"}   # 2026-12-31 雷達策略全停
+    # v0.4.165：雷達只恢復 Vegas＋量能，且只做空
+    rest = [s for s in store.signals(market="RDR", include_hidden=True) if s["id"] != old_id]
+    assert others and {(s["strategy"], s["direction"]) for s in rest} <= {("vegas_vol", "SHORT")}
 
 
 def test_radar_open_f_and_supertrend_tracked_but_pending_confirm_dropped(tmp_path):
@@ -221,11 +223,11 @@ def test_radar_open_f_and_supertrend_tracked_but_pending_confirm_dropped(tmp_pat
     assert (done["status"], done["exit_reason"], done["net_r"]) == (old["status"], old["exit_reason"], old["net_r"])
     p = store.signal(pend_id)["params"]
     assert not p["wb_pending"] and not p["wb_pass"] and not p["paper"]
-    assert {s["id"] for s in store.signals(market="RDR", include_hidden=True)} == {old_id, pend_id}
+    assert {s["id"] for s in store.signals(market="RDR", include_hidden=True) if s["strategy"] != "vegas_vol" or s["id"] == old_id} == {old_id, pend_id}
 
 
-def test_core_and_radar_have_no_vegas_vol_and_open_ones_are_tracked(tmp_path):
-    """JIM 2026-12-26 主幣、2026-12-31 雷達小幣不做 Vegas＋量能；自選幣照做；停用前開的單追蹤到出場。"""
+def test_core_has_no_vegas_vol_radar_short_only_and_open_ones_are_tracked(tmp_path):
+    """主幣不做 Vegas＋量能（2026-12-26）、雷達小幣只做空（2026-12-31）；自選幣照做；停用前開的多單追蹤到出場。"""
     from dataclasses import replace
     from app.markets import MARKET_BY_KEY
     eng, store = make(tmp_path, {"demo": DemoSource(lambda: NOW)}, ("demo",))
@@ -237,7 +239,8 @@ def test_core_and_radar_have_no_vegas_vol_and_open_ones_are_tracked(tmp_path):
         row.update(uid=f"{m.key}:old", market=m.key, mode="live", status="OPEN", exit_ts=None, exit_reason=None)
         old_id = store.insert_signal(row)
         asyncio.run(eng.scan_market(m))
-        assert [s["id"] for s in store.signals(market=m.key, strategy="vegas_vol", include_hidden=True)] == [old_id]
+        new = [s for s in store.signals(market=m.key, strategy="vegas_vol", include_hidden=True) if s["id"] != old_id]
+        assert (not new) if m is core else {s["direction"] for s in new} <= {"SHORT"}
         done = store.signal(old_id)
         assert (done["status"], done["exit_reason"], done["net_r"]) == (old["status"], old["exit_reason"], old["net_r"])
     assert store.signals(market="ETH", strategy="supertrend") or store.signals(market="ETH", strategy="model_f")
@@ -275,10 +278,9 @@ def test_disabled_strategy_records_hidden_from_page_and_stats(tmp_path):
         d = c.get("/api/summary").json()
         assert {x["id"] for x in d["recent"]} == shown
         assert d["summary"]["closed"] == 1 and d["by_strategy"]["vegas_vol"]["closed"] == 0
-        assert d["radar_paper"] is None and d["summary"]["open"] == 1
+        assert d["radar_paper"]["summary"]["closed"] == d["radar_paper"]["summary"]["open"] == 0 and d["summary"]["open"] == 1
         ov = c.get("/api/overview").json()
-        assert not ov["show_alts"] and "PEPE" not in {m["key"] for m in ov["markets"]} and {"BTC", "ETH", "XAU", "CL"} <= {m["key"] for m in ov["markets"]}
-        assert "小幣雷達" not in c.get("/api/health").text
+        assert ov["show_alts"] and not ov["show_radar_tab"] and {"BTC", "ETH", "XAU", "CL"} <= {m["key"] for m in ov["markets"]}
         assert not [f for f in c.get("/api/flows").json()["flows"] if f["market"].startswith("radar:")]
         assert not [x for x in c.get("/api/feed").json()["items"] if x["type"] == "flow"]
         op_ = c.get("/api/open").json()
@@ -286,5 +288,106 @@ def test_disabled_strategy_records_hidden_from_page_and_stats(tmp_path):
         assert {x["id"] for x in c.get("/api/feed").json()["items"] if x["type"] == "signal"} == shown
         assert op in {x["id"] for x in c.get("/api/open").json()["positions"]}
         assert [r["strategy"] for r in c.get("/api/scorecard").json()["rows"]] == ["macd_div", "all"]
+        # v0.4.165：新規則（radar_pass）的小幣單顯示並另計；還在檢查或沒通過的不顯示
+        new = add("WIF", "vegas_vol", radar=True)
+        fail = add("WLD", "vegas_vol", "OPEN")
+        store.set_params(new, {"paper": True, "radar_paper": True, "radar_gate": True, "radar_pass": True})
+        store.set_params(fail, {"paper": False, "radar_gate": True, "radar_pass": False})
+        d = c.get("/api/summary").json()
+        assert {x["id"] for x in d["recent"]} == shown | {new}
+        assert d["radar_paper"]["summary"]["closed"] == 1 and d["summary"]["closed"] == 1
     set_radar_markets([])
     assert hidden | alts <= {x["id"] for x in store.signals(include_hidden=True)}
+
+
+def _radar_live(tmp_path, monkeypatch, gate, direction="SHORT", strategy="vegas_vol", mtf=4):
+    """讓雷達小幣在最新收盤出一個訊號，跑一輪掃描；回傳 (engine, store, 送出的單, market)。"""
+    from dataclasses import replace
+    from app import engine as em
+    from app.markets import MARKET_BY_KEY
+    from app.strategies import Signal
+    k = 1 if direction == "SHORT" else -1
+
+    def detect(bars):
+        c = bars[-1]
+        e = c.close
+        return [Signal(strategy, "t", direction, len(bars) - 1, c.ts, e, e * (1 + .04 * k), e * (1 - .05 * k), None, None,
+                       "half_tp1_trail", 180, [], {})]
+    monkeypatch.setattr(em, "STRATEGIES", {strategy: detect})
+    monkeypatch.setattr(em, "EXIT_FLAGS", {})
+    sent = []
+
+    async def fetch_mtf(symbol, d, anchor):
+        return {"n": mtf, "of": 4} if mtf is not None else None
+
+    async def fetch_cvd(symbol, d, anchor):
+        return {"word": "有利", "text": "x"}
+    now = NOW // 14400 * 14400 + 30
+    s = Settings(data_dir=str(tmp_path), sources=("demo",), demo_mode=True)
+    store = Store(s.db_path)
+    store.set_meta("live_since", str(now - 86400))
+    eng = Engine(s, store, {"demo": DemoSource(lambda: now)}, mtf_fetcher=fetch_mtf, cvd_fetcher=fetch_cvd,
+                 notifier=lambda x, c: sent.append(("tg", x["id"])), executor=lambda x, c: sent.append(("order", x["id"])),
+                 radar_gate=gate, now_fn=lambda: eng.t)
+    eng.t = now
+    eng.tracked = replace(MARKET_BY_KEY["ETH"], key="RDR", kind="radar", symbols={"demo": "ETH", "binance": "RDRUSDT"})
+    asyncio.run(eng.scan_market(eng.tracked))
+    return eng, store, sent
+
+
+def _real_gate(store_holder, funding=0.0):
+    from app.trader import Trader
+
+    async def public(path, params):
+        if path.endswith("fundingInfo"):
+            return []
+        if path.endswith("exchangeInfo"):
+            return {"symbols": [{"symbol": "RDRUSDT", "status": "TRADING", "contractType": "PERPETUAL", "quoteAsset": "USDT",
+                                 "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.0001"}]}]}
+        return {"lastFundingRate": str(funding)}
+    return Trader(Settings(), Store(":memory:"), public=public).radar_gate
+
+
+def test_radar_short_4of4_passes_whole_path(tmp_path, monkeypatch):
+    eng, store, sent = _radar_live(tmp_path, monkeypatch, _real_gate(None))
+    x = store.signals(market="RDR")[0]
+    assert x["params"]["paper"] and x["params"]["radar_paper"] and x["params"]["radar_pass"]
+    assert sent == [("tg", x["id"]), ("order", x["id"])]
+    assert x["exit_plan"] == "tp1_70_trail"
+    asyncio.run(eng.scan_market(eng.tracked))
+    assert len(sent) == 2   # 只送一次
+
+
+@pytest.mark.parametrize("kw,funding", [({"mtf": 3}, 0.0), ({"mtf": 0}, 0.0), ({"direction": "LONG"}, 0.0), ({}, -0.001),
+                                        ({"strategy": "macd_div"}, 0.0), ({"strategy": "model_f"}, 0.0), ({"strategy": "supertrend"}, 0.0)])
+def test_radar_others_never_shown_or_sent(tmp_path, monkeypatch, kw, funding):
+    eng, store, sent = _radar_live(tmp_path, monkeypatch, _real_gate(None, funding), **kw)
+    assert store.signals(market="RDR") == [] and sent == []
+    left = store.signals(market="RDR", include_hidden=True)
+    assert all(not x["params"]["paper"] and not x["params"]["radar_pending"] for x in left)
+    assert "RDR" not in eng._live_open_coins()   # 沒通過的不佔掃描名單
+
+
+def test_radar_missing_data_retries_then_gives_up(tmp_path, monkeypatch):
+    eng, store, sent = _radar_live(tmp_path, monkeypatch, _real_gate(None), mtf=None)
+    assert sent == [] and store.signals(market="RDR", include_hidden=True)[0]["params"]["radar_pending"]
+
+    async def ok(symbol, d, anchor):
+        return {"n": 4, "of": 4}
+    late = eng.t + 901
+    eng.t += 300
+    eng.mtf_fetcher = ok
+    asyncio.run(eng.scan_market(eng.tracked))
+    assert len(sent) == 2
+    # 超過 15 分鐘才有資料 → 放棄
+    (tmp_path / "b").mkdir()
+    eng, store, sent = _radar_live(tmp_path / "b", monkeypatch, _real_gate(None), mtf=None)
+    eng.t = late
+    eng.mtf_fetcher = ok
+    asyncio.run(eng.scan_market(eng.tracked))
+    assert sent == [] and store.signals(market="RDR") == []
+
+
+def test_radar_without_gate_fails_closed(tmp_path, monkeypatch):
+    eng, store, sent = _radar_live(tmp_path, monkeypatch, None)
+    assert sent == [] and store.signals(market="RDR") == []

@@ -8,7 +8,7 @@ import time
 from typing import Any, Awaitable, Callable
 
 from app.config import Settings
-from app.grading import grade
+from app.grading import RADAR_EXIT_PLAN, grade
 from app.indicators import Candle
 from app.markets import MARKETS, MARKET_BY_KEY, RETIRED, RETIRED_BY_KEY, SIGNAL_OFF, Market, set_radar_markets
 from app.sources.base import TF_SECONDS, Source, SourceError
@@ -16,7 +16,7 @@ from app.flows import COOLDOWN_SEC, detect_events
 from app.studies import volflat
 from app.state import LIVE_GATES, MAX_STOP_PCT, grade_in, grade_signal, market_state
 from app.store import Store
-from app.strategies import EXIT_FLAGS, LIVE_1H, STRATEGIES, WB_GATES, Signal, off_strategies
+from app.strategies import EXIT_FLAGS, LIVE_1H, RADAR_DIRECTION, STRATEGIES, WB_GATES, Signal, off_strategies
 
 log = logging.getLogger("engine")
 
@@ -56,6 +56,7 @@ class Engine:
                  mtf_fetcher: Callable[[str, str, int], Any] | None = None,
                  cvd_fetcher: Callable[[str, str, int], Any] | None = None,
                  executor: Callable[[dict, dict], Any] | None = None,
+                 radar_gate: Callable[[dict, str], Awaitable[tuple[str | None, bool]]] | None = None,
                  now_fn: Callable[[], float] = time.time):
         self.s = settings
         self.store = store
@@ -67,6 +68,7 @@ class Engine:
         self.mtf_fetcher = mtf_fetcher
         self.cvd_fetcher = cvd_fetcher
         self.executor = executor   # 幣安自動下單（app/trader.py）；和開單通知同一時間、同一批訊號
+        self.radar_gate = radar_gate   # 雷達小幣的完整條件（Trader.radar_gate）；沒有就一律不開（v0.4.165）
         self._notify_queue: list[tuple[int, Market]] = []
         self.now_fn = now_fn
         # 同一時間只掃一個市場：排程掃描與「現價碰到價位就立刻重掃」（watch_exits）不會同時改同一筆單
@@ -263,6 +265,11 @@ class Engine:
             for sig in (() if no_new else detect(bars)):
                 if sig.bar_index < MIN_BARS - 1:
                     continue
+                if market.kind == "radar" and sig.direction != RADAR_DIRECTION:
+                    continue   # 使用者 2026-12-31：雷達小幣只做空，做多不記錄
+                if market.kind == "radar" and sig.exit_plan == "half_tp1_trail":
+                    sig.exit_plan = RADAR_EXIT_PLAN   # 使用者 2026-12-31「改70吧」：TP1 出 70%，其餘 30% 保本後照原規則
+                    sig.reasons = [r.replace("1R 出一半", "1R 出 70%") for r in sig.reasons]
                 bar_close = sig.bar_ts + tf_sec
                 uid = f"{market.key}:{strat}:{sig.strategy_version}:{sig.direction}:{sig.bar_ts}"
                 if any(e["uid"] == uid for e in existing) or uid in deleted:
@@ -296,6 +303,11 @@ class Engine:
                     wb = self._wb_score(market, bars[: sig.bar_index + 1], sig.direction, tf)
                     sig.params = {**sig.params, **g, "wb": wb, "paper": paper, "paper_reason": why, "trial": trial, "radar_paper": radar_paper,
                                   "checks": checks, "score": score, "confidence": conf}
+                    if radar_paper:
+                        # v0.4.165：共振、資金流、資金費率、精度都通過才算訊號（_radar_confirm）；在那之前不顯示、不通知、不開單。
+                        # 沒通過的留在資料庫追蹤到出場，期間同一個幣不再出新訊號，和回測的排單方式相同
+                        sig.params.update({"radar_gate": True, "radar_pending": True, "radar_pass": False, "paper": False,
+                                           "radar_paper": False, "paper_reason": "檢查小幣條件中"})
                     gate = WB_GATES.get(strat)
                     if gate is not None:
                         # 使用者 2026-12-09：這個策略要等下一根 1H 收盤、評分 ≥ gate 才通知與開模擬單；在那之前不顯示
@@ -312,7 +324,7 @@ class Engine:
                 self._grade(stored, bars, index, now, flags, tf_sec, market, forming)  # type: ignore[arg-type]
                 existing[-1] = self.store.signal(new_id)  # type: ignore[assignment]
                 if mode == "live" and (self.notifier is not None or self.executor is not None) \
-                        and not (sig.params or {}).get("wb_gate"):
+                        and not (sig.params or {}).get("wb_gate") and not (sig.params or {}).get("radar_gate"):
                     # 先排隊：等多周期共振附上後再推（_attach_and_flush），推不推的判斷不變
                     self._notify_queue.append((new_id, market))
             for e in self.store.signals(market=market.key, strategy=strat, status="OPEN", include_hidden=True):
@@ -406,6 +418,37 @@ class Engine:
         queue, self._notify_queue = self._notify_queue, []
         for sid, m in queue:
             self._dispatch(sid, m)
+        if market.kind == "radar":
+            try:
+                await self._radar_confirm(market, now)
+            except Exception:  # noqa: BLE001
+                log.exception("radar gate %s", market.key)
+
+    async def _radar_confirm(self, market: Market, now: int) -> None:
+        """雷達小幣新訊號（v0.4.165）：和實單同一組條件全部通過，才顯示、開模擬單、通知、下實單。
+        資料抓不到時，收盤後 15 分鐘內每輪再試；逾時就放棄。"""
+        for x in self.store.signals(market=market.key, mode="live", include_hidden=True):
+            if not (x.get("params") or {}).get("radar_pending"):
+                continue
+            if self.radar_gate is None:
+                why, retry = "沒有小幣條件檢查", False
+            elif now - x["bar_close_ts"] > LATE_GRACE_SEC:
+                why, retry = "收盤 15 分鐘內沒有完成小幣條件檢查", False
+            else:
+                try:
+                    why, retry = await self.radar_gate(x, market.symbols["binance"])
+                except Exception as e:  # noqa: BLE001
+                    log.warning("radar gate %s: %s", market.key, e)
+                    why, retry = f"小幣條件檢查失敗：{e}", True
+            if why and retry:
+                continue
+            p = {**((self.store.signal(x["id"]) or x).get("params") or {}), "radar_pending": False, "radar_pass": why is None,
+                 "paper": why is None, "radar_paper": why is None,
+                 "paper_reason": f"觀察：{why}" if why else "雷達小幣：只做空、共振 4/4、限制全部通過（損益另計）"}
+            self.store.set_params(x["id"], p)
+            log.info("radar gate %s #%s: %s", market.key, x["id"], why or "pass")
+            if why is None:
+                self._dispatch(x["id"], market)
 
     def _dispatch(self, sid: int, market: Market) -> None:
         """開單通知＋自動下單（下單模組自己再檢查 paper、共振、資金流等條件）。"""
@@ -617,6 +660,8 @@ class Engine:
             p = sg.get("params") or {}
             if p.get("wb_gate") and not p.get("wb_pending") and not p.get("wb_pass"):
                 continue   # 沒過評分門檻的超級趨勢單：不顯示、不開單，不必為它保留
+            if p.get("radar_gate") and not p.get("radar_pending") and not p.get("radar_pass"):
+                continue   # 沒通過小幣條件的（v0.4.165）同上
             if sg["mode"] == "live" and k not in out and (k not in MARKET_BY_KEY or MARKET_BY_KEY[k].kind == "radar") \
                     and k not in RETIRED_BY_KEY:
                 out.append(k)

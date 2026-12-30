@@ -97,14 +97,14 @@ class Settings:
     # 使用者 2026-12-21：主幣只下 MACD 柱背離（其他策略照樣通知／模擬單，只是不真的下單）。
     trade_core_strategies: tuple = ("macd_div",)
     trade_radar: bool = True
-    trade_radar_strategies: tuple = ()   # 使用者 2026-12-31：雷達小幣全部停用
-    trade_radar_margin_u: float = 2000.0  # 雷達小幣每筆保證金（× trade_leverage 5 倍＝名目 10000 U；使用者 2026-12-22）
+    trade_radar_strategies: tuple = ("vegas_vol",)   # 使用者 2026-12-31：只做 Vegas＋量能，且只做空（不讀 .env）
+    trade_radar_margin_u: float = 3000.0  # 雷達小幣每筆保證金（× 5 倍＝名目 15000 U；使用者 2026-12-31「資金就走1萬5」）
     trade_max_tick_pct: float = 0.2     # 價格最小跳動超過現價 0.2% 視為精度太粗，跳過
     trade_min_mtf: int = 2              # 主幣多周期共振至少 2/4（使用者 2026-12-22 由 3/4 改）
     trade_radar_funding_max: float = 0.0005  # 雷達小幣的資金費率上限（8h）0.05%；主幣用 trade_funding_max（使用者 2026-12-22）
     # 每 1 小時結算的雷達小幣也下單，但每小時單次費率（不換算）不分方向不得超過 ±0.015%；主幣仍不做 1 小時結算的幣（使用者 2026-12-22）
     trade_radar_1h_funding_max: float = 0.00015
-    trade_radar_min_mtf: int = 0        # 雷達小幣的共振門檻；0＝不看共振（使用者 2026-12-21）
+    trade_radar_min_mtf: int = 4        # 雷達小幣的共振門檻 4/4（使用者 2026-12-31；不讀 .env，下單時也不會低於 4）
     trade_skip_adverse: bool = True     # 共振標示是「不利」就不下單，主幣小幣都一樣（使用者 2026-12-22）
     trade_max_stop_pct: float = 5.0     # 止損距離超過 5% → 實單保證金 × trade_far_stop_size（使用者 2026-12-22 由 8% 改）
     trade_far_stop_size: float = 0.5   # 止損過遠時的倉位比例（使用者 2026-12-21：砍半，主幣小幣都一樣）
@@ -119,13 +119,6 @@ class Settings:
     @property
     def db_path(self) -> str:
         return os.path.join(self.data_dir, "app.db")
-
-
-def _radar_strategies() -> tuple:
-    """雷達小幣下實單的策略。已對雷達小幣停用的策略（不會有新訊號）即使寫在 .env 也略過，頁面才不會顯示成還在下。"""
-    from app.strategies import RADAR_OFF_STRATEGIES
-    names = (x.strip() for x in os.environ.get("TRADE_RADAR_STRATEGIES", "").split(","))
-    return tuple(x for x in names if x and x not in RADAR_OFF_STRATEGIES)
 
 
 def load_settings() -> Settings:
@@ -194,13 +187,13 @@ def load_settings() -> Settings:
         trade_core_strategies=tuple(x.strip() for x in os.environ.get("TRADE_CORE_STRATEGIES", "macd_div").split(",")
                                     if x.strip()),
         trade_radar=_env_bool("TRADE_RADAR", True),
-        trade_radar_strategies=_radar_strategies(),
-        trade_radar_margin_u=_env_float("TRADE_RADAR_MARGIN_U", 2000.0),
+        # 小幣的策略、方向、共振門檻寫死在程式；TRADE_RADAR_STRATEGIES、TRADE_RADAR_MIN_MTF、TRADE_RADAR_MARGIN_U
+        # 是舊規則的設定，v0.4.165 起不再讀，避免主機 .env 的舊值蓋掉新規則。金額要改用 TRADE_ALT_MARGIN_U。
+        trade_radar_margin_u=_env_float("TRADE_ALT_MARGIN_U", 3000.0),
         trade_max_tick_pct=_env_float("TRADE_MAX_TICK_PCT", 0.2),
         trade_min_mtf=_env_int("TRADE_MIN_MTF", 2),
         trade_radar_funding_max=_env_float("TRADE_RADAR_FUNDING_MAX", 0.0005),
         trade_radar_1h_funding_max=_env_float("TRADE_RADAR_1H_FUNDING_MAX", 0.00015),
-        trade_radar_min_mtf=_env_int("TRADE_RADAR_MIN_MTF", 0),
         trade_skip_adverse=_env_bool("TRADE_SKIP_ADVERSE", True),
         trade_max_stop_pct=_env_float("TRADE_MAX_STOP_PCT", 5.0),
         trade_far_stop_size=_env_float("TRADE_FAR_STOP_SIZE", 0.5),

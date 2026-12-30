@@ -107,7 +107,7 @@ def exit_rule(sig: dict) -> str:
     """TP1 之後怎麼出場（與 app/grading.py 一致）。沒有 TP2 的策略寫出實際規則，不編造價位。"""
     plan, hold, long_ = sig.get("exit_plan"), _hold_text(sig), sig["direction"] != "SHORT"
     tail = f"，{hold}" if hold else ""
-    if plan == "half_tp1_trail":
+    if plan in ("half_tp1_trail", "tp1_70_trail"):
         if sig.get("strategy") == "vegas_vol":
             how = ("收盤跌破 Vegas 隧道下緣（爆量 3 倍當根出，否則 6 根 K 線內收不回隧道上方就出）" if long_
                    else "收盤站上 Vegas 隧道上緣（爆量 3 倍當根出，否則 6 根 K 線內跌不回隧道下方就出）")
@@ -115,7 +115,7 @@ def exit_rule(sig: dict) -> str:
             how = "超級趨勢翻空的那根收盤" if long_ else "超級趨勢翻多的那根收盤"
         else:
             how = "出場條件觸發的那根收盤"
-        return f"沒有 TP2：TP1 出一半、止損移到進場價，其餘在{how}出場（還沒到 TP1 就觸發則全部出場）{tail}"
+        return f"沒有 TP2：TP1 出{' 70%' if plan == 'tp1_70_trail' else '一半'}、止損移到進場價，其餘在{how}出場（還沒到 TP1 就觸發則全部出場）{tail}"
     if plan == "full_at_tp1":
         return f"沒有 TP2：到 TP1 全部出場{tail}{'（到期按收盤出場）' if hold else ''}"
     if plan == "half_tp1_be_tp3":

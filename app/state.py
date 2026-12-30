@@ -337,7 +337,7 @@ def space_check(candles: list[Candle], direction: str, sig) -> tuple[bool, str]:
     fails = []
     if r1 < 0.999:
         fails.append(f"TP1 只有 {r1:.2f}R（< 1R）")
-    if sig.exit_plan != "half_tp1_trail" and rf < MIN_RR_FAR:
+    if sig.exit_plan not in ("half_tp1_trail", "tp1_70_trail") and rf < MIN_RR_FAR:
         fails.append(f"最遠目標 {rf:.2f}R（< {MIN_RR_FAR}R）")
     if stop_pct > MAX_STOP_PCT:
         fails.append(f"止損距離 {stop_pct:.1f}%（> {MAX_STOP_PCT}%）")

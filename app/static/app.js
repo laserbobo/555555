@@ -58,7 +58,7 @@ function resultTag(s) {
 }
 
 function renderTabs() {
-  const tabs = [{ key: "", name: "全部" }].concat(state.overview.markets.filter((m) => m.kind !== "chart" && (m.kind !== "radar" || m.key === state.market)).map((m) => ({ key: m.key, name: m.name })), state.overview.show_alts ? [{ key: "RADAR", name: "小幣雷達" }] : []);
+  const tabs = [{ key: "", name: "全部" }].concat(state.overview.markets.filter((m) => m.kind !== "chart" && (m.kind !== "radar" || m.key === state.market)).map((m) => ({ key: m.key, name: m.name })), state.overview.show_radar_tab ? [{ key: "RADAR", name: "小幣雷達" }] : []);
   $("#market-tabs").innerHTML = tabs.map((t) =>
     `<button data-m="${t.key}" class="${t.key === state.market ? "on" : ""}">${esc(t.name)}</button>`).join("");
   $("#market-tabs").querySelectorAll("button").forEach((b) => b.onclick = () => { state.market = b.dataset.m; refresh(); });
@@ -297,9 +297,9 @@ function trailRule(x) {
 function exitRule(x, short) {
   const p = x.exit_plan, hold = holdText(x);
   if (!p) return "";
-  if (p === "half_tp1_trail") {
+  if (p === "half_tp1_trail" || p === "tp1_70_trail") {
     if (short) return `無 TP2・其餘${x.strategy === "vegas_vol" ? "破隧道" : x.strategy === "supertrend" ? "超級趨勢翻向" : "規則"}出場`;
-    return `沒有 TP2：TP1 出一半、止損移到進場價，其餘在${trailRule(x)}出場（還沒到 TP1 就觸發則全部出場）${hold ? "，" + hold : ""}`;
+    return `沒有 TP2：TP1 出${p === "tp1_70_trail" ? " 70%" : "一半"}、止損移到進場價，其餘在${trailRule(x)}出場（還沒到 TP1 就觸發則全部出場）${hold ? "，" + hold : ""}`;
   }
   if (p === "full_at_tp1") return short ? "無 TP2・TP1 全部出場" : `沒有 TP2：到 TP1 全部出場${hold ? "，" + hold + "（到期按收盤出場）" : ""}`;
   const last = targets(x).slice(-1)[0];
@@ -443,10 +443,10 @@ function renderRadarPaper() {
     return `<tr${b ? ' class="b"' : ""}><td>${b ? "<b>" + esc(name) + "</b>" : esc(name)}</td><td>${s.closed} 筆</td><td>${s.open || 0} 筆</td><td>${pct(s.tp1_win_rate)}<div class="sm">勝 ${s.tp1_wins || 0}・負 ${s.tp1_losses || 0}${s.tp1_open_hit ? `（含進行中已碰 TP1 ${s.tp1_open_hit}）` : ""}</div></td>
       <td>${rcell}</td><td>${fcell}</td><td class="${cls(tot)}">${tot === null ? "—" : b ? "<b>" + uR(tot) + "</b>" : uR(tot)}</td></tr>`;
   };
-  el.innerHTML = `<h3 class="h3">雷達小幣模擬單（另計） <small class="mut">（策略通過、止損 ≤ 10% 的雷達小幣也開；這是另一批單，不算進上面的卡片與曲線。勝率：碰到 TP1 就算勝，之後回保本或止損也算勝，進行中但已碰 TP1 的也算；沒碰 TP1 就結束的算負。已實現損益＝已結束的單（照實際出場價）＋進行中單在 TP1 已出場的那一段，都已扣成本；剩餘倉位浮動＝進行中單還沒出場的部分用現價假設平倉，5 秒更新；合計＝已實現＋浮動）</small></h3>
+  el.innerHTML = `<h3 class="h3">雷達小幣模擬單（另計） <small class="mut">（v0.4.165 起的新規則：只做 Vegas＋量能、只做空、共振 4/4，且資金費率、資金流、價格精度都通過、止損 ≤ 10%；到 TP1 出 70%，其餘 30% 止損移到進場價；更早的小幣單不計入。這是另一批單，不算進上面的卡片與曲線。勝率：碰到 TP1 就算勝，之後回保本或止損也算勝，進行中但已碰 TP1 的也算；沒碰 TP1 就結束的算負。已實現損益＝已結束的單（照實際出場價）＋進行中單在 TP1 已出場的那一段，都已扣成本；剩餘倉位浮動＝進行中單還沒出場的部分用現價假設平倉，5 秒更新；合計＝已實現＋浮動）</small></h3>
     <div class="panel"><table class="tbl"><thead><tr><th>策略</th><th>已結束</th><th>進行中</th><th>勝率（碰 TP1 算勝）</th><th>已實現損益（含 TP1 已落袋）</th><th>剩餘倉位浮動</th><th>合計（含浮動）</th></tr></thead><tbody>` +
     (rr.length ? rr.map((t) => rrow(t.name, t.summary)).join("") + (rr.length > 1 ? rrow("雷達合計", rs, true) : "")
-      : '<tr><td colspan="7" class="mut">還沒有雷達小幣模擬單</td></tr>') + "</tbody></table></div>";
+      : '<tr><td colspan="7" class="mut">新規則上線後還沒有小幣單</td></tr>') + "</tbody></table></div>";
 }
 
 function renderTrial(tr, rp) {
@@ -1165,13 +1165,13 @@ function renderTrade(d) {
   const env = s.env === "live" ? "<b class=\"neg\">正式盤</b>" : "測試網";
   const st = s.active ? "<b class=\"pos\">運作中</b>" : "<b class=\"neg\">停止</b>（" + esc(s.blocked || "") + "）";
   $("#trade-head").innerHTML = `${env}｜${st}<br>每筆保證金 ${intU(s.margin_u)} U × ${s.leverage} 倍（${esc(s.margin_mode || "逐倉")}，名目 ${intU(s.notional_u)} U）｜` +
-    `持倉 ${s.open}/${s.max_positions}｜今天已實現 <span class="${cls(s.today_pnl_u)}">${num(s.today_pnl_u)} U</span>（虧損上限 ${intU(s.daily_loss_u)} U，只算整筆結束的單${d.totals && d.totals.done.alt_n ? "；含小幣" : ""}）｜` +
-    `${s.radar ? `雷達小幣只下 ${(s.radar_strategy_names || []).map(esc).join("、")}（每筆 ${intU(s.radar_margin_u)} U × ${s.leverage} 倍）｜` : "只下主幣｜"}止損 ≤ ${s.hard_stop_pct ?? 10}%（超過 ${s.max_stop_pct}% 倉位減半）｜資金費率反向上限${s.radar ? "：主幣" : ""} ${(s.funding_max * 100).toFixed(2)}%${s.radar ? `、小幣 ${((s.radar_funding_max ?? s.funding_max) * 100).toFixed(2)}%` : ""}（8h）${s.radar ? `｜每小時結算的幣：主幣不做、小幣費率不分方向上限 ±${((s.radar_1h_funding_max ?? 0.00015) * 100).toFixed(3)}%（每小時單次）` : "｜不做每小時結算的幣"}｜共振：主幣 ≥ ${s.min_mtf}/4${s.radar ? (s.radar_min_mtf > 0 ? `、小幣 ≥ ${s.radar_min_mtf}/4` : "、小幣不看幾個同向") : ""}${s.skip_adverse ? "；標示不利都不下" : ""}${s.core_weekend_pause ? "｜主幣週末不開單（週六 08:00～週一 05:00）" : ""}`;
+    `持倉 ${s.open}/${s.max_positions}｜今天已實現 <span class="${cls(s.today_pnl_u)}">${num(s.today_pnl_u)} U</span>（虧損上限 ${intU(s.daily_loss_u)} U，只算整筆結束的單${s.radar ? "；主幣小幣合計" : ""}）｜` +
+    `${s.radar ? `雷達小幣只下 ${(s.radar_strategy_names || []).map(esc).join("、")}、只做空、TP1 出 70%（每筆 ${intU(s.radar_margin_u)} U × ${s.leverage} 倍）｜` : "只下主幣｜"}止損 ≤ ${s.hard_stop_pct ?? 10}%（超過 ${s.max_stop_pct}% 倉位減半）｜資金費率反向上限${s.radar ? "：主幣" : ""} ${(s.funding_max * 100).toFixed(2)}%${s.radar ? `、小幣 ${((s.radar_funding_max ?? s.funding_max) * 100).toFixed(2)}%` : ""}（8h）${s.radar ? `｜每小時結算的幣：主幣不做、小幣費率不分方向上限 ±${((s.radar_1h_funding_max ?? 0.00015) * 100).toFixed(3)}%（每小時單次）` : "｜不做每小時結算的幣"}｜共振：主幣 ≥ ${s.min_mtf}/4${s.radar ? (s.radar_min_mtf > 0 ? `、小幣 ≥ ${s.radar_min_mtf}/4` : "、小幣不看幾個同向") : ""}${s.skip_adverse ? "；標示不利都不下" : ""}${s.core_weekend_pause ? "｜主幣週末不開單（週六 08:00～週一 05:00）" : ""}`;
   // 兩個總盈虧（JIM 2026-12-27）：全部訊號的模擬結果 vs 真的成交的單
   const tt = d.totals;
   const cnt = (o, w) => `已結束 ${o.n} 筆${o.tp1 ? `、已到 TP1 ${o.tp1} 筆（先算 TP1 部分）` : ""}${o.open ? `（${w} ${o.open} 筆未計）` : ""}`;
   // 小幣舊單不列在下表（JIM 2026-12-31「網頁只留主幣」），但總計照算，寫明含多少
-  const altTxt = (o) => o.alt_n && !state.overview?.show_alts ? `<br>含已隱藏的小幣 ${o.alt_n} 筆，合計 ${signU(o.alt_u)}` : "";
+  const altTxt = (o) => o.alt_n ? `<br>含已隱藏的舊規則小幣 ${o.alt_n} 筆，合計 ${signU(o.alt_u)}` : "";
   $("#trade-totals").innerHTML = !tt ? "" : [
     card("全部模擬單總盈虧", tt.all.n + tt.all.tp1 ? signU(tt.all.u) : "—", `做到＋跳過，${cnt(tt.all, "進行中")}<br>模擬結果，按實單倉位換算${altTxt(tt.all)}`, cls(tt.all.u)),
     card("有做到的單總盈虧", tt.done.n + tt.done.tp1 ? signU(tt.done.u) : "—", `真的成交，${cnt(tt.done, "持倉中")}<br>幣安實際損益，已扣手續費、不含資金費${tt.done.unknown ? `<br>另有 ${tt.done.unknown} 筆查不到損益，未計入` : ""}${altTxt(tt.done)}`, cls(tt.done.u)),

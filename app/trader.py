@@ -4,12 +4,15 @@
   1. 資金費率不能和方向反太多：做多時費率（換算 8 小時）> +上限、做空時 < −上限就跳過（剛好等於放行）。
      主幣 TRADE_FUNDING_MAX（預設 0.01%，使用者 2026-12-20）、雷達小幣 TRADE_RADAR_FUNDING_MAX（預設 0.05%，使用者 2026-12-22）。費率中性或對我方有利一律放行（小幣每 1 小時結算的例外，見 2）。
   2. 每 1 小時結算資金費率的幣：主幣跳過；雷達小幣可下，但每小時單次費率（不換算）不分方向，絕對值超過 TRADE_RADAR_1H_FUNDING_MAX（預設 0.015%，使用者 2026-12-22）就跳過。
-  3. 多周期共振 ≥ TRADE_MIN_MTF（預設 2/4，使用者 2026-12-22）；雷達小幣用 TRADE_RADAR_MIN_MTF（預設 0＝不看幾個同向，使用者 2026-12-21），
+  3. 多周期共振 ≥ TRADE_MIN_MTF（預設 2/4，使用者 2026-12-22）；雷達小幣固定 4/4（使用者 2026-12-31，不讀 .env），
      主幣、小幣的共振標示是「不利」（做多遇新空增倉、做空遇新多增倉）就不下（TRADE_SKIP_ADVERSE，使用者 2026-12-22）。
   4. 資金流（CVD）標籤是「中性」或「有利」。
   5. 主幣週末不開單：台北時間週六 08:00 到週一 05:00（TRADE_CORE_WEEKEND_PAUSE，使用者 2026-12-21）；雷達小幣不受影響。
   6. 風控：總開關（.env 允許＋網頁／指令開關都要開）、同時持倉上限、今天（台北時間）已實現虧損上限、同幣已有部位不再開。
 沒通過 → 不下單，但模擬單照開；跳過原因記在 live_trades，網頁顯示。
+
+雷達小幣（v0.4.165，使用者 2026-12-31）：只做 Vegas＋量能、只做空；這些條件在出訊號時就先檢查（radar_gate），
+沒通過就沒有訊號、模擬單、通知，也不會走到這裡。
 
 下單流程（逐倉，TRADE_MARGIN_MODE；單向持倉模式）：
   設逐倉（v0.4.155 期間用全倉開的單維持原樣）＋槓桿 → 市價進場（名目 = 保證金 × 槓桿，主幣預設 3000 U × 5 = 15000 U）
@@ -43,14 +46,14 @@ from app.config import Settings
 from app.grading import tp1_fraction
 from app.metrics import TAIPEI, tp1_realized
 from app.resonance import note as mtf_note
-from app.strategies import STRATEGY_NAMES
+from app.strategies import RADAR_MIN_MTF, STRATEGY_NAMES, radar_rule_reason
 
 log = logging.getLogger("trader")
 
 URLS = {"testnet": "https://demo-fapi.binance.com", "live": "https://fapi.binance.com"}
 PUBLIC = "https://fapi.binance.com"   # 資金費率、結算週期一律看正式盤（測試網的費率不真實）
 LIVE_CONFIRM = "I_UNDERSTAND"
-CORE_3000_SINCE = 1798664400   # 2026-12-31 05:00（台北）起主幣每筆保證金 2000 → 3000 U（v0.4.163）
+CORE_3000_SINCE = 1798664400   # 2026-12-31 05:00（台北）起主幣每筆保證金 2000 → 3000 U（v0.4.163）；小幣當時已停，恢復後（v0.4.165）也是 3000，共用這個分界
 NO_MARGIN = (-2018, -2019)   # 可用保證金不足，幣安拒絕開單
 STOP_EXISTS = -4130       # 同方向已有一張「全部平倉」的止損／止盈單，不能再掛第二張
 ENTRY_LOST_AFTER_S = 60   # 進場單回覆逾時，過這麼久幣安仍查不到這張單 → 確定沒成交
@@ -134,7 +137,7 @@ def check_filters(sig: dict, funding: dict | None, settings: Settings, min_mtf: 
                   skip_adverse: bool = False, funding_max: float | None = None,
                   hourly_max: float | None = None) -> str | None:
     """四個下單條件。全部通過回傳 None，否則回傳跳過原因（中文）。
-    min_mtf：共振門檻（None＝主幣的 trade_min_mtf；0＝不看幾個同向，雷達小幣預設）。
+    min_mtf：共振門檻（None＝主幣的 trade_min_mtf；0＝不看幾個同向；雷達小幣固定 4）。
     skip_adverse：共振標示為「不利」就跳過（主幣、小幣）；沒有持倉變化標籤時無從判斷，放行。
     funding_max：資金費率上限（None＝主幣的 trade_funding_max；雷達小幣傳 trade_radar_funding_max）。
     hourly_max：每 1 小時結算的幣改用的上限，看每小時單次費率（不換算 8 小時）的絕對值（None＝這種幣不下，主幣）。"""
@@ -284,9 +287,14 @@ class Trader:
     def page_rows(self, limit: int = 30) -> list[dict]:
         """面板的紀錄（目前環境）。使用者 2026-12-31「網頁只留主幣」：雷達小幣的舊紀錄不列；
         但真錢部位一定列出：持倉中的、以及進場回覆不明還在確認的，不論幾筆以前。"""
-        from app.markets import SHOW_ALTS, alt_record
+        from app.markets import off_page
         live = {r["id"] for r in self._open_rows() + self._unconfirmed_rows()}
-        rows = [r for r in self.rows(-1, env=self.env) if SHOW_ALTS or r["id"] in live or not alt_record(r["market"])]
+        # v0.4.165：小幣新規則的單照列，更早的仍隱藏
+        prm = {r["id"]: json.loads(r["params"] or "{}") for r in self.store._all(
+            "SELECT t.id, s.params FROM live_trades t JOIN signals s ON s.id=t.signal_id"
+            " WHERE t.env=? AND s.params LIKE '%radar_paper%'", (self.env,))}
+        rows = [r for r in self.rows(-1, env=self.env) if r["id"] in live
+                or not off_page(r["market"], prm.get(r["id"]))]
         return [r for i, r in enumerate(rows) if i < limit or r["id"] in live]
 
     def _open_rows(self) -> list[dict]:
@@ -351,7 +359,7 @@ class Trader:
         from app.markets import CORE, NO_SIGNAL
         core = market in {m.key for m in CORE} | NO_SIGNAL   # HYPE 的舊紀錄是主幣時期的
         margin = self.s.trade_margin_u if core else self.s.trade_radar_margin_u
-        if core and created_at is not None and created_at < CORE_3000_SINCE:
+        if created_at is not None and created_at < CORE_3000_SINCE:
             margin = min(margin, 2000.0)
         size = margin * self.s.trade_leverage
         if abs(entry - stop) / entry * 100 > self.s.trade_max_stop_pct:
@@ -364,15 +372,17 @@ class Trader:
         - all：做到＋跳過＋下單失敗的每一筆，都用同一訊號的模擬單結果；有成交的用實際倉位，其餘用當時若下單的倉位。
         - done：真的成交的單，用幣安實際損益（扣手續費，不含資金費）。查不到成交紀錄的不加總，另計筆數。
         只供顯示，每日虧損上限不看這裡。
-        alt_n／alt_u：上面已結束的數字裡，屬於雷達小幣（紀錄不列在頁面上，但總計照算）的筆數與金額。"""
-        from app.markets import alt_record
+        alt_n／alt_u：上面已結束的數字裡，屬於舊規則小幣（紀錄不列在頁面上，但總計照算）的筆數與金額。"""
+        from app.markets import alt_record, off_page
         al = {"u": 0.0, "n": 0, "open": 0, "tp1": 0, "alt_n": 0, "alt_u": 0.0}
         done = {"u": 0.0, "n": 0, "open": 0, "tp1": 0, "unknown": 0, "alt_n": 0, "alt_u": 0.0}
         for r in self.store._all(
                 "SELECT t.status, t.market, t.created_at, t.qty, t.entry AS fill, t.opened_at, t.pnl_u, t.fee_u, t.orders,"
                 " s.status AS sig_status, s.entry, s.stop, s.net_r, s.exit_reason,"
-                " s.direction, s.tp1, s.tp1_hit, s.exit_plan"
+                " s.direction, s.tp1, s.tp1_hit, s.exit_plan, s.params"
                 " FROM live_trades t LEFT JOIN signals s ON s.id=t.signal_id WHERE t.env=? AND t.signal_id > 0", (self.env,)):
+            prm = json.loads(r["params"] or "{}")
+            hidden_alt = alt_record(r["market"], bool(prm.get("radar_paper"))) and off_page(r["market"], prm)
             if r["status"] == "OPEN":
                 days = (json.loads(r["orders"] or "{}").get("booked") or {}).get("days")
                 if days:     # TP1（或手動減倉）已成交的那一段，幣安實際損益
@@ -383,7 +393,7 @@ class Trader:
             elif r["status"] == "CLOSED" and (r["pnl_u"] or r["fee_u"]):
                 done["u"] += r["pnl_u"] or 0.0
                 done["n"] += 1
-                if alt_record(r["market"]):
+                if hidden_alt:
                     done["alt_n"] += 1
                     done["alt_u"] += r["pnl_u"] or 0.0
             elif r["status"] == "CLOSED" or (r["status"] == "ERROR" and r["opened_at"]):
@@ -402,7 +412,7 @@ class Trader:
                 pnl = r["net_r"] * abs(r["entry"] - r["stop"]) / r["entry"] * size
                 al["u"] += pnl
                 al["n"] += 1
-                if alt_record(r["market"]):
+                if hidden_alt:
                     al["alt_n"] += 1
                     al["alt_u"] += pnl
         return {"all": al, "done": done}
@@ -448,7 +458,7 @@ class Trader:
                 "funding_max": self.s.trade_funding_max,
                 "radar_funding_max": self.s.trade_radar_funding_max,
                 "radar_1h_funding_max": self.s.trade_radar_1h_funding_max, "min_mtf": self.s.trade_min_mtf,
-                "radar_min_mtf": self.s.trade_radar_min_mtf,
+                "radar_min_mtf": max(RADAR_MIN_MTF, self.s.trade_radar_min_mtf), "radar_short_only": True,
                 "skip_adverse": self.s.trade_skip_adverse,
                 "max_stop_pct": self.s.trade_max_stop_pct, "far_stop_size": self.s.trade_far_stop_size,
                 "hard_stop_pct": self.s.trade_hard_stop_pct,
@@ -509,7 +519,8 @@ class Trader:
 
     async def _symbol_info(self, symbol: str) -> dict:
         if not self._info or self.now_fn() - self._info_at > 6 * 3600:
-            d = await self.http("GET", "/fapi/v1/exchangeInfo", None, signed=False)
+            d = await (self.http("GET", "/fapi/v1/exchangeInfo", None, signed=False) if self.http is not None
+                       else self.public("/fapi/v1/exchangeInfo", None))   # 沒設金鑰時，小幣條件檢查仍要看價格精度
             info = {}
             for s in d.get("symbols", []):
                 f = {x["filterType"]: x for x in s.get("filters", [])}
@@ -725,6 +736,32 @@ class Trader:
         except RuntimeError:
             log.warning("no event loop for trade %s", sig["id"])
 
+    def _radar_filters(self, sig: dict, funding: dict | None) -> str | None:
+        """雷達小幣的共振 4/4、共振不利、資金流、資金費率、止損上限。"""
+        return check_filters(sig, funding, self.s, max(RADAR_MIN_MTF, self.s.trade_radar_min_mtf), skip_adverse=True,
+                             funding_max=self.s.trade_radar_funding_max, hourly_max=self.s.trade_radar_1h_funding_max)
+
+    async def radar_gate(self, sig: dict, symbol: str) -> tuple[str | None, bool]:
+        """雷達小幣要不要出訊號（v0.4.165）：回傳（不通過的原因或 None, 是否可稍後再試）。
+        條件和下實單相同，所以訊號、模擬單、通知、實單是同一批單；不看下單開關、同時持倉與每日虧損上限。"""
+        why = radar_rule_reason(sig)
+        if why:
+            return why, False
+        p = sig.get("params") or {}
+        if (p.get("mtf") or {}).get("n") is None or not (p.get("cvd") or {}).get("word"):
+            return "還沒有共振或資金流資料", True
+        try:
+            why = await self._tradable(symbol)
+            if why:
+                return why, False
+            tick = float((await self._symbol_info(symbol))["tick"] or 0)
+            funding = await self._funding(symbol)
+        except Exception as e:  # noqa: BLE001
+            return f"合約規格或資金費率查詢失敗：{e}", True
+        if tick <= 0 or tick / sig["entry"] * 100 > self.s.trade_max_tick_pct:
+            return f"價格最小跳動 {tick:g} 占進場價超過 {self.s.trade_max_tick_pct:g}%，精度太粗", False
+        return self._radar_filters(sig, funding), False
+
     async def execute(self, sig: dict, market) -> int | None:
         async with self._lock:
             return await self._execute(sig, market)
@@ -744,7 +781,8 @@ class Trader:
         elif kind == "radar":
             # 使用者 2026-12-21：雷達小幣也下，但只下指定策略（TRADE_RADAR_STRATEGIES）：Vegas＋量能出場；
             # 2026-12-28 加入 F 單邊趨勢延續，下單條件與倉位沿用小幣規則；2026-12-31 小幣策略全部停用（名單為空）
-            if not self.s.trade_radar or sig.get("strategy") not in self.s.trade_radar_strategies:
+            # v0.4.165：恢復，只做 Vegas＋量能、只做空（寫死，舊的 .env 蓋不掉）
+            if not self.s.trade_radar or sig.get("strategy") not in self.s.trade_radar_strategies or radar_rule_reason(sig):
                 return None   # 不下、也不記一列
         else:
             return None       # 自選幣、只看圖表、已移除的幣都不下
@@ -766,11 +804,9 @@ class Trader:
                 funding = await self._funding(symbol)
             except Exception as e:  # noqa: BLE001
                 skip = f"資金費率查詢失敗：{e}"
-        skip = skip or check_filters(sig, funding, self.s,
-                                     self.s.trade_radar_min_mtf if kind == "radar" else self.s.trade_min_mtf,
-                                     skip_adverse=self.s.trade_skip_adverse,
-                                     funding_max=self.s.trade_radar_funding_max if kind == "radar" else self.s.trade_funding_max,
-                                     hourly_max=self.s.trade_radar_1h_funding_max if kind == "radar" else None)
+        skip = skip or (self._radar_filters(sig, funding) if kind == "radar" else check_filters(
+            sig, funding, self.s, self.s.trade_min_mtf, skip_adverse=self.s.trade_skip_adverse,
+            funding_max=self.s.trade_funding_max))
         opens = self._open_rows() + self._unconfirmed_rows()
         if skip is None and len(opens) >= self.s.trade_max_positions:
             skip = f"同時持倉已達上限 {self.s.trade_max_positions} 筆"
@@ -1479,7 +1515,7 @@ def _cli() -> None:
                       + (f"｜每小時結算的幣：主幣不做、小幣費率不分方向不超過 ±{s.trade_radar_1h_funding_max * 100:.3f}%（每小時單次）"
                          if alts else "｜不做每小時結算的幣")
                       + f"｜共振：主幣 ≥ {s.trade_min_mtf}/4"
-                      + ((f"、小幣 ≥ {s.trade_radar_min_mtf}/4" if s.trade_radar_min_mtf > 0 else "、小幣不看幾個同向") if alts else "")
+                      + ((f"、小幣 ≥ {s.trade_radar_min_mtf}/4" if s.trade_radar_min_mtf > 0 else "、小幣不看幾個同向") + "、小幣只做空" if alts else "")
                       + ("；標示不利都不下" if s.trade_skip_adverse else "")
                       + "｜資金流中性或有利"
                       + ("｜主幣週末不開單（週六 08:00～週一 05:00）" if s.trade_core_weekend_pause else ""))
