@@ -722,7 +722,7 @@ class Trader:
                 return None
         elif kind == "radar":
             # 使用者 2026-12-21：雷達小幣也下，但只下指定策略（TRADE_RADAR_STRATEGIES）：Vegas＋量能出場；
-            # 2026-12-28 加入 F 單邊趨勢延續，下單條件與倉位沿用小幣規則
+            # 2026-12-28 加入 F 單邊趨勢延續，下單條件與倉位沿用小幣規則；2026-12-31 停掉 Vegas＋量能，只剩 F
             if not self.s.trade_radar or sig.get("strategy") not in self.s.trade_radar_strategies:
                 return None   # 不下、也不記一列
         else:

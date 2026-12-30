@@ -194,29 +194,26 @@ def test_radar_has_no_macd_signals_but_tracks_open_ones(tmp_path):
     assert [s["id"] for s in store.signals(market="RDR", strategy="macd_div")] == [old_id]
     done = store.signal(old_id)
     assert (done["status"], done["exit_reason"], done["net_r"]) == (old["status"], old["exit_reason"], old["net_r"])
-    assert {s["strategy"] for s in store.signals(market="RDR")} - {"macd_div"} == others | {"vegas_vol"}   # 主幣自 v0.4.147 起不做 Vegas，雷達照做
+    assert {s["strategy"] for s in store.signals(market="RDR")} - {"macd_div"} == others   # 主幣、雷達都不做 Vegas
 
 
-def test_core_has_no_vegas_vol_but_radar_does_and_open_ones_are_tracked(tmp_path):
-    """JIM 2026-12-26：主幣不做 Vegas＋量能；雷達小幣、自選幣照做；停用前開的單追蹤到出場。"""
+def test_core_and_radar_have_no_vegas_vol_and_open_ones_are_tracked(tmp_path):
+    """JIM 2026-12-26 主幣、2026-12-31 雷達小幣不做 Vegas＋量能；自選幣照做；停用前開的單追蹤到出場。"""
     from dataclasses import replace
     from app.markets import MARKET_BY_KEY
     eng, store = make(tmp_path, {"demo": DemoSource(lambda: NOW)}, ("demo",))
     core = MARKET_BY_KEY["ETH"]
-    asyncio.run(eng.scan_market(replace(core, key="RDR", kind="radar")))
     asyncio.run(eng.scan_market(replace(core, key="WCH", kind="watch")))
-    vegas = store.signals(market="RDR", strategy="vegas_vol")
-    assert vegas and store.signals(market="WCH", strategy="vegas_vol")
-
-    old = next(s for s in vegas if s["status"] != "OPEN")
-    row = {k: v for k, v in old.items() if k != "id"}
-    row.update(uid="ETH:old", market="ETH", mode="live", status="OPEN", exit_ts=None, exit_reason=None)
-    old_id = store.insert_signal(row)
-    asyncio.run(eng.scan_market(core))
-    assert [s["id"] for s in store.signals(market="ETH", strategy="vegas_vol")] == [old_id]
-    done = store.signal(old_id)
-    assert (done["status"], done["exit_reason"], done["net_r"]) == (old["status"], old["exit_reason"], old["net_r"])
-    assert store.signals(market="ETH", strategy="macd_div")
+    old = next(s for s in store.signals(market="WCH", strategy="vegas_vol") if s["status"] != "OPEN")
+    for m in (core, replace(core, key="RDR", kind="radar")):
+        row = {k: v for k, v in old.items() if k != "id"}
+        row.update(uid=f"{m.key}:old", market=m.key, mode="live", status="OPEN", exit_ts=None, exit_reason=None)
+        old_id = store.insert_signal(row)
+        asyncio.run(eng.scan_market(m))
+        assert [s["id"] for s in store.signals(market=m.key, strategy="vegas_vol", include_hidden=True)] == [old_id]
+        done = store.signal(old_id)
+        assert (done["status"], done["exit_reason"], done["net_r"]) == (old["status"], old["exit_reason"], old["net_r"])
+        assert store.signals(market=m.key, strategy="supertrend") or store.signals(market=m.key, strategy="model_f")
 
 
 def test_disabled_strategy_records_hidden_from_page_and_stats(tmp_path):
