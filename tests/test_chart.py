@@ -24,6 +24,22 @@ def test_chart_payload_all_timeframes():
     assert d["signals"][0]["i"] == 150 - 11   # 標在訊號 K 線（收盤＝進場）
 
 
+def test_chart_vegas_lines_match_strategy():
+    """圖上均線＝Vegas 策略用的 EMA；只在 4 小時圖；資料不足為 None。"""
+    from app.indicators import ema
+    c4 = synthetic_series("BTC", "4h", NOW)[-3000:]
+    c1 = synthetic_series("BTC", "1h", NOW)[-1200:]
+    v = chart_payload("4h", c4, c1, [], 150, NOW, {})["vegas"]
+    assert list(v) == ["12", "144", "169", "576", "676"]
+    closes = [c.close for c in c4]
+    for k, line in v.items():
+        assert line == ema(closes, int(k))[-150:] and None not in line
+    assert chart_payload("1h", c4, c1, [], 150, NOW, {})["vegas"] is None
+    assert chart_payload("1d", c4, c1, [], 150, NOW, {})["vegas"] is None
+    short = chart_payload("4h", c4[-300:], [], [], 150, NOW, {})["vegas"]
+    assert set(short["676"]) == {None} and short["144"][-1] is not None
+
+
 def test_chart_backtest_signal_not_current():
     c4 = synthetic_series("BTC", "4h", NOW)[-3000:]
     d = chart_payload("4h", c4, [], [_sig(c4[-10], mode="backtest")], 150, NOW, {})

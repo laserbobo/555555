@@ -1240,6 +1240,28 @@ function tickChart() {
   if (s === 0) { clearInterval(CV.timer); setTimeout(loadChart, 5000); }
 }
 function fmtP(v) { if (v === null || v === undefined) return "—"; const a = Math.abs(v); return v.toLocaleString("en-US", { maximumFractionDigits: a >= 1000 ? 2 : a >= 1 ? 4 : 8, minimumFractionDigits: a >= 1000 ? 2 : 0 }); }
+// Vegas 策略均線（只在 4 小時圖；策略就是用 4 小時 K 線算的）。離價格太遠的線不撐大價格軸，超出畫面就裁掉
+const VEGAS_LINES = [{ name: "EMA12", keys: ["12"], col: "#f5b942" }, { name: "隧道 144／169", keys: ["144", "169"], col: "#4da3ff" }, { name: "大方向 576／676", keys: ["576", "676"], col: "#b98cff" }];
+const vegasOn = () => localStorage.getItem("chartHideVegas") !== "1";
+function vegasSvg(v, X, Y, w, h) {
+  if (!v || !vegasOn()) return "";
+  let g = `<clipPath id="cv-clip"><rect x="0" y="0" width="${w}" height="${h}"/></clipPath><g clip-path="url(#cv-clip)" pointer-events="none">`;
+  VEGAS_LINES.forEach(({ keys, col }) => {
+    const pts = keys.map((k) => v[k].map((y, i) => y === null ? null : `${X(i).toFixed(1)},${Y(y).toFixed(1)}`).filter(Boolean));
+    if (pts.length === 2 && pts[1].length) g += `<polygon points="${pts[0].slice(-pts[1].length).concat(pts[1].slice().reverse()).join(" ")}" fill="${col}" opacity=".16"/>`;
+    pts.forEach((p) => { if (p.length) g += `<polyline fill="none" stroke="${col}" stroke-width="1.3" points="${p.join(" ")}"/>`; });
+  });
+  return g + "</g>";
+}
+function renderVegasLegend(d, i) {
+  const box = $("#cv-ma"), on = vegasOn();
+  box.hidden = !d.vegas;
+  if (!d.vegas) return;
+  box.classList.toggle("off", !on);
+  box.setAttribute("aria-pressed", on);
+  box.innerHTML = `<span>Vegas 均線${on ? "" : "（已隱藏）"}</span>` + (on ? VEGAS_LINES.map(({ name, keys, col }) =>
+    `<span><i style="background:${col}"></i>${name} ${keys.every((k) => d.vegas[k][i] === null) ? "資料不足" : `<b>${keys.map((k) => fmtP(d.vegas[k][i])).join("／")}</b>`}</span>`).join("") : "");
+}
 function renderChart() {
   const d = CV.data;
   const cs = d.candles || [];
@@ -1275,6 +1297,7 @@ function renderChart() {
     g += `<line x1="${x}" x2="${x}" y1="${Y(c[2])}" y2="${Y(c[3])}" stroke="${col}"/>` +
       `<rect x="${x - bw * 0.35}" y="${Y(Math.max(c[1], c[4]))}" width="${Math.max(1, bw * 0.7)}" height="${Math.max(1, Math.abs(Y(c[1]) - Y(c[4])))}" fill="${col}"${d.forming && i === n - 1 ? ' opacity=".55"' : ""}/>`;
   });
+  g += vegasSvg(d.vegas, X, Y, W - PR, H);
   // I-034 估計爆倉密集帶（最大的 2 帶；下方多單、上方空單；只作參考）
   const lq = SHOW_R011 && CV.tf !== "1d" && d.liq;
   if (lq) {
@@ -1328,6 +1351,7 @@ function renderChart() {
   // OHLC（游標所在或最後一根）
   const hc = cs[CV.hover !== null && CV.hover < n ? CV.hover : n - 1];
   $("#cv-ohlc").innerHTML = `${tw(hc[0], true)}　開 ${fmtP(hc[1])} 高 ${fmtP(hc[2])} 低 ${fmtP(hc[3])} 收 <span class="${hc[4] >= hc[1] ? "pos" : "neg"}">${fmtP(hc[4])}</span>`;
+  renderVegasLegend(d, CV.hover !== null && CV.hover < n ? CV.hover : n - 1);
   // MACD
   const m = d.macd, mh = 110, vals = [...m.hist, ...m.dif, ...m.dea].filter((v) => v !== null);
   const ma = Math.max(...vals.map(Math.abs)) || 1, MY = (v) => mh / 2 - v / ma * (mh / 2 - 6);
@@ -1372,6 +1396,7 @@ function chartHover(e) {
 }
 (function initChart() {
   $("#cv-close").onclick = closeChart;
+  $("#cv-ma").onclick = () => { localStorage.setItem("chartHideVegas", vegasOn() ? "1" : "0"); if (CV.data) renderChart(); };
   $("#cv-main").addEventListener("pointermove", chartHover);
   // 點兩下（手機連點兩下）切換價位標籤隱藏／顯示，記在瀏覽器
   let lastTap = 0;

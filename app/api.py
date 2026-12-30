@@ -800,9 +800,12 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                 except Exception as e:  # noqa: BLE001
                     log.warning("chart 1h %s: %s", market, e)
         sigs = [] if m.kind == "chart" else [x for x in store.signals(market=market) if x["mode"] != "late"]   # 即時與歷史回測訊號都標（回測的用空心標記）；遲到的不顯示（2026-12-11）
+        payload = chart_payload(tf, c4, c1, sigs, bars, now, STRATEGY_NAMES)
+        if m.kind == "chart":  # 只看圖的標的（黃金、原油）不跑策略，不畫策略均線
+            payload["vegas"] = None
         return {"market": market, "name": m.name, "kind": m.kind, "source": src, "ticker": st.get("ticker"),
                 "panel": None if m.kind == "chart" else st.get("panel"), "liq": st.get("liq"), "volflat": st.get("volflat"),
-                **chart_payload(tf, c4, c1, sigs, bars, now, STRATEGY_NAMES)}
+                **payload}
 
     @app.get("/")
     def index() -> HTMLResponse:

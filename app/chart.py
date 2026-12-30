@@ -10,6 +10,7 @@ from app.indicators import Candle, ema
 from app.metrics import as_ret
 from app.models import daily_from_4h
 from app.state import WORD, trend_state
+from app.strategies import VEGAS_PARAMS
 
 TF_SEC = {"1h": 3600, "4h": 14400, "1d": 86400}
 TF_NAME = {"1h": "1 小時", "4h": "4 小時", "1d": "日線", "1w": "週線"}
@@ -35,6 +36,12 @@ def _macd(closes: list[float]) -> tuple[list, list, list]:
             dea[first + j] = v
     hist = [(a - b) * 2 if a is not None and b is not None else None for a, b in zip(dif, dea)]
     return dif, dea, hist
+
+
+def _vegas_lines(closes: list[float], off: int) -> dict:
+    """Vegas 策略實際用的 EMA（週期取自策略參數）；只裁出畫面範圍，資料不足的位置為 None。"""
+    p = VEGAS_PARAMS
+    return {str(n): ema(closes, n)[off:] for n in (p["fast"], *p["tunnel"], *p["trend"])}
 
 
 def _bias(cs: list[Candle]) -> dict:
@@ -125,4 +132,6 @@ def chart_payload(tf: str, c4: list[Candle], c1: list[Candle], sigs: list[dict],
     return {"tf": tf, "tf_sec": sec, "candles": out_c, "forming": forming,
             "next_close": base[-1].ts + sec if forming else None,
             "macd": {"dif": dif[off:], "dea": dea[off:], "hist": hist[off:]},
+            # 策略只跑 4 小時，其他週期的同名均線不是策略看的那幾條，所以不給
+            "vegas": _vegas_lines(closes, off) if tf == "4h" else None,
             "signals": marks, "current": current, "summary": summ}
