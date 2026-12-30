@@ -31,6 +31,7 @@
 | R019 | Adaptive SNR & S/R Pro [W.AIgo]（TradingView 指標＋手冊） | 策略（回測） | 2026-12-19 | 中 | 撐壓區突破＋路徑效率濾網做成 4H 策略；主版本每筆 +13.9 U、後半打平；只做多 +49.7 U/筆；JIM 不採用 | [筆記](references/R019-adaptive-snr-sr-pro.md) |
 | R020 | Trader-Archives（推特交易員歸檔）→ 4H 雙孕線突破 | 策略（回測） | 2026-12-19 | 低～中 | 取「華爾街沒有名字」4H 雙孕線做成策略；BTC/ETH/SOL 多空 +36,449 U 但平均 R 只 +0.04，8 幣虧；只做多較好；JIM 2026-12-20 決定先不上線 | [筆記](references/R020-trader-archives-double-inside-bar.md) |
 | R021 | trend-workbench V3（R003 新版） | 專案 | 2026-12-20 | 中 | 只比對 V2→V3：借「候選指標同批並排對照」「到達／確認／成交分開記錄」；纏論買賣點、Meme 雷達（AGPL）、畫線、港股期貨不採用 | [筆記](references/R021-trend-workbench-v3.md) |
+| R022 | VWAP 與籌碼峰（Volume Profile）回測 | 策略（回測） | 2026-12-30 | 低～中 | VWAP 過濾與單獨進場都無效；籌碼峰過濾換新幣後失效；只有「30 天價值區突破」8 主幣＋24 新幣都賺，但勝率 50%、回撤大、近兩年新幣小虧；建議不採用（JIM 待確認） | [筆記](references/R022-vwap-volume-profile.md) |
 
 類型：`專案`／`策略`／`工具`／`研究`／`資料源`／`UI 參考`
 價值評級：`高`（建議整合）／`中`（部分吸收）／`低`（僅參考）／`不採用`
