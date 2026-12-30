@@ -26,7 +26,7 @@ from app.flows import fetch_flow, fetch_liq
 from app.resonance import fetch_mtf
 from app.cvd import fetch_cvd
 from app import radar
-from app.markets import MARKET_BY_KEY, MARKETS, CHART_ONLY, RETIRED_BY_KEY, set_watchlist
+from app.markets import MARKET_BY_KEY, MARKETS, CHART_ONLY, NO_SIGNAL, RETIRED_BY_KEY, set_watchlist
 from app.metrics import as_ret, float_pnl, summarise, tp1_realized
 from app.sources.binance import BinanceSource
 from app.sources.bybit import BybitSource
@@ -178,7 +178,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             if settings.demo_mode:
                 return radar.demo_scan(settings)
             fixed = [m for m in MARKETS if m.kind != "radar"]
-            exclude = {m.key for m in fixed} | {m.symbols.get("binance", "")[:-4] for m in fixed}
+            exclude = {m.key for m in fixed} | {m.symbols.get("binance", "")[:-4] for m in fixed} | NO_SIGNAL
             src = sources.get("binance")
 
             async def klines(symbol: str):

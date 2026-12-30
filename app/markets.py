@@ -10,6 +10,7 @@ XAU／CL 以前的訊號紀錄留在資料庫，但不顯示在主要區塊（�
 2026-12-20 使用者：主幣新增 AVAX、LTC、LINK（完整市場，含自動下單主幣名單），名稱只顯示代號。
 2026-12-20 使用者：ZEC 移出主幣（不掃描、不出新訊號、不通知、不開模擬單、不回測、不自動下單）。
 舊紀錄保留並照主幣顯示；移除前還沒出場的模擬單繼續追蹤到出場（見 RETIRED）。
+2026-12-31 使用者：HYPE 也移出主幣（做法同 ZEC），而且雷達小幣與自選都不再加入（見 NO_SIGNAL）。
 """
 from __future__ import annotations
 
@@ -45,9 +46,6 @@ CORE: tuple[Market, ...] = (
            {"binance": "LTCUSDT", "okx": "LTC-USDT-SWAP", "bybit": "LTCUSDT", "demo": "LTC"}),
     Market("LINK", "LINK", "crypto",
            {"binance": "LINKUSDT", "okx": "LINK-USDT-SWAP", "bybit": "LINKUSDT", "demo": "LINK"}),
-    Market("HYPE", "HYPE", "alt",
-           {"binance": "HYPEUSDT", "okx": "HYPE-USDT-SWAP", "bybit": "HYPEUSDT", "demo": "HYPE"},
-           note="小幣：波動大、歷史較短；止損依 ATR 自動放寬，回測樣本較少。"),
     Market("XAU", "黃金 XAU", "gold",
            {"binance": "XAUUSDT", "okx": "XAU-USDT-SWAP", "bybit": "XAUUSDT", "demo": "XAU"},
            note="只看圖表與報價（2026-12-13 起不做分析、訊號、通知、模擬單、回測）。交易所 USDT 永續合約，傳統市場休市時流動性較低。",
@@ -65,8 +63,16 @@ RETIRED: tuple[Market, ...] = (
            {"binance": "ZECUSDT", "okx": "ZEC-USDT-SWAP", "bybit": "ZECUSDT", "demo": "ZEC"},
            note="小幣：波動大、流動性較主流幣低；止損依 ATR 自動放寬。",
            kind="retired"),
+    Market("HYPE", "HYPE", "alt",
+           {"binance": "HYPEUSDT", "okx": "HYPE-USDT-SWAP", "bybit": "HYPEUSDT", "demo": "HYPE"},
+           note="小幣：波動大、歷史較短；止損依 ATR 自動放寬。",
+           kind="retired"),
 )
 RETIRED_BY_KEY: dict[str, Market] = {m.key: m for m in RETIRED}
+
+# 完全不出訊號的幣（使用者 2026-12-31「訊號拔掉他」）：移出主幣後，雷達小幣與 WATCHLIST 也不能再把它加回來。
+# ZEC 不在這裡：它移出主幣時沒有這個要求，雷達仍可能選到它。
+NO_SIGNAL: frozenset[str] = frozenset({"HYPE"})
 
 # 只看圖表的標的：資料庫舊紀錄保留，網頁主要區塊（持倉、最近訊號、通知、績效、資金異動）不顯示
 CHART_ONLY: frozenset[str] = frozenset(m.key for m in CORE if m.kind == "chart")
@@ -97,7 +103,7 @@ def set_watchlist(coins: list[str], limit: int) -> list[str]:
     added: list[str] = []
     for coin in coins:
         c = coin.strip().upper()
-        if not c or not c.isalnum() or c in MARKET_BY_KEY or len(added) >= limit:
+        if not c or not c.isalnum() or c in MARKET_BY_KEY or c in NO_SIGNAL or len(added) >= limit:
             continue
         m = watch_market(c)
         MARKETS.append(m)
@@ -116,7 +122,7 @@ def set_radar_markets(coins: list[str]) -> None:
         MARKETS.remove(m)
         MARKET_BY_KEY.pop(m.key, None)
     for coin in coins:
-        if coin in MARKET_BY_KEY:
+        if coin in MARKET_BY_KEY or coin in NO_SIGNAL:
             continue
         m = watch_market(coin, kind="radar")
         m = Market(m.key, m.name, m.group, {"binance": f"{coin}USDT", "demo": coin}, m.note, "radar")

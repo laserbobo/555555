@@ -111,6 +111,38 @@ def test_retired_market_tracks_open_trades_only(tmp_path):
     assert after == before
 
 
+def test_hype_has_no_signals_and_cannot_come_back_via_radar_or_watchlist(tmp_path):
+    """JIM 2026-12-31「訊號拔掉他」：HYPE 不出新訊號，雷達與自選都加不回來；已開的單追蹤到出場。"""
+    import dataclasses
+    import json
+    from app import markets as mk
+    assert "HYPE" not in {m.key for m in mk.CORE} and mk.RETIRED_BY_KEY["HYPE"].kind == "retired"
+    eng, store = make(tmp_path, {"demo": DemoSource(lambda: NOW)}, ("demo",))
+    try:
+        assert mk.set_watchlist(["HYPE", "PEPE"], 30) == ["PEPE"]
+        # 主機資料庫裡若已有 HYPE 的雷達名單，重啟還原時也不會加回
+        store.set_meta("radar_markets", json.dumps({"HYPE": NOW, "WIF": NOW}))
+        eng.restore_radar_markets()
+        assert "HYPE" not in mk.MARKET_BY_KEY and "WIF" in mk.MARKET_BY_KEY
+        eng._update_radar_markets({"coins": [{"coin": "HYPE", "symbol": "HYPEUSDT"}]}, NOW)
+        assert "HYPE" not in mk.MARKET_BY_KEY
+    finally:
+        mk.set_radar_markets([])
+        mk.set_watchlist([], 30)
+
+    # 移除前的紀錄，加上一筆還沒出場的即時單（用已出場的那筆改成進行中）
+    asyncio.run(eng.scan_market(dataclasses.replace(mk.RETIRED_BY_KEY["HYPE"], kind="core")))
+    old = next(s for s in store.signals(market="HYPE") if s["status"] == "CLOSED")
+    row = {k: v for k, v in old.items() if k != "id"}
+    row.update(uid="HYPE:open", mode="live", status="OPEN", exit_ts=None, exit_reason=None)
+    oid = store.insert_signal(row)
+    before = {s["id"] for s in store.signals(market="HYPE", include_hidden=True)}
+    asyncio.run(eng.scan_all())
+    assert {s["id"] for s in store.signals(market="HYPE", include_hidden=True)} == before
+    done = store.signal(oid)
+    assert done["status"] == "CLOSED" and done["exit_reason"] == old["exit_reason"]
+
+
 def test_radar_has_no_macd_signals_but_tracks_open_ones(tmp_path):
     """JIM 2026-12-22：雷達小幣不做 MACD 柱背離；主幣照做；已經開的雷達 MACD 單追蹤到出場。"""
     from dataclasses import replace

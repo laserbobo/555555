@@ -339,8 +339,8 @@ class Trader:
 
     def _would_size(self, market: str, entry: float, stop: float) -> float:
         """依目前設定，這筆若有下單的名目倉位（U）。"""
-        from app.markets import CORE
-        core = market in {m.key for m in CORE}
+        from app.markets import CORE, NO_SIGNAL
+        core = market in {m.key for m in CORE} | NO_SIGNAL   # HYPE 的舊紀錄是主幣時期的
         size = (self.s.trade_margin_u if core else self.s.trade_radar_margin_u) * self.s.trade_leverage
         if abs(entry - stop) / entry * 100 > self.s.trade_max_stop_pct:
             size *= self.s.trade_far_stop_size
