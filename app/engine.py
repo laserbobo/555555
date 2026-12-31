@@ -360,10 +360,10 @@ class Engine:
                 self.store.set_params(x["id"], {**x["params"], "wb_pending": False, "wb_pass": False,
                                                 "paper_reason": "觀察：這個幣已停發訊號"})
             return
-        off = [x for x in pend if x["strategy"] in off_strategies(market.kind)]   # 停用前就在等確認的（雷達小幣的超級趨勢）
+        off = [x for x in pend if x["strategy"] in off_strategies(market.kind)]   # 停用前就在等確認的（超級趨勢）
         for x in off:
             self.store.set_params(x["id"], {**x["params"], "wb_pending": False, "wb_pass": False,
-                                            "paper_reason": "觀察：這個策略已對雷達小幣停用"})
+                                            "paper_reason": "觀察：這個策略已停用"})
         pend = [x for x in pend if x not in off]
         if not pend:
             return

@@ -453,7 +453,10 @@ RADAR_STRATEGY, RADAR_DIRECTION, RADAR_MIN_MTF = "vegas_vol", "SHORT", 4
 # 雷達小幣停用策略中，已結束的舊紀錄也要隱藏的；Vegas＋量能的舊紀錄與損益保留顯示（使用者沒有要求隱藏）
 RADAR_HIDDEN_STRATEGIES = {"macd_div"}
 # 使用者 2026-12-26：主幣（kind=core）不再用這些策略，做法同上；自選幣照做。
-CORE_OFF_STRATEGIES = {"vegas_vol"}
+# 使用者 2026-12-31（v0.4.166「好 停掉」）：超級趨勢、F 也停，主幣只剩 MACD 柱背離。
+CORE_OFF_STRATEGIES = {"vegas_vol", "supertrend", "model_f"}
+# 主幣、雷達小幣都停用的策略：網頁的策略清單、通知勾選、回測表不再列出（回測後端照算；名稱留著給還沒出場的單）
+STOPPED_STRATEGIES = CORE_OFF_STRATEGIES & RADAR_OFF_STRATEGIES
 
 
 def radar_rule_reason(sig: dict) -> str | None:

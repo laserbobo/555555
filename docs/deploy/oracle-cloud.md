@@ -288,6 +288,6 @@ docker compose --profile https up -d --build
 4. 查 chat id：`sudo docker compose exec app python -m app.alerts --chat-id`，會印出 `TELEGRAM_CHAT_ID=數字`，把這一行加進 `.env`，再跑一次 `sudo docker compose --profile https up -d`。
 5. 測試：`sudo docker compose exec app python -m app.alerts --test --sample`。Telegram 會收到一則「測試訊息」和一則用最近一筆開單訊號做的「範例」；網頁頂端 Telegram 會顯示「開」。
 
-推送規則：只推「開模擬單」的即時訊號，和網頁模擬持倉同一套規則（止損 >10% 不算訊號、遲到不開單、超級趨勢要 1H 確認且評分 ≥ 90），每則只送一次、不重送；開單訊號不受每小時上限。資金異動預設不推（`ALERT_FLOWS=1` 才推，受 `TELEGRAM_MAX_PER_HOUR` 限制）。要關掉就把 `ALERTS_ENABLED=0` 再 `up -d`。
+推送規則：只推「開模擬單」的即時訊號，和網頁模擬持倉同一套規則（止損 >10% 不算訊號、遲到不開單），每則只送一次、不重送；開單訊號不受每小時上限。資金異動預設不推（`ALERT_FLOWS=1` 才推，受 `TELEGRAM_MAX_PER_HOUR` 限制）。要關掉就把 `ALERTS_ENABLED=0` 再 `up -d`。
 
 出場通知（v0.4.76）：開單有推到 Telegram 的單，TP1 到價推一則（部分出場、止損移到進場價），最終出場（止盈、止損、保本、到期、規則出場）再推一則，含進出場價與扣成本後的損益 U／%。每筆各只推一次，不受每小時上限。

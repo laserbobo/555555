@@ -59,12 +59,20 @@ def test_backtest_summary_experimental_rows_counted(tmp_path):
     st = Store(s.db_path)
     tr = lambda k, tf, r: {"strategy": k, "tf": tf, "market": "BTC", "direction": "LONG", "bar_close_ts": 1, "exit_ts": 2,
                            "net_r": r, "gross_r": r, "risk_pct": 2.0, "oos": False, "tp1_hit": r > 0, "best_tp": 1 if r > 0 else 0, "ambiguous": False, "exit_reason": "TP" if r > 0 else "STOP"}
-    rep = {"code_version": CODE_VERSION, "summary": [{"strategy": k, "tf": tf} for k, tf in BACKTEST_PLAN],
-           "trades": [tr("chan_1h", "1h", -1.0)] * 40 + [tr("supertrend", "4h", 1.0)] * 10}
+    rep = {"code_version": CODE_VERSION, "rows": [],
+           "summary": [{"strategy": k, "tf": tf, "verdict": "未通過"} for k, tf in BACKTEST_PLAN],
+           "trades": [tr("chan_1h", "1h", -1.0)] * 40 + [tr("supertrend", "4h", -1.0)] * 5 + [tr("macd_div", "4h", 1.0)] * 10,
+           "r013": {"exit_compare": {"rows": [{"strategy": k, "rows": []} for k in ("macd_div", "supertrend", "model_f", "all")]}}}
     st.set_meta("backtest_report", json.dumps(rep))
     with TestClient(create_app(s, start_scheduler=False)) as cl:
         d = cl.get("/api/summary?mode=backtest").json()
-    assert "chan_1h" not in d["by_strategy"] and d["by_strategy"]["supertrend"]["closed"] == 10
+        ov = cl.get("/api/overview").json()
+        bt = cl.get("/api/backtest").json()["report"]
+    assert {x["strategy"] for x in bt["summary"]} == {"vegas_vol", "macd_div"}
+    assert [x["strategy"] for x in bt["r013"]["exit_compare"]["rows"]] == ["macd_div"]
+    # v0.4.166：主幣與雷達都停用的超級趨勢、F 也不列
+    assert set(d["by_strategy"]) == {"vegas_vol", "macd_div"} and d["by_strategy"]["macd_div"]["closed"] == 10
+    assert set(ov["live_strategies"]) == set(ov["paper_strategies"]) == {"vegas_vol", "macd_div"}
     assert d["summary"]["closed"] == 10
 
 

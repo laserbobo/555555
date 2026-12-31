@@ -33,9 +33,10 @@ from app.sources.bybit import BybitSource
 from app.sources.demo import DemoSource
 from app.sources.okx import OkxSource
 from app.store import Store
-from app.strategies import ACTIVE_NAMES, EXPERIMENTAL, LIVE_1H, PAPER_STRATEGIES, RETIRED, STRATEGIES, STRATEGY_NAMES, hidden_record
+from app.strategies import ACTIVE_NAMES, EXPERIMENTAL, LIVE_1H, PAPER_STRATEGIES, RETIRED, STRATEGIES, STRATEGY_NAMES, STOPPED_STRATEGIES, hidden_record
 
 log = logging.getLogger("api")
+BT_OFF_PAGE = RETIRED | STOPPED_STRATEGIES   # 回測區塊不顯示的策略：已淘汰，或主幣與雷達小幣都停用（v0.4.166）
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 
@@ -67,7 +68,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
     set_watchlist(list(settings.watchlist), settings.max_watchlist)
     store = Store(settings.db_path)
     store.hidden_strategies = set(RETIRED | EXPERIMENTAL)  # 淘汰／實驗策略的舊即時訊號不出現在列表、績效、通知
-    store.hidden_record = hidden_record  # 主幣 Vegas＋量能、雷達 MACD 的舊紀錄（使用者 2026-12-26）
+    store.hidden_record = hidden_record  # 停用策略已結束的舊紀錄：主幣 Vegas＋量能、超級趨勢、F，雷達 MACD
     state: dict = {}
     bt: dict = {"task": None, "proc": None, "status": "idle", "progress": "", "error": None,
                 "started_at": None, "cancel": False}
@@ -344,8 +345,8 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             "retired": sorted(RETIRED),
             "experimental": sorted(EXPERIMENTAL),
             "gates_live": LIVE_GATES,
-            "live_strategies": list(STRATEGIES) + list(LIVE_1H),
-            "paper_strategies": sorted(PAPER_STRATEGIES),
+            "live_strategies": [k for k in [*STRATEGIES, *LIVE_1H] if k not in STOPPED_STRATEGIES],
+            "paper_strategies": sorted(PAPER_STRATEGIES - STOPPED_STRATEGIES),
             "validation": _validation(store),
             "ticks": market_ticks(store),
             "show_alts": SHOW_ALTS,
@@ -370,10 +371,10 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             from app.strategies import MAIN_TF
             main_tf = {k: MAIN_TF.get(k, "1h" if k == "adx_stochrsi" else "4h") for k in STRATEGY_NAMES}
             # 「全部策略合計」不含實驗（只回測）策略
-            trades = [as_ret(dict(t, status="CLOSED")) for t in rep["trades"] if t["strategy"] not in RETIRED
+            trades = [as_ret(dict(t, status="CLOSED")) for t in rep["trades"] if t["strategy"] not in BT_OFF_PAGE
                       and t["tf"] == main_tf.get(t["strategy"]) and (not market or t["market"] == market)
                       and (not strategy or t["strategy"] == strategy)]
-            keys = [x["strategy"] for x in rep["summary"] if x["strategy"] not in RETIRED]
+            keys = [x["strategy"] for x in rep["summary"] if x["strategy"] not in BT_OFF_PAGE]
             per = {k: summarise([t for t in trades if t["strategy"] == k]) for k in keys}
             for v in per.values():
                 v.pop("equity"), v.pop("monthly")
@@ -654,7 +655,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             return {"run": None, "items": []}
         return {"run": {k: rep.get(k) for k in ("run_id", "finished_at", "code_version", "synthetic", "markets")},
                 "current": report_ok(rep),
-                "items": [x for x in diagnose(rep) if x["strategy"] not in RETIRED]}
+                "items": [x for x in diagnose(rep) if x["strategy"] not in BT_OFF_PAGE]}
 
     @app.get("/api/backtest/runs")
     def backtest_runs() -> dict:
@@ -663,7 +664,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             # 固定倉位後只認 total_ret（占倉位報酬率合計）；舊紀錄沒有就不顯示金額
             r["summary"] = [dict(x, total_r=x.get("total_ret"),
                                  verdict=user_verdict(x.get("n", 0), x.get("total_ret")) if "total_ret" in x else x.get("verdict"))
-                            for x in r.get("summary", []) if x["strategy"] not in RETIRED]
+                            for x in r.get("summary", []) if x["strategy"] not in BT_OFF_PAGE]
             r["current"] = r["code_version"] == CODE_VERSION and r.get("status", "完成") == "完成"
         return {"runs": list(reversed(runs))}
 
@@ -691,7 +692,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             out = {k: v for k, v in rep.items() if k not in ("trades", "summary", "rows")}
             out["summary"] = []
             for x in rep["summary"]:
-                if x["strategy"] in RETIRED:
+                if x["strategy"] in BT_OFF_PAGE:
                     continue
                 ts = [as_ret(t) for t in trades if t["strategy"] == x["strategy"] and t["tf"] == x["tf"]]
                 wf = wf_detail(ts, min((t["bar_close_ts"] for t in ts), default=0),
@@ -736,12 +737,18 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                 out["summary"].append(x)
             out["rows"] = []
             for r in rep["rows"]:
-                if r["strategy"] in RETIRED:
+                if r["strategy"] in BT_OFF_PAGE:
                     continue
                 ts = [as_ret(t) for t in trades if t["strategy"] == r["strategy"] and t["tf"] == r["tf"] and t["market"] == r["market"]]
                 if "in_sample" in r:
                     r = dict(r, detail=verdict_detail([t for t in ts if not t["oos"]], [t for t in ts if t["oos"]], MIN_OOS))
                 out["rows"].append(r)
+            # R013 提前出場對照：停用的策略不列；合計那列含停用策略，也不列
+            r13 = out.get("r013") or {}
+            if r13.get("exit_compare"):
+                ec = r13["exit_compare"]
+                out["r013"] = {**r13, "exit_compare": {**ec, "rows": [b for b in ec.get("rows") or []
+                                                                      if b["strategy"] not in BT_OFF_PAGE | {"all"}]}}
             rep = out
         return {"report": rep}
 
