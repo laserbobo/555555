@@ -580,10 +580,12 @@ function verdictTag(k) {
 
 function renderStrategySeg() {
   const ov = state.overview;
-  const keys = [""].concat(ov.live_strategies || []);
+  // 這排在主幣績效區，只列主幣在用的策略（JIM 2026-12-31：Vegas 不列）；「全部策略」仍含小幣的單
+  const keys = [""].concat((ov.live_strategies || []).filter((k) => !coreOff(k)));
+  if (!keys.includes(state.strategy)) state.strategy = "";
   $("#strategy-seg").innerHTML = keys.map((k) => {
     const v = (ov.validation || {})[k];
-    const mark = !k || coreOff(k) ? "" : v === "通過" ? " ✓" : v === "未通過" ? " ✗" : "";
+    const mark = !k ? "" : v === "通過" ? " ✓" : v === "未通過" ? " ✗" : "";
     return `<button data-strategy="${k}" class="${k === state.strategy ? "on" : ""}">${k ? esc(ov.strategies[k]) + mark : "全部策略"}</button>`;
   }).join("");
   $("#strategy-seg").querySelectorAll("button").forEach((b) => b.onclick = () => { state.strategy = b.dataset.strategy; refresh(); });
