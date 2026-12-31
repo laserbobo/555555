@@ -429,24 +429,24 @@ function renderRadarPaper() {
   const off = !s || (m && m.kind !== "radar") || (state.strategy && state.strategy !== "vegas_vol");
   $("#alt-perf").hidden = off;
   if (off) return;
+  // v0.4.170（JIM「小幣及時模擬單 也要有這些喔」）：前 6 張卡片和主幣同名、同順序；還沒有單時照樣列出（0 或 —）
   const open = s.open || 0, none = !s.closed && !open;
-  $("#alt-body").hidden = none;
   $("#alt-empty").hidden = !none;
-  if (none) { $("#alt-empty").textContent = "新規則上線後還沒有小幣模擬單，所以沒有績效數字。出現符合條件的訊號並開單後，這裡會自動開始統計。"; return; }
+  $("#alt-empty").textContent = "新規則上線後還沒有小幣模擬單，所以下面是 0 或「—」。出現符合條件的訊號並開單後，會自動開始統計。";
   // /api/open 的 float_r 含 TP1 已出場那段（realized），這裡扣掉，避免和「TP1 已落袋」重複算
   let flt = 0, got = 0;
   (s.open_ids || []).forEach((id) => { const f = state.floats && state.floats[id]; if (f && f.float_r !== null && f.float_r !== undefined) { flt += f.float_r - (f.realized || 0); got++; } });
-  const miss = open - got, bank = s.tp1_banked || 0, real = s.total_r + bank;
-  const fv = open && !got ? null : flt, tot = fv === null ? null : real + fv;
+  const miss = open - got, bank = s.tp1_banked || 0;
+  const fv = open && !got ? null : flt, live = fv === null ? null : bank + fv, tot = live === null ? null : s.total_r + live;
   $("#alt-cards").innerHTML = [
-    card("已結束單數（小幣）", s.closed, `進行中 ${open} 筆`),
-    card("勝率（碰到 TP1 算勝）", pct(s.tp1_win_rate), `勝 ${s.tp1_wins}・負 ${s.tp1_losses}${s.tp1_open_hit ? `<br>含進行中已碰 TP1 的 ${s.tp1_open_hit} 筆` : ""}`),
+    card("已結束單數（小幣）", s.closed, `贏 ${s.wins}・輸 ${s.losses}<br>未計入：進行中 ${open} 筆<br>小幣模擬單合計 ${s.closed + open} 筆`),
+    card("勝率（碰到 TP1）", pct(s.tp1_win_rate), `碰到就算勝：勝 ${s.tp1_wins}・負 ${s.tp1_losses}${s.tp1_open_hit ? `<br>含進行中已碰 TP1 的 ${s.tp1_open_hit} 筆` : ""}`),
     card("勝率（最終出場）", pct(s.win_rate), "扣成本後最終仍賺錢的比例"),
-    card("平均每筆", uR(s.avg_r), `只算已結束的單<br>未扣成本 ${money(s.avg_gross_r)}`, cls(s.avg_r)),
-    card("已實現損益", s.closed || bank ? uR(real) : "—", bank ? `已結束 ${s.closed ? uR(s.total_r) : "0"}<br>進行中 TP1 已落袋 ${uR(bank)}` : "已結束的單，已扣成本", cls(real)),
-    card("浮動損益", !open ? "—" : fv === null ? "取價中" : uR(fv), miss && got ? `${miss} 筆取不到現價，未計入` : "進行中單的剩餘倉位，每 5 秒更新", open && fv !== null ? cls(fv) : "mut"),
-    card("合計（已實現＋浮動）", tot === null ? "—" : uR(tot), `每筆倉位 ${posU()} U・已扣成本`, cls(tot)),
-    card("最大回撤", s.closed ? uR(s.max_drawdown_r) : "—", "已結束的單，從高點最多回落", s.max_drawdown_r < 0 ? "neg" : "mut"),
+    card("平均每筆", uR(s.avg_r), `未扣成本 ${money(s.avg_gross_r)}`, cls(s.avg_r)),
+    card("合計損益", uR(s.total_r), `已結束的單<br>每筆倉位 ${posU()} U・已扣成本`, cls(s.total_r)),
+    card("最大回撤", uR(s.max_drawdown_r), "從高點最多回落", s.max_drawdown_r < 0 ? "neg" : "mut"),
+    card("進行中損益", !open ? "—" : live === null ? "取價中" : uR(live), !open ? "目前沒有進行中的單" : `TP1 已落袋 ${bank ? uR(bank) : "0"}<br>剩餘倉位浮動 ${fv === null ? "—" : uR(fv)}${miss && got ? `<br>${miss} 筆取不到現價，未計入` : ""}`, open && live !== null ? cls(live) : "mut"),
+    card("合計（含進行中）", tot === null ? "—" : uR(tot), "合計損益＋進行中損益，每 5 秒更新", cls(tot)),
   ].join("");
   const w = $("#alt-warn");
   w.hidden = !s.small_sample;
