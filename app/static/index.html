@@ -105,8 +105,11 @@
     <div id="perf-body">
       <div class="grid" id="cards"></div>
       <p class="warn" id="sample-warn" hidden></p>
+      <!-- 各策略／模型：使用者 2026-12-31 決定先隱藏，拿掉 hidden 可再打開 -->
+      <div id="by-strategy-box" hidden>
       <h3 class="h3">各策略／模型 <small class="mut">（目前分頁）</small></h3>
       <div class="panel"><table class="tbl" id="by-strategy"></table></div>
+      </div>
       <h3 class="h3">累積損益曲線（USDT） <small class="mut">（已扣手續費、滑價、資金費率）</small></h3>
       <div class="panel"><svg id="equity" viewBox="0 0 360 180" preserveAspectRatio="none"></svg></div>
     </div>
