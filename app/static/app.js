@@ -464,28 +464,35 @@ function renderTrial(tr, rp) {
       <td class="${cls(s.total_r)}">${s.closed ? uR(s.total_r) : "—"}</td><td>${t.backtest_n ?? "—"}／${t.need} 筆${t.backtest_n !== null && t.backtest_n !== undefined ? `（還差 ${Math.max(0, t.need - t.backtest_n)} 筆）` : ""}</td></tr>`; }).join("") + "</tbody></table></div>");
 }
 
+// v0.4.174（JIM 2026-12-31「最下面8u是啥鬼」）：畫布跟著實際寬度，字不再被橫向拉寬；
+// 最高／最低值離 0U 太近時只留 0U，兩個標籤不再疊成像「8U」。
+const EQ_DRAWN = {};
 function renderEquity(pts, sel = "#equity") {
+  EQ_DRAWN[sel] = pts;
   const svg = $(sel);
-  if (!pts.length) { svg.innerHTML = '<text x="180" y="95" fill="#8b98a5" font-size="12" text-anchor="middle">尚無資料</text>'; return; }
-  const W = 360, H = 180, P = 22;
+  const W = svg.clientWidth || 360, H = svg.clientHeight || 200, T = 24, B = 24, R = 14;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  if (!pts.length) { svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" fill="#8b98a5" font-size="12" text-anchor="middle">尚無資料</text>`; return; }
   const xs = [pts[0].ts - 1].concat(pts.map((p) => p.ts));
   const ys = [0].concat(pts.map((p) => p.r));
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(0, ...ys), y1 = Math.max(0, ...ys);
-  const X = (v) => P + (W - 2 * P) * (x1 === x0 ? 0.5 : (v - x0) / (x1 - x0));
-  const Y = (v) => H - P - (H - 2 * P) * (y1 === y0 ? 0.5 : (v - y0) / (y1 - y0));
+  const lab = (v) => Math.round(v * posU()).toLocaleString("en-US") + "U";
+  const L = 12 + 6.5 * Math.max(...[0, y0, y1].map((v) => lab(v).length));   // 左邊留給金額標籤
+  const X = (v) => L + (W - L - R) * (x1 === x0 ? 0.5 : (v - x0) / (x1 - x0));
+  const Y = (v) => H - B - (H - T - B) * (y1 === y0 ? 0.5 : (v - y0) / (y1 - y0));
   const d = xs.map((x, i) => `${i ? "L" : "M"}${X(x).toFixed(1)},${Y(ys[i]).toFixed(1)}`).join("");
-  const last = ys[ys.length - 1];
+  const last = ys[ys.length - 1], col = last >= 0 ? "#2ecc8f" : "#ff6b6b";
+  const ticks = [0].concat([y1, y0].filter((v) => Math.abs(Y(v) - Y(0)) >= 14));
   svg.innerHTML = `
-    <line x1="${P}" x2="${W - P}" y1="${Y(0)}" y2="${Y(0)}" stroke="#2a3644" stroke-dasharray="3 3"/>
-    <text x="2" y="${Y(0) + 4}" fill="#8b98a5" font-size="9">0U</text>
-    <text x="2" y="${Y(y1) + 8}" fill="#8b98a5" font-size="9">${(y1 * posU()).toFixed(0)}U</text>
-    <text x="2" y="${Y(y0) - 2}" fill="#8b98a5" font-size="9">${(y0 * posU()).toFixed(0)}U</text>
-    <path d="${d}" fill="none" stroke="#e6edf3" stroke-width="1.6" vector-effect="non-scaling-stroke"/>
-    <circle cx="${X(xs[xs.length - 1])}" cy="${Y(last)}" r="3" fill="${last >= 0 ? "#2ecc8f" : "#ff6b6b"}"/>
-    <text x="${W - P}" y="${Math.max(12, Y(last) - 6)}" fill="${last >= 0 ? "#2ecc8f" : "#ff6b6b"}" font-size="11" text-anchor="end">${money(last)}</text>
-    <text x="${P}" y="${H - 4}" fill="#8b98a5" font-size="9">${tw(xs[0]).slice(0, 5)}</text>
-    <text x="${W - P}" y="${H - 4}" fill="#8b98a5" font-size="9" text-anchor="end">${tw(xs[xs.length - 1]).slice(0, 5)}</text>`;
+    <line x1="${L}" x2="${W - R}" y1="${Y(0)}" y2="${Y(0)}" stroke="#2a3644" stroke-dasharray="3 3"/>
+    ${ticks.map((v) => `<text x="${L - 6}" y="${Y(v) + 4}" fill="#8b98a5" font-size="11" text-anchor="end">${lab(v)}</text>`).join("")}
+    <path d="${d}" fill="none" stroke="#e6edf3" stroke-width="1.6"/>
+    <circle cx="${X(xs[xs.length - 1])}" cy="${Y(last)}" r="3.5" fill="${col}"/>
+    <text x="${W - R}" y="${Math.max(13, Y(last) - 9)}" fill="${col}" font-size="12" text-anchor="end">${money(last)}</text>
+    <text x="${L}" y="${H - 6}" fill="#8b98a5" font-size="11">${tw(xs[0]).slice(0, 5)}</text>
+    <text x="${W - R}" y="${H - 6}" fill="#8b98a5" font-size="11" text-anchor="end">${tw(xs[xs.length - 1]).slice(0, 5)}</text>`;
 }
+window.addEventListener("resize", () => Object.entries(EQ_DRAWN).forEach(([sel, pts]) => { if ($(sel).clientWidth) renderEquity(pts, sel); }));
 
 
 function renderRecent(rows) {
