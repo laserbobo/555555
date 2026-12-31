@@ -116,8 +116,8 @@ function renderSummary(data) {
   const s = data.summary;
   const ov = state.overview;
   const pr = ov.paper_rule || {};
-  $("#perf-title").textContent = "即時模擬單績效（上線後自動開的模擬單，非真實下單）";
-  $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：主幣只做 MACD 柱背離（停用策略已結束的舊單不顯示也不計入）、${pr.any_grade ? "不限四道門等級" : "等級 " + (pr.grades || []).join("、")}、止損 ≤ 10%${pr.radar ? "（雷達小幣的模擬單另計，見下方）" : "、只算主幣"}。不符合的標「不開模擬單」（目前 ${data.watch_count || 0} 筆），不算進損益。下面卡片的勝率、損益、曲線只算主幣「已結束」的單；進行中的單不算在內。回測結果在下方「回測與驗證」。`;
+  $("#perf-title").textContent = "主幣即時模擬單績效（上線後自動開的模擬單，非真實下單）";
+  $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：主幣只做 MACD 柱背離（停用策略已結束的舊單不顯示也不計入）、${pr.any_grade ? "不限四道門等級" : "等級 " + (pr.grades || []).join("、")}、止損 ≤ 10%${pr.radar ? "（小幣分開算，見下方「小幣即時模擬單績效」）" : "、只算主幣"}。不符合的標「不開模擬單」（目前 ${data.watch_count || 0} 筆），不算進損益。下面卡片的勝率、損益、曲線只算主幣「已結束」的單；進行中的單不算在內。回測結果在下方「回測與驗證」。`;
   renderTrial(data.trial || {}, data.radar_paper);
   const show = data.available && (s.closed > 0 || s.open > 0);
   $("#perf-body").hidden = !show;
@@ -127,10 +127,9 @@ function renderSummary(data) {
     renderRecent(data.recent);
     return;
   }
-  const rpS = data.radar_paper && data.radar_paper.summary;
   $("#cards").innerHTML = [
-    // v0.4.110（JIM 2026-12-20「怎算起來超過 12 筆」）：這格只數主幣「已結束」的單；進行中、雷達小幣另列，寫明白
-    card("已結束單數（主幣）", s.closed, `贏 ${s.wins}・輸 ${s.losses}<br>未計入：進行中 ${s.open} 筆${rpS ? `、雷達小幣 ${rpS.closed + (rpS.open || 0)} 筆（已結束 ${rpS.closed}・進行中 ${rpS.open || 0}）` : ""}<br>全部模擬單合計 ${s.closed + s.open + (rpS ? rpS.closed + (rpS.open || 0) : 0)} 筆`),
+    // v0.4.110（JIM 2026-12-20「怎算起來超過 12 筆」）：這格只數主幣「已結束」的單；進行中另列。v0.4.167 起小幣有自己的區塊，這裡不再混列
+    card("已結束單數（主幣）", s.closed, `贏 ${s.wins}・輸 ${s.losses}<br>未計入：進行中 ${s.open} 筆`),
     card("勝率（碰到 TP1）", pct(s.tp1_rate), "曾經碰到第一目標的比例"),
     card("勝率（最終出場）", pct(s.win_rate), "扣成本後最終仍賺錢的比例"),
     card("平均每筆", uR(s.avg_r), `未扣成本 ${money(s.avg_gross_r)}`, cls(s.avg_r)),
@@ -415,38 +414,38 @@ function renderByStrategy(by) {
       : '<tr><td colspan="6" class="mut">尚無資料</td></tr>') + "</tbody>";
 }
 
-// 雷達小幣模擬單（另計）。v0.4.117（JIM 2026-12-21）：損益拆成「已實現（已結束的單）／浮動（進行中的單用現價算）／合計（含浮動）」；
-// JIM 補充：進行中已碰 TP1 的單，TP1 已出場那段算進已實現。浮動只算剩餘倉位，5 秒跟著持倉一起更新。勝負仍是「碰到 TP1 算勝」。
+// 小幣即時模擬單績效：獨立區塊（v0.4.167，JIM 2026-12-31「跟主幣分開算」），不和主幣相加。
+// 口徑沿用 v0.4.117：碰到 TP1 就算勝；已實現＝已結束的單＋進行中單在 TP1 已落袋的那段；浮動只算剩餘倉位，跟著持倉每 5 秒更新。
 function renderRadarPaper() {
-  const rp = state.radar;
-  const el = $("#radar-paper");
-  if (!rp) { el.innerHTML = ""; return; }
-  const rr = Object.values(rp.by_strategy || {});
-  const rs = rp.summary || {};
-  // 剩餘倉位的浮動：/api/open 的 float_r 含 TP1 已出場那段（realized），這裡扣掉，避免和「TP1 已落袋」重複算
-  const flt = (s) => {
-    const ids = s.open_ids || [];
-    let sum = 0, got = 0;
-    ids.forEach((id) => { const f = state.floats && state.floats[id]; if (f && f.float_r !== null && f.float_r !== undefined) { sum += f.float_r - (f.realized || 0); got++; } });
-    return { v: got ? sum : (ids.length ? null : 0), miss: ids.length - got };
-  };
-  const rrow = (name, s, b) => {
-    const closed = s.closed ? s.total_r : 0;
-    const bank = s.tp1_banked || 0;
-    const real = closed + bank;
-    const f = flt(s);
-    const tot = f.v === null ? null : real + f.v;
-    const rcell = !s.closed && !bank ? '<span class="mut">—</span>'
-      : `<span class="${cls(real)}">${b ? "<b>" + uR(real) + "</b>" : uR(real)}</span>${bank ? `<div class="sm mut">已結束 ${s.closed ? uR(closed) : "0"}・TP1 已落袋 ${uR(bank)}</div>` : ""}`;
-    const fcell = !(s.open || 0) ? '<span class="mut">—</span>' : f.v === null ? '<span class="mut">取價中</span>'
-      : `<span class="${cls(f.v)}">${uR(f.v)}</span>${f.miss ? `<div class="sm mut">${f.miss} 筆取不到現價</div>` : ""}`;
-    return `<tr${b ? ' class="b"' : ""}><td>${b ? "<b>" + esc(name) + "</b>" : esc(name)}</td><td>${s.closed} 筆</td><td>${s.open || 0} 筆</td><td>${pct(s.tp1_win_rate)}<div class="sm">勝 ${s.tp1_wins || 0}・負 ${s.tp1_losses || 0}${s.tp1_open_hit ? `（含進行中已碰 TP1 ${s.tp1_open_hit}）` : ""}</div></td>
-      <td>${rcell}</td><td>${fcell}</td><td class="${cls(tot)}">${tot === null ? "—" : b ? "<b>" + uR(tot) + "</b>" : uR(tot)}</td></tr>`;
-  };
-  el.innerHTML = `<h3 class="h3">雷達小幣模擬單（另計） <small class="mut">（v0.4.165 起的新規則：只做 Vegas＋量能、只做空、共振 4/4，且資金費率、資金流、價格精度都通過、止損 ≤ 10%；到 TP1 出 70%，其餘 30% 止損移到進場價；更早的小幣單不計入。這是另一批單，不算進上面的卡片與曲線。勝率：碰到 TP1 就算勝，之後回保本或止損也算勝，進行中但已碰 TP1 的也算；沒碰 TP1 就結束的算負。已實現損益＝已結束的單（照實際出場價）＋進行中單在 TP1 已出場的那一段，都已扣成本；剩餘倉位浮動＝進行中單還沒出場的部分用現價假設平倉，5 秒更新；合計＝已實現＋浮動）</small></h3>
-    <div class="panel"><table class="tbl"><thead><tr><th>策略</th><th>已結束</th><th>進行中</th><th>勝率（碰 TP1 算勝）</th><th>已實現損益（含 TP1 已落袋）</th><th>剩餘倉位浮動</th><th>合計（含浮動）</th></tr></thead><tbody>` +
-    (rr.length ? rr.map((t) => rrow(t.name, t.summary)).join("") + (rr.length > 1 ? rrow("雷達合計", rs, true) : "")
-      : '<tr><td colspan="7" class="mut">新規則上線後還沒有小幣單</td></tr>') + "</tbody></table></div>";
+  const s = state.radar && state.radar.summary;
+  // 選了某個主幣分頁或主幣的策略時，篩選結果必然是 0 筆，整塊不顯示，免得看成「沒有單」
+  const m = state.market && state.overview.markets.find((x) => x.key === state.market);
+  const off = !s || (m && m.kind !== "radar") || (state.strategy && state.strategy !== "vegas_vol");
+  $("#alt-perf").hidden = off;
+  if (off) return;
+  const open = s.open || 0, none = !s.closed && !open;
+  $("#alt-body").hidden = none;
+  $("#alt-empty").hidden = !none;
+  if (none) { $("#alt-empty").textContent = "新規則上線後還沒有小幣模擬單，所以沒有績效數字。出現符合條件的訊號並開單後，這裡會自動開始統計。"; return; }
+  // /api/open 的 float_r 含 TP1 已出場那段（realized），這裡扣掉，避免和「TP1 已落袋」重複算
+  let flt = 0, got = 0;
+  (s.open_ids || []).forEach((id) => { const f = state.floats && state.floats[id]; if (f && f.float_r !== null && f.float_r !== undefined) { flt += f.float_r - (f.realized || 0); got++; } });
+  const miss = open - got, bank = s.tp1_banked || 0, real = s.total_r + bank;
+  const fv = open && !got ? null : flt, tot = fv === null ? null : real + fv;
+  $("#alt-cards").innerHTML = [
+    card("已結束單數（小幣）", s.closed, `進行中 ${open} 筆`),
+    card("勝率（碰到 TP1 算勝）", pct(s.tp1_win_rate), `勝 ${s.tp1_wins}・負 ${s.tp1_losses}${s.tp1_open_hit ? `<br>含進行中已碰 TP1 的 ${s.tp1_open_hit} 筆` : ""}`),
+    card("勝率（最終出場）", pct(s.win_rate), "扣成本後最終仍賺錢的比例"),
+    card("平均每筆", uR(s.avg_r), `只算已結束的單<br>未扣成本 ${money(s.avg_gross_r)}`, cls(s.avg_r)),
+    card("已實現損益", s.closed || bank ? uR(real) : "—", bank ? `已結束 ${s.closed ? uR(s.total_r) : "0"}<br>進行中 TP1 已落袋 ${uR(bank)}` : "已結束的單，已扣成本", cls(real)),
+    card("浮動損益", !open ? "—" : fv === null ? "取價中" : uR(fv), miss && got ? `${miss} 筆取不到現價，未計入` : "進行中單的剩餘倉位，每 5 秒更新", open && fv !== null ? cls(fv) : "mut"),
+    card("合計（已實現＋浮動）", tot === null ? "—" : uR(tot), `每筆倉位 ${posU()} U・已扣成本`, cls(tot)),
+    card("最大回撤", s.closed ? uR(s.max_drawdown_r) : "—", "已結束的單，從高點最多回落", s.max_drawdown_r < 0 ? "neg" : "mut"),
+  ].join("");
+  const w = $("#alt-warn");
+  w.hidden = !s.small_sample;
+  w.textContent = s.closed === 0 ? "目前還沒有已結束的小幣單。" : `樣本只有 ${s.closed} 筆（少於 30 筆），統計結果不穩定，請勿過度解讀。`;
+  renderEquity(s.equity || [], "#alt-equity");
 }
 
 function renderTrial(tr, rp) {

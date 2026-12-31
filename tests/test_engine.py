@@ -303,6 +303,8 @@ def test_disabled_strategy_records_hidden_from_page_and_stats(tmp_path):
         d = c.get("/api/summary").json()
         assert {x["id"] for x in d["recent"]} == shown | {new}
         assert d["radar_paper"]["summary"]["closed"] == 1 and d["summary"]["closed"] == 1
+        # v0.4.167：小幣有自己的累積曲線，主幣的曲線不含小幣
+        assert len(d["radar_paper"]["summary"]["equity"]) == 1 and len(d["summary"]["equity"]) == 1
     set_radar_markets([])
     assert hidden | alts <= {x["id"] for x in store.signals(include_hidden=True)}
 

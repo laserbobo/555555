@@ -420,7 +420,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                       tp1_banked=round(sum(tp1_realized(x, settings.costs) or 0 for x in hit_open), 6))
             return sm
         rsum = tp1_win(summarise(radar_sigs), radar_sigs)
-        rsum.pop("equity"), rsum.pop("monthly")
+        rsum.pop("monthly")   # equity 留著：小幣績效區塊自己畫累積曲線（v0.4.167）
         rper = {}
         for k in sorted({x["strategy"] for x in radar_sigs}):
             rows = [x for x in radar_sigs if x["strategy"] == k]

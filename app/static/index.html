@@ -94,7 +94,7 @@
 
   <section class="section main-only">
     <div class="section-head">
-      <h2><span class="dot"></span><span id="perf-title">即時模擬單績效</span></h2>
+      <h2><span class="dot"></span><span id="perf-title">主幣即時模擬單績效</span></h2>
     </div>
     <div class="seg small" id="strategy-seg"></div>
     <p class="hint" id="perf-hint"></p>
@@ -110,7 +110,21 @@
       <h3 class="h3">累積損益曲線（USDT） <small class="mut">（已扣手續費、滑價、資金費率）</small></h3>
       <div class="panel"><svg id="equity" viewBox="0 0 360 180" preserveAspectRatio="none"></svg></div>
     </div>
-    <div class="trial" id="radar-paper"></div>
+  </section>
+
+  <!-- 小幣績效（JIM 2026-12-31「小幣也要有即時模擬單績效 跟主幣分開算」） -->
+  <section class="section main-only" id="alt-perf" hidden>
+    <div class="section-head">
+      <h2><span class="dot"></span>小幣即時模擬單績效</h2>
+    </div>
+    <p class="hint">和主幣分開算，兩邊的數字互不計入。只計 v0.4.165 起新規則開的模擬單：Vegas＋量能、只做空、多周期共振 4/4，資金費率、資金流、價格精度都通過，止損 ≤ 10%；到 TP1 出 70%，其餘 30% 止損移到進場價。更早的小幣單不計入。模擬單每筆都用上面設定的倉位，實單在止損超過 5% 時會減半，所以兩者金額可能不同。</p>
+    <div class="empty" id="alt-empty" hidden></div>
+    <div id="alt-body">
+      <div class="grid" id="alt-cards"></div>
+      <p class="warn" id="alt-warn" hidden></p>
+      <h3 class="h3">小幣累積損益曲線（USDT） <small class="mut">（只算已結束的單，已扣手續費、滑價、資金費率）</small></h3>
+      <div class="panel"><svg id="alt-equity" viewBox="0 0 360 180" preserveAspectRatio="none"></svg></div>
+    </div>
   </section>
 
   <section class="section main-only" hidden>
