@@ -144,7 +144,10 @@ function renderSummary(data) {
   renderRecent(data.recent);
 }
 
+// 2026-12-31 使用者：「回測與驗證」整區（含累積損益曲線）隱藏，要回測直接找 Claude 跑；後端與資料保留，改 true 可再打開
+const SHOW_BACKTEST = false;
 async function pollBt() {
+  if (!SHOW_BACKTEST) return;
   try { state.bt = await getJSON("/api/backtest/status"); } catch (e) { return; }
   renderRunBox();
   if (state.bt.status === "running") setTimeout(() => pollBt().then(() => { if (state.bt.status !== "running") refresh(); }), 2000);
@@ -312,7 +315,10 @@ function planText(x) {
     targets(x).map(([k, v]) => `${k} ${px(v, x.market)}（${pctFrom(x, v)}）`).join("・");
 }
 function adopted(k) { return ((state.overview && state.overview.paper_strategies) || []).includes(k); }
+// 主幣停用的策略（Vegas＋量能只剩雷達小幣做空）：驗證結論來自主幣回測，不適用，不標示
+function coreOff(k) { return ((state.overview && state.overview.core_off) || []).includes(k); }
 function evidenceTag(v, k) {
+  if (coreOff(k)) return "";
   if (v === "通過") return '<span class="tag tp2">驗證通過</span>';
   return '<span class="tag to">可觀察</span>';
 }
@@ -556,7 +562,7 @@ async function openSignal(id) {
       <div>損益（扣成本）</div><div class="${cls(s.net_r)}">${uR(s.net_r)}（未扣成本 ${money(s.gross_r)}，成本 ${s.cost_r === null ? "—" : money(-s.cost_r)}）</div>
       <div>持有</div><div>${s.bars_held} 根 K 線</div>
     </div>
-    <p>${verdictTag(s.strategy)} <span class="hint">回測驗證結果（4 小時、全部市場合計）</span></p>
+    ${coreOff(s.strategy) ? "" : `<p>${verdictTag(s.strategy)} <span class="hint">回測驗證結果（4 小時、全部市場合計）</span></p>`}
     ${s.params && s.params.checks ? `<p class="hint">${s.params.paper ? "符合模擬單規則：已開模擬單，結果算進損益。" : esc(s.params.paper_reason || "觀察") + "：只追蹤結果，不算進損益。"}</p>` : ""}
     <p class="hint">進場、止損、目標在發布時就鎖定，之後不會修改。成本假設：手續費 ${(s.costs.fee_rate * 100).toFixed(3)}%、滑價 ${(s.costs.slippage_rate * 100).toFixed(3)}%（單邊），資金費率每 8 小時 ${(s.costs.funding_rate_8h * 100).toFixed(3)}%。</p>`;
   $("#modal").hidden = false;
@@ -566,6 +572,7 @@ $("#modal-close").onclick = () => { $("#modal").hidden = true; history.replaceSt
 $("#modal").onclick = (e) => { if (e.target.id === "modal") $("#modal-close").onclick(); };
 
 function verdictTag(k) {
+  if (coreOff(k)) return "";
   const v = (state.overview.validation || {})[k];
   if (!v) return '<span class="tag be">尚未驗證</span>';
   const c = v === "通過" ? "tp2" : v === "未通過" ? "sl" : "to";
@@ -577,7 +584,7 @@ function renderStrategySeg() {
   const keys = [""].concat(ov.live_strategies || []);
   $("#strategy-seg").innerHTML = keys.map((k) => {
     const v = (ov.validation || {})[k];
-    const mark = !k ? "" : v === "通過" ? " ✓" : v === "未通過" ? " ✗" : "";
+    const mark = !k || coreOff(k) ? "" : v === "通過" ? " ✓" : v === "未通過" ? " ✗" : "";
     return `<button data-strategy="${k}" class="${k === state.strategy ? "on" : ""}">${k ? esc(ov.strategies[k]) + mark : "全部策略"}</button>`;
   }).join("");
   $("#strategy-seg").querySelectorAll("button").forEach((b) => b.onclick = () => { state.strategy = b.dataset.strategy; refresh(); });
@@ -652,6 +659,8 @@ function renderFlows(rows) {
 }
 
 async function loadBacktest() {
+  $("#bt-sec").hidden = !SHOW_BACKTEST;
+  if (!SHOW_BACKTEST) return;
   const { report: rep } = await getJSON("/api/backtest");
   const q = new URLSearchParams({ mode: "backtest" });
   if (state.market) q.set("market", state.market);
@@ -814,7 +823,7 @@ function renderScoreCompare(rows) {
 
 // R013（2026-12-13）三項都待使用者看完回測決定；判定無用的改 false 隱藏（後端照算）
 const SHOW_R013_SCORE = false;   // I-041 計分卡：2026-12-26 JIM 決定隱藏（後端 /api/scorecard 保留，改 true 可還原）；2026-12-13 只留上線後實測（近 30 天／全期命中＋平均）；回測隨機基準、差距、超額、前後半段表都拿掉
-const SHOW_R013_EXIT = true;     // I-042 提前出場對照
+const SHOW_R013_EXIT = false;    // I-042 提前出場對照：2026-12-31 JIM 不需要，隱藏（後端照算）
 const SHOW_R013_IGNITE = false;  // I-043 雷達點火＋空頭擁擠：R016 歷年回測（446 幣 2023–2026）無優勢 → 2026-12-13 拿掉追蹤表，只留「已急拉・觀望不追高」標籤（後端照算）
 function p1(x) { return x === null || x === undefined ? "—" : (x > 0 ? "+" : "") + (x * 100).toFixed(2) + "%"; }
 

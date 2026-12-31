@@ -61,18 +61,19 @@ def test_backtest_summary_experimental_rows_counted(tmp_path):
                            "net_r": r, "gross_r": r, "risk_pct": 2.0, "oos": False, "tp1_hit": r > 0, "best_tp": 1 if r > 0 else 0, "ambiguous": False, "exit_reason": "TP" if r > 0 else "STOP"}
     rep = {"code_version": CODE_VERSION, "rows": [],
            "summary": [{"strategy": k, "tf": tf, "verdict": "未通過"} for k, tf in BACKTEST_PLAN],
-           "trades": [tr("chan_1h", "1h", -1.0)] * 40 + [tr("supertrend", "4h", -1.0)] * 5 + [tr("macd_div", "4h", 1.0)] * 10,
-           "r013": {"exit_compare": {"rows": [{"strategy": k, "rows": []} for k in ("macd_div", "supertrend", "model_f", "all")]}}}
+           "trades": [tr("chan_1h", "1h", -1.0)] * 40 + [tr("supertrend", "4h", -1.0)] * 5 + [tr("vegas_vol", "4h", 1.0)] * 7 + [tr("macd_div", "4h", 1.0)] * 10,
+           "r013": {"exit_compare": {"rows": [{"strategy": k, "rows": []} for k in ("macd_div", "vegas_vol", "supertrend", "model_f", "all")]}}}
     st.set_meta("backtest_report", json.dumps(rep))
     with TestClient(create_app(s, start_scheduler=False)) as cl:
         d = cl.get("/api/summary?mode=backtest").json()
         ov = cl.get("/api/overview").json()
         bt = cl.get("/api/backtest").json()["report"]
-    assert {x["strategy"] for x in bt["summary"]} == {"vegas_vol", "macd_div"}
+    assert {x["strategy"] for x in bt["summary"]} == {"macd_div"}
     assert [x["strategy"] for x in bt["r013"]["exit_compare"]["rows"]] == ["macd_div"]
-    # v0.4.166：主幣與雷達都停用的超級趨勢、F 也不列
-    assert set(d["by_strategy"]) == {"vegas_vol", "macd_div"} and d["by_strategy"]["macd_div"]["closed"] == 10
+    # v0.4.168：主幣停用的策略（含雷達小幣還在用的 Vegas＋量能）都不列；策略清單仍有 Vegas（雷達小幣在用）
+    assert set(d["by_strategy"]) == {"macd_div"} and d["by_strategy"]["macd_div"]["closed"] == 10
     assert set(ov["live_strategies"]) == set(ov["paper_strategies"]) == {"vegas_vol", "macd_div"}
+    assert "vegas_vol" in ov["core_off"] and "macd_div" not in ov["core_off"]   # 網頁不拿主幣回測結論標示 Vegas
     assert d["summary"]["closed"] == 10
 
 

@@ -33,10 +33,11 @@ from app.sources.bybit import BybitSource
 from app.sources.demo import DemoSource
 from app.sources.okx import OkxSource
 from app.store import Store
-from app.strategies import ACTIVE_NAMES, EXPERIMENTAL, LIVE_1H, PAPER_STRATEGIES, RETIRED, STRATEGIES, STRATEGY_NAMES, STOPPED_STRATEGIES, hidden_record
+from app.strategies import ACTIVE_NAMES, CORE_OFF_STRATEGIES, EXPERIMENTAL, LIVE_1H, PAPER_STRATEGIES, RETIRED, STRATEGIES, STRATEGY_NAMES, STOPPED_STRATEGIES, hidden_record
 
 log = logging.getLogger("api")
-BT_OFF_PAGE = RETIRED | STOPPED_STRATEGIES   # 回測區塊不顯示的策略：已淘汰，或主幣與雷達小幣都停用（v0.4.166）
+# 回測區塊不顯示的策略：已淘汰，或主幣停用（網頁回測只跑主幣；雷達小幣仍在用的 Vegas＋量能也不列，v0.4.168）
+BT_OFF_PAGE = RETIRED | CORE_OFF_STRATEGIES
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 
@@ -348,6 +349,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
             "live_strategies": [k for k in [*STRATEGIES, *LIVE_1H] if k not in STOPPED_STRATEGIES],
             "paper_strategies": sorted(PAPER_STRATEGIES - STOPPED_STRATEGIES),
             "validation": _validation(store),
+            "core_off": sorted(CORE_OFF_STRATEGIES),   # 主幣停用：網頁不拿主幣回測的結論標示它
             "ticks": market_ticks(store),
             "show_alts": SHOW_ALTS,
             "show_radar_tab": SHOW_RADAR_TAB,

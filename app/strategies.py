@@ -455,7 +455,7 @@ RADAR_HIDDEN_STRATEGIES = {"macd_div"}
 # 使用者 2026-12-26：主幣（kind=core）不再用這些策略，做法同上；自選幣照做。
 # 使用者 2026-12-31（v0.4.166「好 停掉」）：超級趨勢、F 也停，主幣只剩 MACD 柱背離。
 CORE_OFF_STRATEGIES = {"vegas_vol", "supertrend", "model_f"}
-# 主幣、雷達小幣都停用的策略：網頁的策略清單、通知勾選、回測表不再列出（回測後端照算；名稱留著給還沒出場的單）
+# 主幣、雷達小幣都停用的策略：網頁的策略清單、通知勾選不再列出（回測區塊看 CORE_OFF_STRATEGIES；名稱留著給還沒出場的單）
 STOPPED_STRATEGIES = CORE_OFF_STRATEGIES & RADAR_OFF_STRATEGIES
 
 

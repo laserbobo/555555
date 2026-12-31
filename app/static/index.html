@@ -133,7 +133,8 @@
     <div class="panel"><table class="tbl" id="scorecard"></table></div>
   </section>
 
-  <section class="section main-only">
+  <!-- 回測與驗證（含累積損益曲線）：使用者 2026-12-31 決定隱藏，改 app.js 的 SHOW_BACKTEST 可再打開 -->
+  <section class="section main-only" id="bt-sec" hidden>
     <h2>回測與驗證 <small>（只顯示你按「執行回測」跑完的結果；模擬歷史，非任何人的實盤）</small></h2>
     <div class="runbox" id="run-box2"></div>
     <p class="hint" id="bt-hint"></p>
