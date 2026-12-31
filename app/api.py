@@ -587,7 +587,7 @@ def create_app(settings: Settings | None = None, start_scheduler: bool = True) -
                           "direction": f["direction"], "title": f["label"], "chased": f["chased"],
                           "detail": f["reasons"][0] if f["reasons"] else ""})
         items.sort(key=lambda x: x["ts"], reverse=True)
-        return {"items": items[:limit], "channels": _channels(settings), "bt_stats": _bt_stats(store)}
+        return {"items": items[:limit], "channels": _channels(settings)}
 
     @app.get("/api/radar")
     def radar_view() -> dict:
@@ -865,24 +865,6 @@ def _validation(store: Store) -> dict:
     if not report_ok(rep):
         return {}  # 舊版程式產生的報告不算數，等重跑
     return {s["strategy"]: s["verdict"] for s in rep.get("summary", []) if s["tf"] == "4h"}
-
-
-def _bt_stats(store: Store) -> dict:
-    """最近一次完成的回測（使用者：自動抓最後一次）：各策略、全部市場合計的勝率與平均每筆（R，網頁換成 U）。"""
-    rep = store.backtest_report()
-    if not rep or not rep.get("summary"):
-        return {}
-    out = {}
-    by: dict = {}
-    for t in rep.get("trades") or []:
-        if t["strategy"] not in RETIRED and t.get("net_r") is not None:
-            by.setdefault(t["strategy"], []).append(as_ret(t))
-    for k, ts in by.items():
-        n = len(ts)
-        out[k] = {"n": n, "win_rate": round(sum(1 for t in ts if t["net_r"] > 0) / n, 4),
-                  "avg_r": sum(t["net_r"] for t in ts) / n,
-                  "run_id": rep.get("run_id"), "finished_at": rep.get("finished_at")}
-    return out
 
 
 def _one_time_cleanup(store: Store) -> None:

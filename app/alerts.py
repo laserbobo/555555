@@ -148,7 +148,7 @@ def _funding_line(sig: dict, flow: dict, position_u: float) -> str:
 
 
 def format_alert(sig: dict, market_name: str, public_url: str = "", position_u: float = 15000.0,
-                 bt: dict | None = None, radar: bool = False, html: bool = False,
+                 radar: bool = False, html: bool = False,
                  flow: dict | None = None, tick: str | None = None) -> str:
     word = "🟢 做多" if sig["direction"] == "LONG" else "🔴 做空"
     t = datetime.fromtimestamp(sig["bar_close_ts"], TAIPEI).strftime("%Y-%m-%d %H:%M")
@@ -165,9 +165,6 @@ def format_alert(sig: dict, market_name: str, public_url: str = "", position_u: 
         lines.append(f"模擬倉位：{position_u:,.0f} U（數量 {_fmt(position_u / e)}）、"
                      f"止損虧 {abs(sig['stop'] - e) / e * position_u:,.0f} U")
         lines.append("到價獲利：" + "、".join(f"{k} +{abs(v - e) / e * position_u:,.0f} U" for k, v in tgts))
-    if bt:
-        lines.append(f"策略回測：勝率 {bt['win_rate'] * 100:.0f}%・平均每筆 {bt['avg_r'] * position_u:+,.0f} U"
-                     f"（{bt['n']} 筆{'，策略整體' if radar else ''}）")
     fr = _funding_line(sig, flow or {}, position_u)
     if fr:
         lines.append(fr)
@@ -264,17 +261,12 @@ class TelegramNotifier:
         if sig.get("entry") and abs(sig["entry"] - sig["stop"]) / sig["entry"] * 100 > MAX_STOP_PCT:
             self.store.mark_notified(sig["id"], -4)  # 止損超過 10%，不推播
             return
-        try:
-            from app.api import _bt_stats
-            bt = _bt_stats(self.store).get(sig["strategy"])
-        except Exception:  # noqa: BLE001
-            bt = None
         market = ctx["market"]
         try:
             flow = (self.store.market_status().get(market.key) or {}).get("flow") or {}
         except Exception:  # noqa: BLE001
             flow = {}
-        text = format_alert(sig, market.name, self.s.public_url, self.s.position_u, bt, html=True, flow=flow,
+        text = format_alert(sig, market.name, self.s.public_url, self.s.position_u, html=True, flow=flow,
                             tick=tick_for(self.store, market.key),
                             radar=getattr(market, "kind", "") == "radar" or bool(p.get("radar_paper")))
         asyncio.get_event_loop().create_task(self._send(sig["id"], text, html=True))
@@ -347,14 +339,6 @@ class TelegramNotifier:
             log.warning("telegram send failed for signal %s", signal_id)
 
 
-def _bt(store: Store) -> dict:
-    try:
-        from app.api import _bt_stats
-        return _bt_stats(store)
-    except Exception:  # noqa: BLE001
-        return {}
-
-
 def _tg(token: str, method: str, **payload) -> httpx.Response:
     return httpx.post(f"https://api.telegram.org/bot{token}/{method}", json=payload, timeout=15)
 
@@ -403,7 +387,7 @@ def _test(sample: bool = False) -> None:
             x = max(sigs, key=lambda z: z["bar_close_ts"])
             m = MARKET_BY_KEY.get(x["market"])
             text = format_alert(x, m.name if m else x["market"], s.public_url, s.position_u,
-                                _bt(store).get(x["strategy"]), bool(m and m.kind == "radar"), html=True,
+                                radar=bool(m and m.kind == "radar"), html=True,
                                flow=(store.market_status().get(x["market"]) or {}).get("flow") or {},
                                tick=tick_for(store, x["market"]))
             _tg(s.telegram_bot_token, "sendMessage", chat_id=s.telegram_chat_id,

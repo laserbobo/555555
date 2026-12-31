@@ -35,10 +35,10 @@ def test_no_tp2_rules():
     assert "\nTP2：" not in format_alert(_sig(strategy="supertrend", exit_plan="half_tp1_trail"), "BTC")
 
 
-def test_open_trade_alert_fixed_position_and_backtest_line():
-    t = format_alert(_sig(), "BTC", position_u=15000, bt={"win_rate": 0.55, "avg_r": 0.01, "n": 120})
+def test_open_trade_alert_fixed_position_without_backtest_line():
+    t = format_alert(_sig(), "BTC", position_u=15000)
     assert "📣 開單" in t and "止損虧 750 U" in t and "TP1 +825 U" in t
-    assert "勝率 55%・平均每筆 +150 U（120 筆）" in t
+    assert "策略回測" not in t and "勝率" not in t   # v0.4.169：JIM 要拿掉
 
 
 class _Store:
