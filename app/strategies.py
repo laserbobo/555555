@@ -382,10 +382,64 @@ def detect_adx_stochrsi(candles: list[Candle]) -> list[Signal]:
     return out
 
 
+# ------------------------------------------------------------------ UT Bot 快慢線（R024，I-058）
+UTBOT_PARAMS = {"atr": 10, "fast": 2.0, "slow": 3.0, "stop_atr": 14, "tp_r": 1.1, "max_hold_bars": 30}
+UTBOT_MARKETS = frozenset({"NEAR", "ETH", "AAVE"})   # 使用者 2026-12-31：只有這三個主幣開（訊號、通知、模擬單、實單）
+
+
+def utbot_trail(candles: list[Candle], atrs: list[float | None], key: float) -> list[float]:
+    """UT Bot 的 ATR 追蹤止損線：同側時只往有利方向移動，收盤穿越後換邊重新起算。"""
+    line = [0.0] * len(candles)
+    for i in range(1, len(candles)):
+        c, pc, prev, d = candles[i].close, candles[i - 1].close, line[i - 1], key * (atrs[i] or 0.0)
+        if c > prev and pc > prev:
+            line[i] = max(prev, c - d)
+        elif c < prev and pc < prev:
+            line[i] = min(prev, c + d)
+        else:
+            line[i] = c - d if c > prev else c + d
+    return line
+
+
+def detect_utbot(candles: list[Candle]) -> list[Signal]:
+    """UT Bot 快慢線：收盤穿越快線（2 × ATR10），且收盤在慢線（3 × ATR10）的同一側才進場。
+    止損＝訊號 K 線極值外 1 × ATR14；1.1R 全部出場；最多持有 30 根。"""
+    p = UTBOT_PARAMS
+    a10, a14 = atr(candles, p["atr"]), atr(candles, p["stop_atr"])
+    fast, slow = utbot_trail(candles, a10, p["fast"]), utbot_trail(candles, a10, p["slow"])
+    out: list[Signal] = []
+    for i in range(1, len(candles)):
+        c, pc, av = candles[i], candles[i - 1].close, a14[i]
+        if av is None or a10[i] is None:
+            continue
+        if c.close > fast[i] and pc <= fast[i - 1] and c.close > slow[i]:
+            s = 1
+        elif c.close < fast[i] and pc >= fast[i - 1] and c.close <= slow[i]:
+            s = -1
+        else:
+            continue
+        stop = c.low - av if s > 0 else c.high + av
+        risk = abs(c.close - stop)
+        if risk <= 0:
+            continue
+        out.append(Signal(
+            strategy="utbot", strategy_version="utbot-v1", direction="LONG" if s > 0 else "SHORT",
+            bar_index=i, bar_ts=c.ts, entry=c.close, stop=stop,
+            tp1=c.close + s * p["tp_r"] * risk, tp2=None, tp3=None,
+            exit_plan="full_at_tp1", max_hold_bars=p["max_hold_bars"],
+            reasons=[f"方向：收盤在 UT Bot 慢線（3 × ATR10）{'上方，偏多' if s > 0 else '下方，偏空'}",
+                     f"進場：收盤{'站上' if s > 0 else '跌破'} UT Bot 快線（2 × ATR10）",
+                     f"止損：訊號 K 線{'最低' if s > 0 else '最高'}點 {'−' if s > 0 else '+'} 1 ATR（ATR14 = {av:.6g}）",
+                     "出場：1.1R 全部出場"],
+            params=dict(p)))
+    return out
+
+
 STRATEGIES = {"vegas": detect_vegas, "macd_div": detect_macd_divergence,
-              "vegas_vol": detect_vegas_vol, "supertrend": detect_supertrend}
+              "vegas_vol": detect_vegas_vol, "supertrend": detect_supertrend, "utbot": detect_utbot}
 STRATEGY_NAMES = {"vegas": "Vegas 隧道回踩", "macd_div": "MACD 柱背離",
                   "vegas_vol": "Vegas＋量能出場", "supertrend": "超級趨勢＋震盪過濾",
+                  "utbot": "UT Bot 快慢線",
                   "adx_stochrsi": "ADX＋隨機 RSI（1H）"}
 EXIT_FLAGS = {"vegas_vol": vegas_exit_flags, "supertrend": supertrend_exit_flags}
 
@@ -441,14 +495,14 @@ BACKTEST_PLAN[:] = [(k, tf) for k, tf in BACKTEST_PLAN if k not in RETIRED and (
 MAIN_TF = {k: tf for k, tf in BACKTEST_PLAN}
 ACTIVE_NAMES = {k: v for k, v in STRATEGY_NAMES.items() if k not in RETIRED}
 # 使用者 2026-12-09：這四個策略都開模擬單（不論回測是否通過；驗證結果仍照實標示）
-PAPER_STRATEGIES = {"vegas_vol", "supertrend", "model_f", "macd_div"}
+PAPER_STRATEGIES = {"vegas_vol", "supertrend", "model_f", "macd_div", "utbot"}
 # 使用者 2026-12-22：雷達小幣（kind=radar）不做這些策略——不產生新訊號，所以也沒有模擬單、通知、自動下單；
 # 已經開的單照常追蹤到出場。主幣與自選幣不受影響。
 # 使用者 2026-12-31（TPE）：雷達小幣也停 Vegas＋量能（套實單限制的回測與已結束的模擬單都虧）。
 # 同日稍晚「都停掉吧」：F、超級趨勢也停，雷達小幣不再有任何策略。
 # v0.4.165（使用者 2026-12-31「只做空、4/4、限制都留 小幣這樣回歸上線好了」）：只恢復 Vegas＋量能，而且只做空、
 # 多周期共振 4/4，並通過小幣實單的全部限制；訊號、模擬單、通知、實單同一組條件（見 radar_rule_reason、Trader.radar_gate）。
-RADAR_OFF_STRATEGIES = {"macd_div", "model_f", "supertrend"}
+RADAR_OFF_STRATEGIES = {"macd_div", "model_f", "supertrend", "utbot"}
 RADAR_STRATEGY, RADAR_DIRECTION, RADAR_MIN_MTF = "vegas_vol", "SHORT", 4
 # 雷達小幣停用策略中，已結束的舊紀錄也要隱藏的；Vegas＋量能的舊紀錄與損益保留顯示（使用者沒有要求隱藏）
 RADAR_HIDDEN_STRATEGIES = {"macd_div"}
@@ -468,9 +522,15 @@ def radar_rule_reason(sig: dict) -> str | None:
     return None
 
 
-def off_strategies(kind: str) -> set:
-    """這類標的停用的策略（不產生新訊號）。"""
-    return {"radar": RADAR_OFF_STRATEGIES, "core": CORE_OFF_STRATEGIES}.get(kind, set())
+def off_strategies(kind: str, key: str) -> set:
+    """這個標的停用的策略（不產生新訊號）。UT Bot 快慢線只在指定的主幣開，其他主幣、雷達、自選幣都不做。"""
+    off = {"radar": RADAR_OFF_STRATEGIES, "core": CORE_OFF_STRATEGIES}.get(kind, set())
+    return off if kind == "core" and key in UTBOT_MARKETS else off | {"utbot"}
+
+
+def core_trades(strategy: str | None, key: str, configured) -> bool:
+    """主幣這個策略下不下實單。UT Bot 快慢線寫死在指定的幣，不看 .env（TRADE_CORE_STRATEGIES 只管其他策略）。"""
+    return key in UTBOT_MARKETS if strategy == "utbot" else strategy in configured
 
 
 def hidden_record(sig: dict) -> bool:

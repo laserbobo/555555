@@ -46,7 +46,7 @@ from app.config import Settings
 from app.grading import tp1_fraction
 from app.metrics import TAIPEI, tp1_realized
 from app.resonance import note as mtf_note
-from app.strategies import RADAR_MIN_MTF, STRATEGY_NAMES, radar_rule_reason
+from app.strategies import RADAR_MIN_MTF, STRATEGY_NAMES, UTBOT_MARKETS, core_trades, radar_rule_reason
 
 log = logging.getLogger("trader")
 
@@ -176,6 +176,11 @@ def check_filters(sig: dict, funding: dict | None, settings: Settings, min_mtf: 
     if c["word"] not in ("中性", "有利"):
         return f"資金流{c['word']}（{c.get('text', '')}）"
     return None
+
+
+def _tag(sig: dict) -> str:
+    """同一個幣有兩個策略下單，通知標出是 UT Bot；MACD 柱背離與小幣的通知不變。"""
+    return f"（{STRATEGY_NAMES['utbot']}）" if sig.get("strategy") == "utbot" else ""
 
 
 def fmt_num(x: float) -> str:
@@ -464,6 +469,7 @@ class Trader:
                 "hard_stop_pct": self.s.trade_hard_stop_pct,
                 "radar": self.s.trade_radar and bool(self.s.trade_radar_strategies),
                 "core_strategies": list(self.s.trade_core_strategies),
+                "utbot_markets": sorted(UTBOT_MARKETS),
                 "radar_strategies": list(self.s.trade_radar_strategies),
                 "radar_strategy_names": [STRATEGY_NAMES.get(x, x) for x in self.s.trade_radar_strategies],
                 "radar_margin_u": self.s.trade_radar_margin_u,
@@ -776,7 +782,8 @@ class Trader:
             if sig["market"] not in {m.key for m in CORE if m.kind == "core"}:
                 return None
             # 使用者 2026-12-21：主幣只下 MACD 柱背離（TRADE_CORE_STRATEGIES）；其他策略不下、也不記一列
-            if sig.get("strategy") not in self.s.trade_core_strategies:
+            # 2026-12-31：NEAR、ETH、AAVE 另外下 UT Bot 快慢線；同一個幣已有實單就跳過（和回測「兩個一起跑」相同）
+            if not core_trades(sig.get("strategy"), sig["market"], self.s.trade_core_strategies):
                 return None
         elif kind == "radar":
             # 使用者 2026-12-21：雷達小幣也下，但只下指定策略（TRADE_RADAR_STRATEGIES）：Vegas＋量能出場；
@@ -816,7 +823,7 @@ class Trader:
             skip = f"今天已實現虧損達上限 {self.s.trade_daily_loss_u:,.0f} U"
         if skip:
             rid = self._insert(sig, symbol, "SKIPPED", skip)
-            self._say(f"⏭ 實單跳過｜{sig['market']} {'做多' if sig['direction'] == 'LONG' else '做空'}：{skip}")
+            self._say(f"⏭ 實單跳過｜{sig['market']}{_tag(sig)} {'做多' if sig['direction'] == 'LONG' else '做空'}：{skip}")
             return rid
         margin = self.s.trade_radar_margin_u if kind == "radar" else self.s.trade_margin_u
         return await self._open(sig, symbol, margin)
@@ -946,7 +953,7 @@ class Trader:
             orders.pop("setup", None)
             self._update(rid, reason="已進場，止損／止盈已掛" + (f"（止損 {sl_far:.1f}% 超過 {self.s.trade_max_stop_pct:g}%，保證金減半）" if half else ""),
                          tp1_qty=tp1_qty, orders=orders)
-            self._say(f"✅ 實單進場（{'測試網' if self.env == 'testnet' else '正式盤'}）｜{sig['market']} "
+            self._say(f"✅ 實單進場（{'測試網' if self.env == 'testnet' else '正式盤'}）｜{sig['market']}{_tag(sig)} "
                       f"{'做多' if d == 'LONG' else '做空'} {fmt_num(filled)} @ {avg:g}\n"
                       f"止損 {round_tick(sig['stop'], tick)}｜TP1 {round_tick(sig['tp1'], tick)}（出 {frac:.0%}）"
                       + (f"｜TP3 {round_tick(sig['tp3'], tick)}" if "tp3" in orders else "")
@@ -1503,7 +1510,8 @@ def _cli() -> None:
                 from app.markets import CORE, SIGNAL_OFF
                 alts = s.trade_radar and bool(s.trade_radar_strategies)
                 coins = " ".join(m.key for m in CORE if m.kind == "core" and m.key not in SIGNAL_OFF)
-                core_st = "、".join(STRATEGY_NAMES.get(x, x) for x in s.trade_core_strategies)
+                core_st = "、".join(STRATEGY_NAMES.get(x, x) for x in s.trade_core_strategies) \
+                    + f"；{' '.join(sorted(UTBOT_MARKETS))} 另下 {STRATEGY_NAMES['utbot']}"
                 print(f"下單幣種：主幣 {coins}（只下 {core_st}）" + (f"＋雷達小幣（只下 {'、'.join(STRATEGY_NAMES.get(x, x) for x in s.trade_radar_strategies)}；"
                                                   "下單前檢查幣安合約有上市、最小下單量與價格精度，不合就跳過並記錄）"
                                                   if alts else "（雷達小幣不下）"))

@@ -72,7 +72,7 @@ def test_backtest_summary_experimental_rows_counted(tmp_path):
     assert [x["strategy"] for x in bt["r013"]["exit_compare"]["rows"]] == ["macd_div"]
     # v0.4.168：主幣停用的策略（含雷達小幣還在用的 Vegas＋量能）都不列；策略清單仍有 Vegas（雷達小幣在用）
     assert set(d["by_strategy"]) == {"macd_div"} and d["by_strategy"]["macd_div"]["closed"] == 10
-    assert set(ov["live_strategies"]) == set(ov["paper_strategies"]) == {"vegas_vol", "macd_div"}
+    assert set(ov["live_strategies"]) == set(ov["paper_strategies"]) == {"vegas_vol", "macd_div", "utbot"}
     assert "vegas_vol" in ov["core_off"] and "macd_div" not in ov["core_off"]   # 網頁不拿主幣回測結論標示 Vegas
     assert d["summary"]["closed"] == 10
 

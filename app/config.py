@@ -95,6 +95,7 @@ class Settings:
     # 使用者 2026-12-21：雷達小幣（有模擬單的）也自動下單，規則同主幣，但只下這些策略（Vegas＋量能出場）。
     # 舊的 TRADE_CORE_ONLY 已不再使用；自選幣（WATCHLIST）仍不下。
     # 使用者 2026-12-21：主幣只下 MACD 柱背離（其他策略照樣通知／模擬單，只是不真的下單）。
+    # UT Bot 快慢線（NEAR、ETH、AAVE）不看這個設定，寫死在 app/strategies.py 的 UTBOT_MARKETS（使用者 2026-12-31）。
     trade_core_strategies: tuple = ("macd_div",)
     trade_radar: bool = True
     trade_radar_strategies: tuple = ("vegas_vol",)   # 使用者 2026-12-31：只做 Vegas＋量能，且只做空（不讀 .env）

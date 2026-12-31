@@ -117,7 +117,7 @@ function renderSummary(data) {
   const ov = state.overview;
   const pr = ov.paper_rule || {};
   $("#perf-title").textContent = "主幣即時模擬單績效（上線後自動開的模擬單，非真實下單）";
-  $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：主幣只做 MACD 柱背離（停用策略已結束的舊單不顯示也不計入）、${pr.any_grade ? "不限四道門等級" : "等級 " + (pr.grades || []).join("、")}、止損 ≤ 10%${pr.radar ? "（小幣分開算，見下方「小幣即時模擬單績效」）" : "、只算主幣"}。不符合的標「不開模擬單」（目前 ${data.watch_count || 0} 筆），不算進損益。下面卡片的勝率、損益、曲線只算主幣「已結束」的單；進行中的單不算在內。回測結果在下方「回測與驗證」。`;
+  $("#perf-hint").textContent = `只計入 ${tw(ov.paper_since, true)} 之後、符合模擬單規則的訊號：主幣做 MACD 柱背離，NEAR、ETH、AAVE 另做 UT Bot 快慢線（停用策略已結束的舊單不顯示也不計入）、${pr.any_grade ? "不限四道門等級" : "等級 " + (pr.grades || []).join("、")}、止損 ≤ 10%${pr.radar ? "（小幣分開算，見下方「小幣即時模擬單績效」）" : "、只算主幣"}。不符合的標「不開模擬單」（目前 ${data.watch_count || 0} 筆），不算進損益。下面卡片的勝率、損益、曲線只算主幣「已結束」的單；進行中的單不算在內。回測結果在下方「回測與驗證」。`;
   renderTrial(data.trial || {}, data.radar_paper);
   const show = data.available && (s.closed > 0 || s.open > 0);
   $("#perf-body").hidden = !show;
@@ -1083,6 +1083,7 @@ function renderStatic() {
     <h3>策略</h3>
     <ul>
       <li><b>MACD 柱背離（主幣）</b>：零軸下柱子波谷一次比一次淺（每次至少縮小 20%）且價格創新低（頂背離相反），波谷後第 2 根縮短的柱子收盤確認；止損為確認 K 線極值外加 1 ATR；獲利達 1.1 倍風險時全部出場。</li>
+      <li><b>UT Bot 快慢線（只有 NEAR、ETH、AAVE）</b>：收盤穿越快線（2 倍 ATR10 追蹤線），而且收盤在慢線（3 倍 ATR10）的同一側，就順著慢線方向進場；止損為訊號 K 線極值外加 1 ATR；獲利達 1.1 倍風險時全部出場，最多持有 5 天。同一個幣已有實單時，新的實單跳過。</li>
       <li><b>Vegas＋量能出場（雷達小幣，只做空）</b>：EMA144/169 隧道在 EMA576/676 之下、EMA12 在隧道之下；價格反彈碰到隧道後收盤仍在隧道下方就進場，同段趨勢最多 2 次；止損為訊號 K 線高點外加 0.5 ATR；獲利達 1 倍風險時出 70%、止損移到進場價，其餘在收盤站上隧道時出場：成交量 ≥ 20 根均量 3 倍立即出，否則給 6 根 K 線緩衝。</li>
     </ul>
     <h3>市場狀態（四道門）</h3>
@@ -1164,7 +1165,7 @@ function renderTrade(d) {
   const st = s.active ? "<b class=\"pos\">運作中</b>" : "<b class=\"neg\">停止</b>（" + esc(s.blocked || "") + "）";
   $("#trade-head").innerHTML = `${env}｜${st}<br>每筆保證金 ${intU(s.margin_u)} U × ${s.leverage} 倍（${esc(s.margin_mode || "逐倉")}，名目 ${intU(s.notional_u)} U）｜` +
     `持倉 ${s.open}/${s.max_positions}｜今天已實現 <span class="${cls(s.today_pnl_u)}">${num(s.today_pnl_u)} U</span>（虧損上限 ${intU(s.daily_loss_u)} U，只算整筆結束的單${s.radar ? "；主幣小幣合計" : ""}）｜` +
-    `${s.radar ? `雷達小幣只下 ${(s.radar_strategy_names || []).map(esc).join("、")}、只做空、TP1 出 70%（每筆 ${intU(s.radar_margin_u)} U × ${s.leverage} 倍）｜` : "只下主幣｜"}止損 ≤ ${s.hard_stop_pct ?? 10}%（超過 ${s.max_stop_pct}% 倉位減半）｜資金費率反向上限${s.radar ? "：主幣" : ""} ${(s.funding_max * 100).toFixed(2)}%${s.radar ? `、小幣 ${((s.radar_funding_max ?? s.funding_max) * 100).toFixed(2)}%` : ""}（8h）${s.radar ? `｜每小時結算的幣：主幣不做、小幣費率不分方向上限 ±${((s.radar_1h_funding_max ?? 0.00015) * 100).toFixed(3)}%（每小時單次）` : "｜不做每小時結算的幣"}｜共振：主幣 ≥ ${s.min_mtf}/4${s.radar ? (s.radar_min_mtf > 0 ? `、小幣 ≥ ${s.radar_min_mtf}/4` : "、小幣不看幾個同向") : ""}${s.skip_adverse ? "；標示不利都不下" : ""}${s.core_weekend_pause ? "｜主幣週末不開單（週六 08:00～週一 05:00）" : ""}`;
+    `${s.radar ? `雷達小幣只下 ${(s.radar_strategy_names || []).map(esc).join("、")}、只做空、TP1 出 70%（每筆 ${intU(s.radar_margin_u)} U × ${s.leverage} 倍）｜` : "只下主幣｜"}主幣下 MACD 柱背離${(s.utbot_markets || []).length ? `，${s.utbot_markets.map(esc).join("、")} 另下 UT Bot 快慢線` : ""}｜止損 ≤ ${s.hard_stop_pct ?? 10}%（超過 ${s.max_stop_pct}% 倉位減半）｜資金費率反向上限${s.radar ? "：主幣" : ""} ${(s.funding_max * 100).toFixed(2)}%${s.radar ? `、小幣 ${((s.radar_funding_max ?? s.funding_max) * 100).toFixed(2)}%` : ""}（8h）${s.radar ? `｜每小時結算的幣：主幣不做、小幣費率不分方向上限 ±${((s.radar_1h_funding_max ?? 0.00015) * 100).toFixed(3)}%（每小時單次）` : "｜不做每小時結算的幣"}｜共振：主幣 ≥ ${s.min_mtf}/4${s.radar ? (s.radar_min_mtf > 0 ? `、小幣 ≥ ${s.radar_min_mtf}/4` : "、小幣不看幾個同向") : ""}${s.skip_adverse ? "；標示不利都不下" : ""}${s.core_weekend_pause ? "｜主幣週末不開單（週六 08:00～週一 05:00）" : ""}`;
   // 兩個總盈虧（JIM 2026-12-27）：全部訊號的模擬結果 vs 真的成交的單
   const tt = d.totals;
   const cnt = (o, w) => `已結束 ${o.n} 筆${o.tp1 ? `、已到 TP1 ${o.tp1} 筆（先算 TP1 部分）` : ""}${o.open ? `（${w} ${o.open} 筆未計）` : ""}`;
@@ -1177,7 +1178,7 @@ function renderTrade(d) {
   $("#trade-ctl").hidden = !s.web_toggle;
   const tok = $("#trade-token"); if (!tok.value) tok.value = localStorage.getItem("tradeToken") || "";
   const rows = (d.rows || []).map((x) => {
-    return `<tr><td>${esc(x.market)}</td><td>${x.direction === "LONG" ? "多" : "空"}</td><td>${tradePnl(x)}</td>` +
+    return `<tr><td>${esc(x.market)}${x.strategy === "utbot" ? '<div class="sm mut">UT Bot</div>' : ""}</td><td>${x.direction === "LONG" ? "多" : "空"}</td><td>${tradePnl(x)}</td>` +
       `<td>${x.price ? `<span class="${cls(x.float_pct)}">${num(x.price)}</span>` : "—"}</td><td>${x.entry ? num(x.entry) : "—"}</td>` +
       `<td>${TRADE_ST[x.status] || esc(x.status)}</td><td>${tw(x.created_at)}</td><td class="sm">${esc(x.reason || "")}</td></tr>`;
   }).join("");

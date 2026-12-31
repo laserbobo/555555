@@ -185,7 +185,7 @@ def test_radar_has_no_macd_signals_but_tracks_open_ones(tmp_path):
     asyncio.run(eng.scan_market(core))
     macd = store.signals(market="ETH", strategy="macd_div")
     assert macd, "主幣的 MACD 柱背離不受影響"
-    assert {s["strategy"] for s in store.signals(market="ETH", include_hidden=True)} == {"macd_div"}   # 主幣只剩 MACD（v0.4.166）
+    assert {s["strategy"] for s in store.signals(market="ETH", include_hidden=True)} == {"macd_div", "utbot"}   # v0.4.175：ETH 另做 UT Bot 快慢線
 
     radar = replace(core, key="RDR", kind="radar")
     # 停用前就開的單：用主幣已出場的那筆改成雷達幣的進行中單
