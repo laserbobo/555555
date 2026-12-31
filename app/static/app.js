@@ -582,7 +582,10 @@ function renderStrategySeg() {
   const ov = state.overview;
   // 這排在主幣績效區，只列主幣在用的策略（JIM 2026-12-31：Vegas 不列）；「全部策略」仍含小幣的單
   const keys = [""].concat((ov.live_strategies || []).filter((k) => !coreOff(k)));
-  if (!keys.includes(state.strategy)) state.strategy = "";
+  // 主幣只剩一個策略時整排不顯示、固定「全部策略」（JIM 2026-12-31），免得選了主幣策略後看不到小幣；之後有兩個以上會自動出現
+  const one = keys.length <= 2;
+  $("#strategy-seg").hidden = one;
+  if (one || !keys.includes(state.strategy)) state.strategy = "";
   $("#strategy-seg").innerHTML = keys.map((k) => {
     const v = (ov.validation || {})[k];
     const mark = !k ? "" : v === "通過" ? " ✓" : v === "未通過" ? " ✗" : "";
