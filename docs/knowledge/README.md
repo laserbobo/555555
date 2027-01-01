@@ -32,6 +32,7 @@
 | R020 | Trader-Archives（推特交易員歸檔）→ 4H 雙孕線突破 | 策略（回測） | 2026-12-19 | 低～中 | 取「華爾街沒有名字」4H 雙孕線做成策略；BTC/ETH/SOL 多空 +36,449 U 但平均 R 只 +0.04，8 幣虧；只做多較好；JIM 2026-12-20 決定先不上線 | [筆記](references/R020-trader-archives-double-inside-bar.md) |
 | R021 | trend-workbench V3（R003 新版） | 專案 | 2026-12-20 | 中 | 只比對 V2→V3：借「候選指標同批並排對照」「到達／確認／成交分開記錄」；纏論買賣點、Meme 雷達（AGPL）、畫線、港股期貨不採用 | [筆記](references/R021-trend-workbench-v3.md) |
 | R024 | TradingView 五大熱門指標（Vix Fix、結構突破與訂單塊、UT Bot、ICT Killzones、WaveTrend） | 文章 | 2026-12-31 | 中 | 單獨用全部不行，搭 MACD 背離也沒提高勝率；只有 UT Bot 快線＋慢線組合通過驗證（I-058，建議只開模擬單） | [筆記](references/R024-tradingview-top5-part2.md) |
+| R025 | Kalshi BTC 15 分鐘漲跌預測「多策略」截圖 | 策略 | 2027-01-01 | 不採用 | 勝率來自開盤後才買領先的一邊；重建規則扣費後全虧 | [筆記](references/R025-kalshi-btc-15m.md) |
 
 類型：`專案`／`策略`／`工具`／`研究`／`資料源`／`UI 參考`
 價值評級：`高`（建議整合）／`中`（部分吸收）／`低`（僅參考）／`不採用`
