@@ -9,7 +9,7 @@ from app.indicators import Candle
 from app.sources.base import SourceError, get_json, normalise
 
 BASE = "https://www.okx.com"
-BAR = {"1h": "1H", "4h": "4H", "1d": "1Dutc"}
+BAR = {"15m": "15m", "1h": "1H", "4h": "4H", "1d": "1Dutc"}
 
 
 def _data(payload: Any) -> list:

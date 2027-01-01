@@ -88,7 +88,7 @@ def test_retired_strategies_removed_everywhere():
     assert not RETIRED & set(STRATEGIES) and not RETIRED & {k for k, _ in BACKTEST_PLAN} and not RETIRED & set(ACTIVE_NAMES)
     from app.strategies import LIVE_1H
     assert not EXPERIMENTAL   # 纏論 2026-12-09 回測虧損，使用者決定移除
-    assert set(STRATEGIES) == {"vegas_vol", "supertrend", "model_f", "macd_div", "utbot"}
+    assert set(STRATEGIES) == {"vegas_vol", "supertrend", "model_f", "macd_div", "utbot", "five_bar"}
     assert not LIVE_1H
 
 

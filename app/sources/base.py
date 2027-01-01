@@ -6,7 +6,7 @@ import httpx
 
 from app.indicators import Candle
 
-TF_SECONDS = {"1h": 3600, "4h": 14400, "1d": 86400}
+TF_SECONDS = {"15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}
 
 
 class SourceError(Exception):

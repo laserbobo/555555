@@ -46,7 +46,7 @@ from app.config import Settings
 from app.grading import tp1_fraction
 from app.metrics import TAIPEI, tp1_realized
 from app.resonance import note as mtf_note
-from app.strategies import RADAR_MIN_MTF, STRATEGY_NAMES, UTBOT_MARKETS, core_trades, radar_rule_reason
+from app.strategies import RADAR_MIN_MTF, STRATEGY_NAMES, COIN_STRATEGIES, FIVE_BAR_MARKETS, UTBOT_MARKETS, core_trades, radar_rule_reason
 
 log = logging.getLogger("trader")
 
@@ -179,8 +179,8 @@ def check_filters(sig: dict, funding: dict | None, settings: Settings, min_mtf: 
 
 
 def _tag(sig: dict) -> str:
-    """同一個幣有兩個策略下單，通知標出是 UT Bot；MACD 柱背離與小幣的通知不變。"""
-    return f"（{STRATEGY_NAMES['utbot']}）" if sig.get("strategy") == "utbot" else ""
+    """同一個幣有兩個策略下單，通知標出是 UT Bot 或五柱共振；MACD 柱背離與小幣的通知不變。"""
+    return f"（{STRATEGY_NAMES[sig['strategy']]}）" if sig.get("strategy") in COIN_STRATEGIES else ""
 
 
 def fmt_num(x: float) -> str:
@@ -470,6 +470,7 @@ class Trader:
                 "radar": self.s.trade_radar and bool(self.s.trade_radar_strategies),
                 "core_strategies": list(self.s.trade_core_strategies),
                 "utbot_markets": sorted(UTBOT_MARKETS),
+                "five_bar_markets": sorted(FIVE_BAR_MARKETS),
                 "radar_strategies": list(self.s.trade_radar_strategies),
                 "radar_strategy_names": [STRATEGY_NAMES.get(x, x) for x in self.s.trade_radar_strategies],
                 "radar_margin_u": self.s.trade_radar_margin_u,
@@ -783,6 +784,7 @@ class Trader:
                 return None
             # 使用者 2026-12-21：主幣只下 MACD 柱背離（TRADE_CORE_STRATEGIES）；其他策略不下、也不記一列
             # 2026-12-31：NEAR、ETH、AAVE 另外下 UT Bot 快慢線；同一個幣已有實單就跳過（和回測「兩個一起跑」相同）
+            # 2027-01-02：LINK、ETH 另外下五柱共振，規則同上
             if not core_trades(sig.get("strategy"), sig["market"], self.s.trade_core_strategies):
                 return None
         elif kind == "radar":
@@ -1511,7 +1513,7 @@ def _cli() -> None:
                 alts = s.trade_radar and bool(s.trade_radar_strategies)
                 coins = " ".join(m.key for m in CORE if m.kind == "core" and m.key not in SIGNAL_OFF)
                 core_st = "、".join(STRATEGY_NAMES.get(x, x) for x in s.trade_core_strategies) \
-                    + f"；{' '.join(sorted(UTBOT_MARKETS))} 另下 {STRATEGY_NAMES['utbot']}"
+                    + f"；{' '.join(sorted(UTBOT_MARKETS))} 另下 {STRATEGY_NAMES['utbot']}；{' '.join(sorted(FIVE_BAR_MARKETS))} 另下 {STRATEGY_NAMES['five_bar']}"
                 print(f"下單幣種：主幣 {coins}（只下 {core_st}）" + (f"＋雷達小幣（只下 {'、'.join(STRATEGY_NAMES.get(x, x) for x in s.trade_radar_strategies)}；"
                                                   "下單前檢查幣安合約有上市、最小下單量與價格精度，不合就跳過並記錄）"
                                                   if alts else "（雷達小幣不下）"))

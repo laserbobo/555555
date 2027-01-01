@@ -9,7 +9,7 @@ from app.indicators import Candle
 from app.sources.base import SourceError, get_json, normalise
 
 BASE = "https://api.bybit.com"
-INTERVAL = {"1h": "60", "4h": "240", "1d": "D"}
+INTERVAL = {"15m": "15", "1h": "60", "4h": "240", "1d": "D"}
 
 
 def _result(payload: Any) -> dict:

@@ -16,7 +16,7 @@ from app.flows import COOLDOWN_SEC, detect_events
 from app.studies import volflat
 from app.state import LIVE_GATES, MAX_STOP_PCT, grade_in, grade_signal, market_state
 from app.store import Store
-from app.strategies import EXIT_FLAGS, LIVE_1H, RADAR_DIRECTION, STRATEGIES, WB_GATES, Signal, off_strategies
+from app.strategies import FIVE_BAR_MARKETS, detect_five_bar, five_bar_state, EXIT_FLAGS, LIVE_1H, RADAR_DIRECTION, STRATEGIES, WB_GATES, Signal, off_strategies
 
 log = logging.getLogger("engine")
 
@@ -74,6 +74,7 @@ class Engine:
         # 同一時間只掃一個市場：排程掃描與「現價碰到價位就立刻重掃」（watch_exits）不會同時改同一筆單
         self.scan_lock = asyncio.Lock()
         self._exit_rescan_at: dict[str, float] = {}
+        self._five_done: dict[str, int] = {}   # 五柱共振：市場 → 已判斷過的 4H 收盤
         self.tf = settings.timeframe
         self.tf_sec = TF_SECONDS[self.tf]
 
@@ -134,7 +135,9 @@ class Engine:
             self.store.set_market_status(market.key, status, now)
             return status
         if len(bars) >= MIN_BARS:
+            five = await self._five_bar_data(market, source, bars, now)
             self._process(market, source, bars, now, live_since, allow_live=not stale,
+                          strategies={**STRATEGIES, "five_bar": lambda b: detect_five_bar(b, *five)} if five else None,
                           forming=forming_bar(candles, bars, self.tf_sec, now))
         if market.kind == "retired":
             # 已移出主幣（2026-12-20 ZEC）：上面只把還在進行中的單追蹤到出場；1H 進行中的單另外追蹤
@@ -245,6 +248,27 @@ class Engine:
                 data["done"] = 1
             if data:
                 self.store.update_flow_outcome(ev["id"], data)
+
+    async def _five_bar_data(self, market: Market, source: str, bars: list[Candle],
+                             now: int) -> tuple[list[Candle], list[Candle]] | None:
+        """五柱共振（LINK、ETH）要用的 15 分與日線 K 線；只在 4H 剛收盤的 15 分鐘內抓，每根 4H 判斷成功一次就不再抓。
+        和 4H 用同一個來源。抓不到或還沒更新到這根收盤就回 None，下一輪再試，不影響其他策略。"""
+        close = bars[-1].ts + self.tf_sec
+        if market.kind != "core" or market.key not in FIVE_BAR_MARKETS or self.tf != "4h" \
+                or now - close > LATE_GRACE_SEC or self._five_done.get(market.key) == close:
+            return None
+        try:
+            src, symbol = self.sources[source], market.symbols[source]
+            m15 = await src.fetch_klines(symbol, "15m", 1500)
+            d1 = await src.fetch_klines(symbol, "1d", 400)
+        except Exception as e:  # noqa: BLE001
+            log.warning("five bar data %s: %s", market.key, e)
+            return None
+        if five_bar_state(bars, m15, d1, close) is None or five_bar_state(bars, m15, d1, close - self.tf_sec) is None:
+            log.warning("five bar data %s: K 線不足或還沒更新", market.key)
+            return None
+        self._five_done[market.key] = close
+        return m15, d1
 
     def _process(self, market: Market, source: str, bars: list[Candle], now: int,
                  live_since: int, allow_live: bool, tf: str | None = None,

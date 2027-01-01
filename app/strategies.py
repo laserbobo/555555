@@ -435,11 +435,77 @@ def detect_utbot(candles: list[Candle]) -> list[Signal]:
     return out
 
 
+# ------------------------------------------------------------------ 五柱共振調整版（R026，I-059）
+FIVE_BAR_PARAMS = {"stop_atr": 3.0, "tp_r": 1.5, "max_hold_bars": 18}
+FIVE_BAR_MARKETS = frozenset({"LINK", "ETH"})   # 使用者 2027-01-02「LINK 和 ETH 可以開加限制實單」：只有這兩個主幣
+FIVE_BAR_TFS = (("15 分", 900), ("30 分", 1800), ("1 小時", 3600), ("4 小時", 14400), ("日線", 86400))
+FIVE_BAR_MIN_15M, FIVE_BAR_MIN_1D = 1200, 250   # 1H／日線 MACD 需要足夠暖機
+
+
+def _macd_pair(closes: list[float]) -> tuple[float, float] | None:
+    """最後一根與前一根的 MACD(12,26,9) 柱體。"""
+    h = macd_hist(closes)
+    return (h[-1], h[-2]) if len(h) > 1 and h[-1] is not None and h[-2] is not None else None  # type: ignore[return-value]
+
+
+def five_bar_state(c4: list[Candle], m15: list[Candle], d1: list[Candle], t: int) -> int | None:
+    """t（某根 4H 收盤）當下五個週期的方向：全部金叉且柱體都在往上＝1；全部死叉且都在往下＝−1；其他 0；資料不足 None。
+    日線用進行中那根（收盤價＝當下價格），其餘週期在 4H 收盤時都剛好收完，只用 t 之前看得到的資料。"""
+    small = [c for c in m15 if c.ts + 900 <= t]
+    days = [c for c in d1 if c.ts + 86400 <= t]
+    big = [c for c in c4 if c.ts + 14400 <= t]
+    if (len(small) < FIVE_BAR_MIN_15M or len(days) < FIVE_BAR_MIN_1D or not big or small[-1].ts + 900 != t
+            or big[-1].ts + 14400 != t or days[-1].ts != t // 86400 * 86400 - 86400
+            or small[-1].ts - small[0].ts != (len(small) - 1) * 900):
+        return None
+    closes = [[c.close for c in small if (c.ts + 900) % sec == 0] for sec in (900, 1800, 3600)]
+    closes.append([c.close for c in big])
+    closes.append([c.close for c in days] + ([] if t % 86400 == 0 else [big[-1].close]))
+    pairs = [_macd_pair(x) for x in closes]
+    if any(p is None for p in pairs):
+        return None
+    for s in (1, -1):
+        if all(h * s > 0 and (h - p) * s > 0 for h, p in pairs):  # type: ignore[misc]
+            return s
+    return 0
+
+
+def detect_five_bar(candles: list[Candle], m15: list[Candle] | None = None,
+                    d1: list[Candle] | None = None) -> list[Signal]:
+    """五柱共振調整版：只看最新一根 4H 收盤。五週期同向且都在加強（上一根 4H 收盤時還不成立），
+    且近 24 小時成交額高於近 7 天平均。止損 3 × ATR14、1.5R 全部出場、最多 18 根 4H（3 天）。
+    需要 15 分與日線 K 線，由引擎另外抓來傳入；沒有就不判斷（所以也沒有歷史回測紀錄）。"""
+    if not m15 or not d1 or len(candles) < 2:
+        return []
+    p, i, c = FIVE_BAR_PARAMS, len(candles) - 1, candles[-1]
+    t = c.ts + 14400
+    now, before = five_bar_state(candles, m15, d1, t), five_bar_state(candles, m15, d1, t - 14400)
+    if not now or before is None or before == now:
+        return []
+    amount = [x.volume * (x.high + x.low + x.close) / 3 for x in m15 if x.ts + 900 <= t][-672:]
+    day, week = sum(amount[-96:]) / 96, sum(amount) / len(amount)
+    av = atr(candles, 14)[i]
+    if day <= week or not av:
+        return []
+    risk = p["stop_atr"] * av
+    return [Signal(
+        strategy="five_bar", strategy_version="five_bar-v1", direction="LONG" if now > 0 else "SHORT",
+        bar_index=i, bar_ts=c.ts, entry=c.close, stop=c.close - now * risk,
+        tp1=c.close + now * p["tp_r"] * risk, tp2=None, tp3=None,
+        exit_plan="full_at_tp1", max_hold_bars=p["max_hold_bars"],
+        reasons=[f"方向：15 分、30 分、1 小時、4 小時、日線 MACD 全部{'金叉' if now > 0 else '死叉'}，柱體都在{'往上' if now > 0 else '往下'}",
+                 f"量能：近 24 小時成交額是 7 天平均的 {day / week:.2f} 倍",
+                 f"止損：進場價 {'−' if now > 0 else '+'} 3 ATR（ATR14 = {av:.6g}）",
+                 "出場：1.5R 全部出場，最多持有 3 天"],
+        params=dict(p))]
+
+
 STRATEGIES = {"vegas": detect_vegas, "macd_div": detect_macd_divergence,
-              "vegas_vol": detect_vegas_vol, "supertrend": detect_supertrend, "utbot": detect_utbot}
+              "vegas_vol": detect_vegas_vol, "supertrend": detect_supertrend, "utbot": detect_utbot,
+              "five_bar": detect_five_bar}
 STRATEGY_NAMES = {"vegas": "Vegas 隧道回踩", "macd_div": "MACD 柱背離",
                   "vegas_vol": "Vegas＋量能出場", "supertrend": "超級趨勢＋震盪過濾",
-                  "utbot": "UT Bot 快慢線",
+                  "utbot": "UT Bot 快慢線", "five_bar": "五柱共振",
                   "adx_stochrsi": "ADX＋隨機 RSI（1H）"}
 EXIT_FLAGS = {"vegas_vol": vegas_exit_flags, "supertrend": supertrend_exit_flags}
 
@@ -495,14 +561,14 @@ BACKTEST_PLAN[:] = [(k, tf) for k, tf in BACKTEST_PLAN if k not in RETIRED and (
 MAIN_TF = {k: tf for k, tf in BACKTEST_PLAN}
 ACTIVE_NAMES = {k: v for k, v in STRATEGY_NAMES.items() if k not in RETIRED}
 # 使用者 2026-12-09：這四個策略都開模擬單（不論回測是否通過；驗證結果仍照實標示）
-PAPER_STRATEGIES = {"vegas_vol", "supertrend", "model_f", "macd_div", "utbot"}
+PAPER_STRATEGIES = {"vegas_vol", "supertrend", "model_f", "macd_div", "utbot", "five_bar"}
 # 使用者 2026-12-22：雷達小幣（kind=radar）不做這些策略——不產生新訊號，所以也沒有模擬單、通知、自動下單；
 # 已經開的單照常追蹤到出場。主幣與自選幣不受影響。
 # 使用者 2026-12-31（TPE）：雷達小幣也停 Vegas＋量能（套實單限制的回測與已結束的模擬單都虧）。
 # 同日稍晚「都停掉吧」：F、超級趨勢也停，雷達小幣不再有任何策略。
 # v0.4.165（使用者 2026-12-31「只做空、4/4、限制都留 小幣這樣回歸上線好了」）：只恢復 Vegas＋量能，而且只做空、
 # 多周期共振 4/4，並通過小幣實單的全部限制；訊號、模擬單、通知、實單同一組條件（見 radar_rule_reason、Trader.radar_gate）。
-RADAR_OFF_STRATEGIES = {"macd_div", "model_f", "supertrend", "utbot"}
+RADAR_OFF_STRATEGIES = {"macd_div", "model_f", "supertrend", "utbot", "five_bar"}
 RADAR_STRATEGY, RADAR_DIRECTION, RADAR_MIN_MTF = "vegas_vol", "SHORT", 4
 # 雷達小幣停用策略中，已結束的舊紀錄也要隱藏的；Vegas＋量能的舊紀錄與損益保留顯示（使用者沒有要求隱藏）
 RADAR_HIDDEN_STRATEGIES = {"macd_div"}
@@ -522,15 +588,19 @@ def radar_rule_reason(sig: dict) -> str | None:
     return None
 
 
+# 只在指定主幣開的策略（訊號、通知、模擬單、實單），寫死不讀 .env
+COIN_STRATEGIES = {"utbot": UTBOT_MARKETS, "five_bar": FIVE_BAR_MARKETS}
+
+
 def off_strategies(kind: str, key: str) -> set:
-    """這個標的停用的策略（不產生新訊號）。UT Bot 快慢線只在指定的主幣開，其他主幣、雷達、自選幣都不做。"""
+    """這個標的停用的策略（不產生新訊號）。UT Bot 快慢線、五柱共振只在指定的主幣開，其他主幣、雷達、自選幣都不做。"""
     off = {"radar": RADAR_OFF_STRATEGIES, "core": CORE_OFF_STRATEGIES}.get(kind, set())
-    return off if kind == "core" and key in UTBOT_MARKETS else off | {"utbot"}
+    return off | {k for k, coins in COIN_STRATEGIES.items() if kind != "core" or key not in coins}
 
 
 def core_trades(strategy: str | None, key: str, configured) -> bool:
-    """主幣這個策略下不下實單。UT Bot 快慢線寫死在指定的幣，不看 .env（TRADE_CORE_STRATEGIES 只管其他策略）。"""
-    return key in UTBOT_MARKETS if strategy == "utbot" else strategy in configured
+    """主幣這個策略下不下實單。UT Bot 快慢線、五柱共振寫死在指定的幣，不看 .env（TRADE_CORE_STRATEGIES 只管其他策略）。"""
+    return key in COIN_STRATEGIES[strategy] if strategy in COIN_STRATEGIES else strategy in configured
 
 
 def hidden_record(sig: dict) -> bool:
