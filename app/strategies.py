@@ -437,7 +437,8 @@ def detect_utbot(candles: list[Candle]) -> list[Signal]:
 
 # ------------------------------------------------------------------ 五柱共振調整版（R026，I-059）
 FIVE_BAR_PARAMS = {"stop_atr": 3.0, "tp_r": 1.5, "max_hold_bars": 18}
-FIVE_BAR_MARKETS = frozenset({"LINK", "ETH"})   # 使用者 2027-01-02「LINK 和 ETH 可以開加限制實單」：只有這兩個主幣
+# v0.4.176 在 LINK、ETH 開過；使用者 2027-01-03（TPE）「這個策略幫我拿掉好了」：沒有任何幣開，偵測程式留著給還沒出場的單與測試用
+FIVE_BAR_MARKETS: frozenset = frozenset()
 FIVE_BAR_TFS = (("15 分", 900), ("30 分", 1800), ("1 小時", 3600), ("4 小時", 14400), ("日線", 86400))
 FIVE_BAR_MIN_15M, FIVE_BAR_MIN_1D = 1200, 250   # 1H／日線 MACD 需要足夠暖機
 
@@ -574,7 +575,8 @@ RADAR_STRATEGY, RADAR_DIRECTION, RADAR_MIN_MTF = "vegas_vol", "SHORT", 4
 RADAR_HIDDEN_STRATEGIES = {"macd_div"}
 # 使用者 2026-12-26：主幣（kind=core）不再用這些策略，做法同上；自選幣照做。
 # 使用者 2026-12-31（v0.4.166「好 停掉」）：超級趨勢、F 也停，主幣只剩 MACD 柱背離。
-CORE_OFF_STRATEGIES = {"vegas_vol", "supertrend", "model_f"}
+# 使用者 2027-01-03（v0.4.177）：五柱共振也停。
+CORE_OFF_STRATEGIES = {"vegas_vol", "supertrend", "model_f", "five_bar"}
 # 主幣、雷達小幣都停用的策略：網頁的策略清單、通知勾選不再列出（回測區塊看 CORE_OFF_STRATEGIES；名稱留著給還沒出場的單）
 STOPPED_STRATEGIES = CORE_OFF_STRATEGIES & RADAR_OFF_STRATEGIES
 
@@ -593,13 +595,13 @@ COIN_STRATEGIES = {"utbot": UTBOT_MARKETS, "five_bar": FIVE_BAR_MARKETS}
 
 
 def off_strategies(kind: str, key: str) -> set:
-    """這個標的停用的策略（不產生新訊號）。UT Bot 快慢線、五柱共振只在指定的主幣開，其他主幣、雷達、自選幣都不做。"""
+    """這個標的停用的策略（不產生新訊號）。UT Bot 快慢線只在指定的主幣開，其他主幣、雷達、自選幣都不做；五柱共振已停用（沒有指定的幣）。"""
     off = {"radar": RADAR_OFF_STRATEGIES, "core": CORE_OFF_STRATEGIES}.get(kind, set())
     return off | {k for k, coins in COIN_STRATEGIES.items() if kind != "core" or key not in coins}
 
 
 def core_trades(strategy: str | None, key: str, configured) -> bool:
-    """主幣這個策略下不下實單。UT Bot 快慢線、五柱共振寫死在指定的幣，不看 .env（TRADE_CORE_STRATEGIES 只管其他策略）。"""
+    """主幣這個策略下不下實單。UT Bot 快慢線寫死在指定的幣、五柱共振已停用，都不看 .env（TRADE_CORE_STRATEGIES 只管其他策略）。"""
     return key in COIN_STRATEGIES[strategy] if strategy in COIN_STRATEGIES else strategy in configured
 
 

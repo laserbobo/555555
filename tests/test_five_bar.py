@@ -1,4 +1,4 @@
-"""五柱共振調整版（v0.4.176）：只在 LINK、ETH 開。"""
+"""五柱共振調整版：v0.4.176 在 LINK、ETH 開，v0.4.177 停用（不再有新訊號與新單，未平倉的照舊管理到出場）。"""
 import asyncio
 import random
 from dataclasses import replace
@@ -7,12 +7,11 @@ import pytest
 
 import app.strategies as st
 from app.config import Settings
-from app.engine import LATE_GRACE_SEC, Engine
+from app.engine import Engine
 from app.indicators import Candle
 from app.markets import CORE, MARKET_BY_KEY
-from app.sources.base import SourceError
 from app.store import Store
-from app.strategies import FIVE_BAR_MARKETS, detect_five_bar, five_bar_state, off_strategies
+from app.strategies import FIVE_BAR_MARKETS, STOPPED_STRATEGIES, detect_five_bar, five_bar_state, hidden_record, off_strategies
 from tests.test_trader import FakeEx, mk, sig
 
 run = asyncio.run
@@ -88,52 +87,30 @@ def test_missing_or_stale_data_gives_nothing(data, hits):
     assert detect_five_bar(c4, quiet, d1) == []                       # 沒放量
 
 
-def test_only_link_and_eth():
-    assert FIVE_BAR_MARKETS == {"LINK", "ETH"}
-    assert {m.key for m in CORE if "five_bar" not in off_strategies(m.kind, m.key)} == FIVE_BAR_MARKETS
+def test_off_everywhere():
+    assert not FIVE_BAR_MARKETS and "five_bar" in STOPPED_STRATEGIES
+    assert all("five_bar" in off_strategies(m.kind, m.key) for m in CORE)
     assert all("five_bar" in off_strategies(k, "ETH") for k in ("radar", "watch", "retired"))
     assert "utbot" in off_strategies("core", "LINK") and "utbot" not in off_strategies("core", "ETH")
+    assert "macd_div" not in off_strategies("core", "LINK") | off_strategies("core", "ETH")
 
 
-@pytest.mark.parametrize("coin", ["BTC", "SOL", "XRP", "AVAX", "LTC", "NEAR", "AAVE"])
-def test_other_coins_never_order(coin):
+@pytest.mark.parametrize("coin", ["LINK", "ETH", "AVAX", "LTC", "NEAR", "AAVE", "BTC"])
+def test_no_coin_orders_even_if_env_lists_it(coin):
     ex = FakeEx()
     t, _, _ = mk(ex)
     t.s = replace(t.s, trade_core_strategies=("macd_div", "five_bar"))
     assert run(t.execute(sig(market=coin, strategy="five_bar"), MARKET_BY_KEY[coin])) is None and t.rows() == [] and ex.calls == []
 
 
-@pytest.mark.parametrize("coin", sorted(FIVE_BAR_MARKETS))
-def test_orders_with_core_rules_and_one_position_per_coin(coin):
-    ex = FakeEx()
-    t, _, _ = mk(ex)
-    m = replace(MARKET_BY_KEY[coin], symbols={"binance": "BTCUSDT"})
-    run(t.execute(sig(id=1, market=coin, strategy="five_bar"), m))
-    r = t.rows()[0]
-    assert r["status"] == "OPEN" and {"sl", "tp1"} <= set(r["orders"])
-    run(t.execute(sig(id=2, market=coin, strategy="macd_div"), m))
-    assert t.rows()[0]["status"] == "SKIPPED" and "已經有實單" in t.rows()[0]["reason"]
-
-
-def test_core_filters_still_apply():
-    ex = FakeEx()
-    t, _, _ = mk(ex)
-    bad = sig(market="LINK", strategy="five_bar")
-    bad["params"] = {**bad["params"], "mtf": {**(bad["params"].get("mtf") or {}), "n": 1, "of": 4}}
-    run(t.execute(bad, replace(MARKET_BY_KEY["LINK"], symbols={"binance": "BTCUSDT"})))
-    assert t.rows()[0]["status"] == "SKIPPED" and "共振" in t.rows()[0]["reason"]
-
-
 class Src:
     name = "binance"
 
     def __init__(self, data, now):
-        self.data, self.now, self.fail, self.calls = data, now, False, []
+        self.data, self.now, self.calls = data, now, []
 
     async def fetch_klines(self, symbol, tf, limit):
         self.calls.append(tf)
-        if tf == "15m" and self.fail:
-            raise SourceError("timeout")
         b = {"15m": self.data[0], "4h": self.data[1], "1d": self.data[2]}[tf]
         return [c for c in b if c.ts <= self.now[0]][-limit:]
 
@@ -141,33 +118,34 @@ class Src:
         return {"price": 1.0, "change_24h_pct": 0.0, "funding_rate": None, "open_interest_usd": None}
 
 
-def test_engine_live_signal_once_with_retry(tmp_path, data, hits, monkeypatch):
-    t, s = hits[-1]
+def test_stopped_but_open_trade_runs_to_exit(tmp_path, data, hits, monkeypatch):
+    """停用前開的單：停用後不出新訊號、不抓 15 分 K 線，但照原本的止損止盈與 3 天期限追蹤到出場，出場後隱藏。"""
+    t, s = hits[0]
     now = [t - 14400 + 60]
     src = Src(data, now)
     settings = Settings(data_dir=str(tmp_path), sources=("binance",))
     store, sent = Store(settings.db_path), []
+    store.hidden_record = hidden_record
     eng = Engine(settings, store, {"binance": src}, executor=lambda x, c: sent.append(x), now_fn=lambda: now[0])
-    link, avax = MARKET_BY_KEY["LINK"], MARKET_BY_KEY["AVAX"]
-    run(eng.scan_market(link))                     # 第一次掃描建立起點
-    store.conn.execute("DELETE FROM signals")
-    eng._five_done.clear()
-    sent.clear()
-    now[0], src.fail = t + 15, True
-    run(eng.scan_market(link))                     # 15 分 K 線抓不到：不出訊號、也不影響掃描
-    assert not store.signals(strategy="five_bar", include_hidden=True)
-    src.fail = False
-    now[0] = t + 300
-    run(eng.scan_market(link))                     # 下一輪補上，仍算即時
-    got = store.signals(strategy="five_bar", include_hidden=True)
-    assert len(got) == 1 and got[0]["mode"] == "live" and got[0]["direction"] == s.direction and abs(got[0]["stop"] - s.stop) < 1e-9
-    assert got[0]["params"]["paper"] and [x["strategy"] for x in sent if x["strategy"] == "five_bar"] == ["five_bar"]
-    src.calls.clear()
-    run(eng.scan_market(link))                     # 同一根不重抓、不重複發
-    assert "15m" not in src.calls and len(store.signals(strategy="five_bar", include_hidden=True)) == 1
-    run(eng.scan_market(avax))
-    assert "15m" not in src.calls
-    now[0] = t + LATE_GRACE_SEC + 60
-    eng._five_done.clear()
+    link = MARKET_BY_KEY["LINK"]
+    monkeypatch.setattr("app.engine.FIVE_BAR_MARKETS", {"LINK"})
+    monkeypatch.setitem(st.COIN_STRATEGIES, "five_bar", {"LINK"})
+    monkeypatch.setattr(st, "CORE_OFF_STRATEGIES", st.CORE_OFF_STRATEGIES - {"five_bar"})
     run(eng.scan_market(link))
-    assert "15m" not in src.calls
+    now[0] = t + 60
+    run(eng.scan_market(link))                     # 停用前：開出一筆
+    got = store.signals(strategy="five_bar", status="OPEN")
+    assert len(got) == 1 and got[0]["direction"] == s.direction
+    monkeypatch.undo()                             # 更新到停用的版本
+    src.calls.clear()
+    sent.clear()
+    now[0] = t + 120
+    run(eng.scan_market(link))
+    assert [x["id"] for x in store.signals(strategy="five_bar")] == [got[0]["id"]]   # 還沒出場：照常顯示
+    for k in range(1, 20):
+        now[0] = t + k * 14400 + 60
+        run(eng.scan_market(link))
+    done = store.signals(strategy="five_bar", include_hidden=True)
+    assert len(done) == 1 and done[0]["status"] != "OPEN" and done[0]["stop"] == got[0]["stop"] and done[0]["tp1"] == got[0]["tp1"]
+    assert store.signals(strategy="five_bar") == []
+    assert "15m" not in src.calls and not [x for x in sent if x["strategy"] == "five_bar"]
