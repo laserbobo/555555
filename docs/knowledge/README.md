@@ -33,6 +33,7 @@
 | R021 | trend-workbench V3（R003 新版） | 專案 | 2026-12-20 | 中 | 只比對 V2→V3：借「候選指標同批並排對照」「到達／確認／成交分開記錄」；纏論買賣點、Meme 雷達（AGPL）、畫線、港股期貨不採用 | [筆記](references/R021-trend-workbench-v3.md) |
 | R024 | TradingView 五大熱門指標（Vix Fix、結構突破與訂單塊、UT Bot、ICT Killzones、WaveTrend） | 文章 | 2026-12-31 | 中 | 單獨用全部不行，搭 MACD 背離也沒提高勝率；只有 UT Bot 快線＋慢線組合通過驗證（I-058，建議只開模擬單） | [筆記](references/R024-tradingview-top5-part2.md) |
 | R026 | 五柱共振｜黃金鐵支（@GoldenTiezhi，五週期 MACD 共振） | 訊號頻道 | 2027-01-02 | 低 | 抱 24h 的獲利來自大盤上漲，沒有贏過隨便進場；自稱勝率 57%／64% 重現不出來；原版不建議用，調整版 I-059（放量＋3 ATR＋1.5R）已在 LINK、ETH 上線（v0.4.176） |
+| R028 | quant-strategy-catalog（4,755 條永續策略目錄） | 研究 | 2027-01-02 | 低 | 沒有程式；一年榜只有 22% 賺，第一名加壓後 −77%；只留資金費率配對一題（I-061，提議中） | [筆記](references/R028-quant-strategy-catalog.md) |
 
 類型：`專案`／`策略`／`工具`／`研究`／`資料源`／`UI 參考`
 價值評級：`高`（建議整合）／`中`（部分吸收）／`低`（僅參考）／`不採用`
