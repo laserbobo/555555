@@ -1,0 +1,19 @@
+# 機密與環境設定
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# 常見產物
+__pycache__/
+*.pyc
+.venv/
+venv/
+node_modules/
+dist/
+build/
+*.log
+.DS_Store
+data/
+.venv/
